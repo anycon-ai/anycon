@@ -1,13 +1,13 @@
 //! 会话的 worktree 与 git（ADR-34，docs/spec/daemon.md § 10.1 / § 7.8）：
 //!
-//! - 拉起流程里建 / 重建 worktree（`prepare_worktree`），每个时机的目录复核（`check_worktree`、周期检查）；
+//! - 拉起流程里建 / 重建 worktree（`prepare_worktree`），每个时机的目录复核（权限放行、插话和周期检查）；
 //! - `session.git_status` / `diff` / `sync_base`；
 //! - 归档 / 取消归档 / 删除时处置 worktree；
 //! - `workspace.worktrees` / `remove_worktree`；
 //! - PR 合并 / 关闭后自动归档。
 //!
-//! **锁**：本模块所有 git / 磁盘操作都在会话锁之外跑（见上级模块的「锁顺序」）。会话锁里只检查、标 worktree 的忙标记、读写 `St.wt` 里的共享状态
-//! 和发事件；持锁时不调会取 `ns_lock` 的 `Workspace` 方法。`project_path` / `project_loc` 是同步的，不取 `ns_lock`。
+//! **锁**：长 git / 磁盘操作、周期、拉起、权限和插话复核在会话锁外跑，拿回锁后只核对快照并落结果。
+//! 持锁时不调会取 `ns_lock` 的 `Workspace` 方法；遗留同步查找先检查位置是否可用。
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -25,9 +25,7 @@ use crate::clients::Caller;
 use crate::gitops;
 use crate::store::WorktreeRow;
 use crate::util::{now_ms, warn_err};
-use crate::worktree::{
-    base_spec, err_reason, inspect, verify, verify_full, Created, DisposeOpts, DisposeOutcome, WtCheck,
-};
+use crate::worktree::{base_spec, err_reason, inspect, verify_full, Created, DisposeOpts, DisposeOutcome, WtCheck};
 
 /// 文件列表最多这么多个。
 const DIFF_FILES_MAX: usize = 1000;
@@ -153,6 +151,13 @@ struct GitTarget {
 }
 
 impl Sessions {
+    /// worktree 的完整复核只访问它所属的根或关联目录。
+    pub(super) async fn verify_session_worktree(&self, dir: &Path, wt: &WorktreeRow) -> RpcResult<WtCheck> {
+        let location = self.d.workspace.path_location(dir)?;
+        let dir = dir.to_path_buf();
+        let wt = wt.clone();
+        self.d.workspace.disk_gate().run(&location, move || verify_full(&dir, &wt)).await.map_err(RpcError::from)
+    }
     // ============================================================ 拉起流程里：建 / 重建 / 复核
 
     /// 拉起 agent 之前准备好会话的 worktree，返回它的目录（agent 的 cwd）。
@@ -188,7 +193,24 @@ impl Sessions {
             }
             let Some(cell) = st.wt.clone() else { return Err(()) };
             // 目录是否还在要读盘，不放进叶子锁里；只有 `missing` 的才需要看，结果只算一次
-            let check = cell.read(|w| w.state == WorktreeState::Missing).then(|| verify(project_dir, &cell.row()));
+            let check = if cell.read(|w| w.state == WorktreeState::Missing) {
+                let row = cell.row();
+                drop(st);
+                let result = self.verify_session_worktree(project_dir, &row).await;
+                st = sess.st.lock().await;
+                if !turn_is_current(&st, turn_id, gen) {
+                    return Err(());
+                }
+                match result {
+                    Ok(check) => Some(check),
+                    Err(error) => {
+                        self.fail_turn_with(&mut st, &stable_code_str(&error), error.message.clone(), true).await;
+                        return Err(());
+                    }
+                }
+            } else {
+                None
+            };
             let gone = matches!(check, Some(WtCheck::Gone));
             // 运行的 worktree 由流程调度建（`flows::worktree`），会话的 turn 不替它建：还没建好就让 turn 失败
             let unbuilt_run_wt =
@@ -276,7 +298,18 @@ impl Sessions {
         match plan {
             Plan::Create(wt, rebuild) => self.run_create_worktree(sess, turn_id, gen, project_dir, wt, rebuild).await,
             Plan::Verify(wt) => {
-                match verify_full(project_dir, &wt) {
+                let checked = self.verify_session_worktree(project_dir, &wt).await;
+                let checked = match checked {
+                    Ok(check) => check,
+                    Err(error) => {
+                        let mut st = sess.st.lock().await;
+                        if turn_is_current(&st, turn_id, gen) {
+                            self.fail_turn_with(&mut st, &stable_code_str(&error), error.message.clone(), true).await;
+                        }
+                        return Err(());
+                    }
+                };
+                match checked {
                     WtCheck::Ok { dir, identity } => {
                         let mut st = sess.st.lock().await;
                         // 目录自己回来了（`missing` → `active`），归档时保留下来的（`kept`）复核通过要拉起了，或者本来就是 active：
@@ -452,7 +485,7 @@ impl Sessions {
 
     /// 改会话 worktree 的状态（和身份）并写透到库里。调用方持有会话锁。
     /// `release`：同一个临界区里顺便放开自己占的忙标记——先放标记再写状态，别的会话就能在状态还是旧值时占到它。
-    async fn set_worktree_state(
+    pub(super) async fn set_worktree_state(
         &self,
         st: &mut St,
         state: WorktreeState,
@@ -525,56 +558,11 @@ impl Sessions {
         worktree_missing_error(&wt, &why)
     }
 
-    /// 放行权限请求之前 / 插话之前 / 每个 turn 开始前的复核（ADR-34 第 9 条）：`active` 和 `kept` 的 worktree 目录必须还是创建时的
-    /// 那个，`.git` 指针文件也没变（`kept` 但没归档的会话——`archive { remove }` 删失败留下的——也在 turn 里工作）。
-    /// 不满足就标 `missing`，返回 `not_found`（`data.reason = "worktree_missing"`）。其它状态不复核。
-    pub(super) async fn check_worktree(self: &std::sync::Arc<Self>, st: &mut St) -> Option<RpcError> {
-        let wt = st.wt_row()?;
-        if !matches!(wt.state, WorktreeState::Active | WorktreeState::Kept) {
-            return None;
-        }
-        let dir = self.d.workspace.project_path(st.row.project.as_deref()?).ok()?;
-        let why = MissingWhy::of(verify_full(&dir, &wt))?;
-        Some(self.mark_worktree_missing(st, why).await)
-    }
-
-    /// 进程起来之后（`finish_begin`）核对：worktree 目录这一刻还是创建时的那个吗。
+    /// 同步的 rewind 预检只在位置可用时碰盘；完整的开 turn 复核使用盘闸。
     pub(super) fn worktree_changed_since(&self, st: &St, project_dir: &Path) -> Option<MissingWhy> {
-        let w = st.wt_row().filter(|w| matches!(w.state, WorktreeState::Active | WorktreeState::Kept))?;
-        MissingWhy::of(verify_full(project_dir, &w))
-    }
-
-    /// 周期检查里对一个 worktree 会话做的事。有 turn 或 agent 进程的会话都要查，**不看是否归档**（归档的会话本来不会有，
-    /// 但哪怕有也不能漏）；已归档又没有 turn、没有进程的不查（`kept` 的目录没人在用，用户可以随便挪）。
-    pub(super) async fn recheck_worktree_periodic(self: &std::sync::Arc<Self>, st: &mut St) {
-        if st.wt_busy().is_some() || (st.row.archived && st.turn.is_none() && st.driver.is_none()) {
-            return;
-        }
-        let Some(state) = st.wt.as_ref().map(|c| c.read(|w| w.state)) else { return };
-        match state {
-            WorktreeState::Active | WorktreeState::Kept => {
-                if let Some(e) = self.check_worktree(st).await {
-                    if st.turn.is_some() {
-                        self.fail_turn_with(st, &stable_code_str(&e), e.message.clone(), true).await;
-                    } else if let Some(d) = self.detach_driver(st).await {
-                        // 没有 turn、进程还活着：收掉，会话保持原状态，下一次 send 时按 missing 处理
-                        tracing::warn!(session = %st.row.id, "the worktree directory changed under an idle agent process; closing it");
-                        self.retire(st, d);
-                    }
-                }
-            }
-            WorktreeState::Missing => {
-                // 目录自己回来了（复核通过）：恢复
-                let (Some(project), Some(wt)) = (st.row.project.clone(), st.wt_row()) else { return };
-                let Ok(dir) = self.d.workspace.project_path(&project) else { return };
-                if let WtCheck::Ok { identity, .. } = verify_full(&dir, &wt) {
-                    self.set_worktree_state(st, WorktreeState::Active, Some(identity), None).await;
-                    self.persist(st).await;
-                    self.push_changed(self.changed_payload(st), true);
-                }
-            }
-            _ => {}
-        }
+        self.d.workspace.check_location(project_dir).ok()?;
+        let row = st.wt_row().filter(|row| matches!(row.state, WorktreeState::Active | WorktreeState::Kept))?;
+        MissingWhy::of(verify_full(project_dir, &row))
     }
 
     // ============================================================ session.git_status / diff / sync_base
@@ -586,7 +574,9 @@ impl Sessions {
             return Err(err(ErrorCode::NotFound, "session was deleted"));
         }
         let Some(project) = st.row.project.as_deref() else {
-            return Ok(GitTarget { cwd: self.d.workspace.scratch_path(&st.row.id), wt: None, scratch: true });
+            let cwd = self.d.workspace.scratch_path(&st.row.id)?;
+            self.d.workspace.check_location(&cwd)?;
+            return Ok(GitTarget { cwd, wt: None, scratch: true });
         };
         let (project_dir, _) = self.resolve_session_cwd(project, st.row.project_loc.as_deref())?;
         let Some(wt) = st.wt_row() else {
@@ -615,6 +605,7 @@ impl Sessions {
 
     /// 目录必须在 git 仓库里（scratch 会话还要求它自己就是仓库顶层）；否则 `invalid`（`not_git`）。
     async fn require_git(&self, t: &GitTarget) -> RpcResult<()> {
+        self.d.workspace.check_location(&t.cwd)?;
         let not_git = || err_reason(ErrorCode::Invalid, "this session's directory is not a git repository", "not_git");
         let out = self
             .d
@@ -630,6 +621,7 @@ impl Sessions {
             return Err(not_git());
         }
         if t.scratch {
+            self.d.workspace.check_location(&t.cwd)?;
             match (crate::sys::canonicalize(out.text()), crate::sys::canonicalize(&t.cwd)) {
                 (Ok(a), Ok(b)) if a == b => {}
                 _ => return Err(not_git()),

@@ -473,7 +473,7 @@ async fn automatic_permission_denial_returns_an_error_without_tool_audit() {
         .unwrap()
         .iter()
         .any(|r| matches!(r, Received::Result(r) if r.call_id == "w" && r.is_error)));
-    assert!(!td.ctx.workspace.scratch_path(&s.id).join("file").exists());
+    assert!(!td.ctx.workspace.scratch_path(&s.id).unwrap().join("file").exists());
     let rows = td.ctx.audit.query(None, None, 100).await;
     assert!(!rows.iter().any(|r| matches!(r.action.as_str(), "mirror.tool" | "mirror.tool_denied")));
     td.shutdown().await;

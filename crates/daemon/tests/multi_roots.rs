@@ -226,7 +226,8 @@ async fn trash_restore_and_purge_work_per_root_through_the_rpc() {
 #[tokio::test]
 async fn doctor_has_one_entry_per_root_and_flags_the_missing_one() {
     let d = Disks::new();
-    let td = start(&d).await;
+    let mut td = start(&d).await;
+    td.set_root_probe_interval(Duration::from_millis(50));
     let mut a = td.client("a");
     let doctor: NodeDoctorResult = a.call(&td, methods::NODE_DOCTOR, json!({})).await.unwrap();
     let get = |id: &str| doctor.checks.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("no check {id}"));
@@ -235,23 +236,22 @@ async fn doctor_has_one_entry_per_root_and_flags_the_missing_one() {
     assert!(get(&format!("workspace:{}", s(&d.path("ext2")))).ok);
     let gone = get(&format!("workspace:{}", s(&d.path("gone"))));
     assert!(!gone.ok);
-    assert!(gone.detail.contains("does not exist"), "{}", gone.detail);
-    assert!(gone.fix.as_deref().unwrap().contains("restart"), "{:?}", gone.fix);
-    // 盘在 daemon 起来之后才挂上：doctor 说要重启（daemon 还是不带它）
+    assert!(gone.detail.contains("missing") || gone.detail.contains("not available"), "{}", gone.detail);
+    let fix = gone.fix.as_deref().unwrap();
+    assert!(fix.contains("mount") && fix.contains("automatically") && fix.contains("no restart"), "{fix}");
+    // 盘在启动之后挂上，运行中的 daemon 自动接上。
     std::fs::create_dir_all(d.path("gone")).unwrap();
-    let doctor: NodeDoctorResult = a.call(&td, methods::NODE_DOCTOR, json!({})).await.unwrap();
-    let late = doctor.checks.iter().find(|c| c.id == format!("workspace:{}", s(&d.path("gone")))).unwrap();
-    assert!(!late.ok && late.detail.contains("was missing when the daemon started"), "{}", late.detail);
-    // 而且这个根还是不可用：不能在上面新建
-    let e = a
-        .call::<Project>(&td, methods::WORKSPACE_CREATE, json!({ "name": "x", "root": s(&d.path("gone")) }))
-        .await
-        .unwrap_err();
-    assert_eq!(code(&e), ErrorCode::NotFound);
-    // 重启之后可用
-    let mut td = td;
-    td.restart().await;
-    let mut a = td.client("a");
+    tokio::time::timeout(T, async {
+        loop {
+            let info: NodeInfo = a.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+            if info.workspace_roots.iter().any(|r| r.path == s(&d.path("gone")) && r.available) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("root becomes available without restarting");
     let doctor: NodeDoctorResult = a.call(&td, methods::NODE_DOCTOR, json!({})).await.unwrap();
     assert!(doctor.checks.iter().find(|c| c.id == format!("workspace:{}", s(&d.path("gone")))).unwrap().ok);
     let p: Project =

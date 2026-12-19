@@ -121,6 +121,7 @@ impl Sessions {
     ) -> RpcResult<ForkSnapshot> {
         let sess = self.get(id)?;
         let st = sess.st.lock().await;
+        st.scratch_cleanup_idle()?;
         let (seq, resume) = self.fork_source_at(&st, at_turn).await?.map_err(|reason| match reason {
             "busy" => invalid("busy", "the source session is busy"),
             "unsupported" => {
@@ -180,6 +181,7 @@ impl Sessions {
         let sess = self.get(source)?;
         let mark = {
             let st = sess.st.lock().await;
+            st.scratch_cleanup_idle()?;
             check_scratch_source(&st, watermark)?;
             st.scratch_copy.clone().try_lock_owned().map_err(|_| invalid("busy", "the source session is busy"))?
         };
@@ -191,25 +193,47 @@ impl Sessions {
                 let _ = resume.await;
             }
         }
-        let from = self.d.workspace.scratch_path(source);
-        let to = self.d.workspace.scratch_path(id);
+        let Some((from, to, location)) = self.d.workspace.scratch_fork_paths(source, id).await? else {
+            let checked = {
+                let st = sess.st.lock().await;
+                check_scratch_source(&st, watermark)
+            };
+            if checked.is_err() {
+                self.d.workspace.remove_scratch(id).await;
+            }
+            return checked;
+        };
+        self.d.workspace.check_location(&from)?;
         let copy_error =
             |e: io::Error| invalid("scratch_copy_failed", format!("cannot copy the source scratch directory: {e}"));
         let deadline = Instant::now() + SCRATCH_COPY_TIMEOUT;
-        let task = tokio::task::spawn_blocking(move || copy_scratch(&from, deadline));
+        let copy_from = from.clone();
+        let gate = self.d.workspace.disk_gate().clone();
+        let task = tokio::task::spawn_blocking(move || {
+            gate.check(&copy_from).map_err(io::Error::other)?;
+            copy_scratch(&copy_from, deadline)
+        });
         let tmp = tokio::time::timeout_at(deadline.into(), task)
             .await
             .map_err(|_| copy_error(io::Error::other("time limit exceeded")))?
             .map_err(|e| copy_error(io::Error::other(e)))?
             .map_err(copy_error)?;
-        let published = {
+        let published: RpcResult<()> = async {
             let st = sess.st.lock().await;
-            check_scratch_source(&st, watermark).and_then(|()| fs::rename(tmp.path(), to).map_err(copy_error))
-        };
-        drop(mark);
-        if published.is_err() {
-            let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
+            check_scratch_source(&st, watermark)?;
+            self.d.workspace.check_location(&from)?;
+            let source = tmp.path().to_path_buf();
+            self.d
+                .workspace
+                .disk_gate()
+                .run(&location, move || fs::rename(source, to))
+                .await
+                .map_err(RpcError::from)?
+                .map_err(copy_error)
         }
+        .await;
+        drop(mark);
+        tokio::task::spawn_blocking(move || drop(tmp));
         published
     }
 }
@@ -225,7 +249,18 @@ fn check_scratch_source(st: &St, seq: u64) -> RpcResult<()> {
 }
 
 impl St {
+    pub(super) fn scratch_cleanup_idle(&self) -> RpcResult<()> {
+        if self.scratch_cleaning.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(err(
+                ErrorCode::Busy,
+                "the session's scratch directory is being cleaned up; try again in a moment",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn scratch_copy_idle(&self) -> RpcResult<()> {
+        self.scratch_cleanup_idle()?;
         if self.wt_busy() == Some(WtBusy::Rewinding) {
             return Err(err(ErrorCode::Busy, "the session is rewinding"));
         }

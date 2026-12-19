@@ -122,8 +122,9 @@ impl Sessions {
                 None => dir,
             }
         } else {
-            self.d.workspace.scratch_path(&st.row.id)
+            self.d.workspace.scratch_path(&st.row.id)?
         };
+        self.d.workspace.check_location(&cwd)?;
         if !cwd.is_dir() {
             return Err(reason_error(
                 ErrorCode::Invalid,
@@ -191,6 +192,7 @@ impl Sessions {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
             self.flow_guard(&st, super::FlowSessionOp::Rewind, None).await?;
+            st.scratch_cleanup_idle()?;
             if busy(&st) {
                 return Err(reason_error(ErrorCode::Busy, "busy", "the session is busy"));
             }

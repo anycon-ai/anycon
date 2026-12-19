@@ -377,7 +377,7 @@ anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`�
 | hub 可达（`GET /healthz`）、版本兼容 | 网络 / 反代 / 版本 |
 | 设备 token 有效（`control.auth` 成功） | 设备可能已被吊销，重新 `anycon init --force` 后配对 |
 | daemon 进程在跑、socket 可连 | `anycon service start` |
-| 每个 workspace 根一项：主根（`workspace`）可写、`.trash` `.scratch` 存在；每个额外根（`workspace:<路径>`）存在、是目录、可写，daemon 在跑时还要它启动时就带着这个根、`.trash` 在 | 主根：`anycon init` 或修权限。额外根：挂上磁盘 / 建目录之后重启 daemon（根只在启动时读）。`workspace_roots`：额外根的配置错误（相同 / 嵌套 / 在数据目录里或包含它 / 文件系统根），daemon 拒绝启动，改掉 `workspace.extra_roots` |
+| 每个 workspace 根一项：主根（`workspace`）可写、`.trash` `.scratch` 存在；每个额外根（`workspace:<路径>`）存在、是目录、可写，daemon 在跑时还要它启动时就带着这个根、`.trash` 在 | 主根：`anycon init` 或修权限；在外接盘上时挂上磁盘。额外根：挂上磁盘 / 建目录。两种根挂上之后，在跑的 daemon 几秒内自动接上；daemon 在跑时，没有响应的根直接按状态报失败（不去碰它）。`workspace_roots`：额外根的配置错误（相同 / 嵌套 / 在数据目录里或包含它 / 文件系统根），daemon 拒绝启动，改掉 `workspace.extra_roots` |
 | 每个 adapter 的探测结果（见 [daemon.md § 5](daemon.md#5-agent-探测与能力声明)） | 未安装 / 未登录 / 版本过低各自的命令 |
 | 登录 shell 的 `PATH` 能找到这些 agent | 说明 launchd 环境和终端不同，建议在 `config.toml` 写绝对路径（Windows 不跑登录 shell，用 `where.exe` 对照） |
 | launchd / systemd 服务 / Windows 计划任务已注册且开机自启 | `anycon service install` |

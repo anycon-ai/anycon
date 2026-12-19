@@ -86,6 +86,16 @@ impl Drop for PendingFlowTakeover<'_> {
 
 type RpcResult<T> = Result<T, RpcError>;
 
+/// 盘暂时不可用不是目录违规；内部盘闸失败同样不能触发项目进程回收。
+fn directory_unavailable(error: &RpcError) -> bool {
+    error.stable_code() == Some(ErrorCode::Internal)
+        || error
+            .data
+            .as_ref()
+            .and_then(|data| data.reason.as_deref())
+            .is_some_and(|reason| matches!(reason, "disk_not_responding" | "root_unavailable"))
+}
+
 fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
     RpcError::new(code, msg)
 }
@@ -217,20 +227,22 @@ struct TurnRt {
     turn_id: u64,
     /// 输入已交给 driver。
     dispatched: bool,
-    /// turn 开始（拿到名额）的时刻：`starting` 超时从这里算，覆盖拉起进程的时间。
+    /// `starting` 超时的起点：新进程覆盖拉起耗时，复用进程从复核后的派发开始算。
     started_at: Instant,
     /// 已收到 dispatch 之后的第一个 agent 事件。
     first_event: bool,
     cancel_requested_at: Option<Instant>,
     /// 正在为这个 turn 建 / 重建 worktree（拉起 agent 之前）：`starting` 的 60 秒超时先不算，建好之后重新计时（daemon.md § 10.1）。
     preparing: bool,
+    /// 复用进程前正在锁外复核目录；响应超时从实际派发开始算。
+    rechecking: bool,
     /// agent 自己开始的 turn（adapter 的 `TurnStarted`，没有用户消息，daemon.md § 7.5）。
     by_agent: bool,
     /// 合并后交给 driver 开轮、尚未收到模型响应的消息。
     opening_messages: Vec<String>,
     /// adapter 明确拒收了这批开轮消息，保留到收尾时标记送达不确定。
     opening_rejected: bool,
-    /// agent 自己的 turn 撞上开轮时，合并到同一轮里的这段输出无法确认用户消息。
+    /// agent 自发轮与用户开轮重叠；其输出不确认尚未派发的用户消息。
     overlaps_agent_turn: bool,
     /// 已交给 driver、尚未确认读到的插话（按派发顺序）。即使 `Send` 还在命令通道里也算待确认。
     unread_interjections: Vec<String>,
@@ -251,6 +263,8 @@ struct St {
     queued: bool,
     turn: Option<TurnRt>,
     backlog: Vec<Backlog>,
+    /// 开轮失败后的积压等下一次用户发送，不被 agent 自发轮自动重试。
+    backlog_paused: bool,
     /// 下一条消息的 `Backlog.ord`。
     next_ord: u64,
     /// 已经交给 driver、还没有结果的插话条数。大于 0 时后来的消息只入队、不开新 turn：
@@ -264,10 +278,12 @@ struct St {
     promoting: bool,
     /// scratch 复制期间保留目录，锁守卫在成功、失败或请求取消时释放。
     scratch_copy: Arc<AsyncMutex<()>>,
+    /// 保留期删除持有复制锁时为真，供并发操作给出准确的 busy 消息。
+    scratch_cleaning: Arc<std::sync::atomic::AtomicBool>,
     perms: Vec<PendingPerm>,
     needs_restart: bool,
     idle_since: Option<Instant>,
-    /// 进入 `ended` 的时间（回合数 / 预算用完后进程可能还活着，要按 `idle_timeout` 回收）。
+    /// 进入 `ended` / `error` 的时间；保留下来的进程照常按 `idle_timeout` 回收。
     ended_since: Option<Instant>,
     idle_notified: bool,
     watched_during_idle: bool,
@@ -457,12 +473,14 @@ impl St {
             queued: false,
             turn: None,
             backlog: vec![],
+            backlog_paused: false,
             next_ord: 0,
             interjecting: 0,
             interjection_after_turn: None,
             spawn_dir: None,
             promoting: false,
             scratch_copy: Arc::new(AsyncMutex::new(())),
+            scratch_cleaning: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             perms: vec![],
             needs_restart: false,
             idle_since: None,
@@ -610,6 +628,8 @@ pub struct Sessions {
     pr_round_running: Arc<std::sync::atomic::AtomicBool>,
     /// 已经有一轮每小时的 `cleanup` 在后台跑。
     cleanup_running: Arc<std::sync::atomic::AtomicBool>,
+    /// 周期目录复核独立运行，不阻塞清扫循环；同一时刻最多一轮。
+    recheck_running: Arc<std::sync::atomic::AtomicBool>,
     /// 每扫描这么多次起一轮 PR 自动归档（默认 [`PR_ROUND_EVERY`]；测试里可以调小）。
     pr_round_every: std::sync::atomic::AtomicU32,
     /// 每个会话当前 agent 进程的 `(driver 代号, pid)`（adapter 报告得出的才有；进程退出时清掉）。
@@ -626,8 +646,64 @@ pub struct Sessions {
     twin_ctx: std::sync::RwLock<std::sync::Weak<crate::daemon::Ctx>>,
 }
 
+/// 已校验并绑定附件的输入，等待记录、排队或派发。
+struct IncomingMessage {
+    message_id: String,
+    content: String,
+    attached: Vec<Attached>,
+}
+
+/// 锁外复核的内存快照：拿回会话锁后，只有这些条件没变才应用结果。
+#[derive(PartialEq, Eq)]
+struct RunningSnapshot {
+    project: Option<String>,
+    recorded: Option<String>,
+    spawn_dir: Option<PathBuf>,
+    gen: u64,
+    turn_id: Option<u64>,
+    driver: bool,
+    busy: bool,
+    wt: Option<WorktreeRow>,
+}
+
+impl RunningSnapshot {
+    fn of(st: &St) -> Self {
+        Self {
+            project: st.row.project.clone(),
+            recorded: st.row.project_loc.clone(),
+            spawn_dir: st.spawn_dir.clone(),
+            gen: st.driver_gen,
+            turn_id: st.turn.as_ref().map(|turn| turn.turn_id),
+            driver: st.driver.is_some(),
+            busy: st.deleted || st.wt_busy().is_some(),
+            wt: st.wt_row(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RunningCheck {
+    /// 这次请求实际走过锁外复核；能力变化不能把未复核的排队消息变成插话。
+    rechecked: bool,
+    project_error: Option<RpcError>,
+    worktree: Option<crate::worktree::WtCheck>,
+}
+
 /// 「同一时刻只有一个」的标记：拿到它的人跑，drop 时放回去（任务 panic 也会放）。
 struct RunFlag(Arc<std::sync::atomic::AtomicBool>);
+
+/// 清理完成或任务退出时一起释放忙标记和复制锁。
+struct ScratchCleanup {
+    copy: Option<tokio::sync::OwnedMutexGuard<()>>,
+    cleaning: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for ScratchCleanup {
+    fn drop(&mut self) {
+        drop(self.copy.take());
+        self.cleaning.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl RunFlag {
     fn try_take(flag: &Arc<std::sync::atomic::AtomicBool>) -> Option<RunFlag> {
@@ -683,6 +759,7 @@ impl Sessions {
             pr_checked: Mutex::new(HashMap::new()),
             pr_round_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             cleanup_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            recheck_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pr_round_every: std::sync::atomic::AtomicU32::new(PR_ROUND_EVERY),
             agent_pids: Mutex::new(HashMap::new()),
             workfiles: WorkFiles::new(),
@@ -1010,7 +1087,7 @@ impl Sessions {
         if new != SessionStatus::Idle {
             st.idle_since = None;
         }
-        if new == SessionStatus::Ended {
+        if matches!(new, SessionStatus::Ended | SessionStatus::Error) {
             st.ended_since.get_or_insert_with(Instant::now);
         } else {
             st.ended_since = None;
@@ -1315,12 +1392,10 @@ impl Sessions {
         // 项目：解析（missing / 被换成符号链接 / 规则不允许 → not_found）并记下它现在指向哪里
         let (project, project_loc) = match &p.project {
             Some(name) if !name.is_empty() => {
+                let (dir, loc) = self.d.workspace.resolve_project(name).await?;
                 if let Some(fork) = &fork {
-                    self.resolve_session_cwd(name, fork.project_loc.as_deref())?;
-                } else {
-                    self.d.workspace.project_path(name)?;
+                    self.check_recorded_cwd(name, fork.project_loc.as_deref(), dir, loc.clone())?;
                 }
-                let loc = self.d.workspace.project_loc(name)?;
                 (Some(self.d.workspace.canonical_project_name(name)), Some(loc))
             }
             _ => {
@@ -1330,10 +1405,7 @@ impl Sessions {
                 if let Some(fork) = &fork {
                     self.copy_fork_scratch(&fork.source.session_id, fork.watermark, &id).await?;
                 } else {
-                    self.d
-                        .workspace
-                        .scratch_dir(&id)
-                        .map_err(|e| err(ErrorCode::Internal, format!("scratch dir: {e}")))?;
+                    self.d.workspace.new_scratch(&id).await?;
                 }
                 (None, None)
             }
@@ -1431,7 +1503,7 @@ impl Sessions {
         };
         if let Some(error) = failure {
             if st.row.project.is_none() {
-                self.d.workspace.remove_scratch(&id);
+                self.d.workspace.remove_scratch(&id).await;
             }
             return Err(error);
         }
@@ -1457,9 +1529,12 @@ impl Sessions {
                 &sess,
                 &mut guard,
                 caller,
-                p.message_id.unwrap_or_default(),
-                p.prompt.unwrap_or_default(),
-                blobs.iter().map(|row| self.d.blobs.attached(row)).collect(),
+                IncomingMessage {
+                    message_id: p.message_id.unwrap_or_default(),
+                    content: p.prompt.unwrap_or_default(),
+                    attached: blobs.iter().map(|row| self.d.blobs.attached(row)).collect(),
+                },
+                None,
             )
             .await?;
         }
@@ -1585,12 +1660,12 @@ impl Sessions {
             return Err(err(ErrorCode::Invalid, "the message is too large (at most 1 MiB)"));
         }
         let sess = self.get(&p.session_id)?;
-        let mut st = sess.st.lock().await;
+        let (mut st, check) = self.lock_rechecked(&sess, |st| self.can_interject(st)).await?;
         if st.deleted {
             return Err(err(ErrorCode::NotFound, "session was deleted"));
         }
         let sid = p.session_id.clone();
-        let result = self.send_locked(&sess, &mut st, caller, p.message_id, p.content, p.attachments).await;
+        let result = self.send_locked(&sess, &mut st, caller, p, check).await;
         let accepted = result.as_ref().is_ok_and(|r| !r.duplicate);
         let takeover = st
             .row
@@ -1622,10 +1697,10 @@ impl Sessions {
         sess: &Arc<Session>,
         st: &mut St,
         caller: &Caller,
-        message_id: String,
-        content: String,
-        attachments: Vec<AttachmentRef>,
+        p: SessionSendParams,
+        check: RunningCheck,
     ) -> RpcResult<SessionSendResult> {
+        let SessionSendParams { message_id, content, attachments, .. } = p;
         // 幂等：同一 message_id 之前收到过。查询本身出错时不能当成新消息（会重复执行），直接报错让客户端重试
         let seen = self
             .d
@@ -1708,7 +1783,7 @@ impl Sessions {
             self.d.blobs.bind(&st.row.id, &rows).await?;
             rows.iter().map(|r| self.d.blobs.attached(r)).collect()
         };
-        self.accept_message(sess, st, caller, message_id, content, attached).await
+        self.accept_message(sess, st, caller, IncomingMessage { message_id, content, attached }, Some(check)).await
     }
 
     /// 记录已校验、附件已绑定的消息，并投递或排队。
@@ -1717,10 +1792,10 @@ impl Sessions {
         sess: &Arc<Session>,
         st: &mut St,
         caller: &Caller,
-        message_id: String,
-        content: String,
-        attached: Vec<Attached>,
+        input: IncomingMessage,
+        check: Option<RunningCheck>,
     ) -> RpcResult<SessionSendResult> {
+        let IncomingMessage { message_id, content, attached } = input;
         // 事件里写 daemon 的记录（含宽高），不是客户端给的
         let refs: Vec<AttachmentRef> = attached.iter().map(|a| a.reference.clone()).collect();
         // 用户事件和待确认项一起落库，之后才允许入队或交给 driver。
@@ -1756,30 +1831,30 @@ impl Sessions {
                 self.emit(st, Event::TitleChanged { title }).await;
             }
         }
+        // 新接受的用户消息也恢复上次开轮失败后留下的积压。
+        st.backlog_paused = false;
         // 终态的会话再发消息 = 要重新跑起来
         st.idle_since = None;
         let ts = now_ms();
 
         // turn 进行中
         if let Some(turn) = &st.turn {
-            let interject = self.d.agents.info(&st.row.agent).is_some_and(|i| i.capabilities.interject);
+            let dispatched = turn.dispatched;
             // 取消已经发出、turn 还没收尾时不插话（插进一个正在被中断的 turn，消息可能丢）；
             // 有插话还没有结果或队列里已有消息时也只入队，避免后来的消息先送达。
-            let dispatched = turn.dispatched;
-            let steerable =
-                dispatched && turn.cancel_requested_at.is_none() && st.interjecting == 0 && st.backlog.is_empty();
+            let steerable = check.as_ref().is_some_and(|check| check.rechecked) && self.can_interject(st);
             // 要落盘的附件需要知道工作目录；解析不了就不插话，排队等下一个 turn（那时目录会被重新解析和复核）
-            let cwd = self.session_cwd(st);
+            let cwd = if steerable { self.session_cwd(st) } else { None };
             let native = self.native_mimes(&st.row.agent);
             let needs_dir = attached.iter().any(|a| workfiles::needs_placing(&a.reference.mime, &native));
-            if interject && steerable && (cwd.is_some() || !needs_dir) {
+            if steerable && (cwd.is_some() || !needs_dir) {
                 let turn_id = turn.turn_id;
                 // 插话之前复核项目目录（ADR-33 第 5 条）：目录变了就不送出，消息退回队列，turn 以 not_found 结束、进程收掉
                 if st.driver.is_some() {
                     // 项目目录（关联项目）和 worktree 目录都要复核；worktree 出问题只收这个会话的进程
-                    let problem = match self.recheck_running_turn(st) {
-                        Some(e) => Some((e, true)),
-                        None => self.check_worktree(st).await.map(|e| (e, false)),
+                    let problem = match check {
+                        Some(check) => self.running_problem(st, check).await,
+                        None => None,
                     };
                     if let Some((e, whole_project)) = problem {
                         let msg = self.new_backlog(st, message_id, content, ts, attached);
@@ -1851,7 +1926,13 @@ impl Sessions {
     /// backlog 非空且没有 turn 在跑时尝试开始一个 turn：先拿并发名额，拿不到就排队。
     async fn try_begin(self: &Arc<Self>, sess: &Arc<Session>, st: &mut St) {
         // 已归档的会话不开新 turn：排队的消息不会在归档之后作为新 turn 发出（`send` 本来就拒绝，这里是兜底）
-        if st.turn.is_some() || st.backlog.is_empty() || st.deleted || st.interjecting > 0 || st.row.archived {
+        if st.turn.is_some()
+            || st.backlog.is_empty()
+            || st.backlog_paused
+            || st.deleted
+            || st.interjecting > 0
+            || st.row.archived
+        {
             return;
         }
         if !st.holds_slot {
@@ -1872,7 +1953,7 @@ impl Sessions {
         self.begin(sess, st).await;
     }
 
-    /// 已持有名额：开 turn。有活着的进程就直接投递；否则（或需要重启时）在后台任务里拉起再投递。
+    /// 已持有名额：开 turn。复用进程也先在后台复核目录；需要新进程时拉起、复核后再投递。
     /// 投递 / 拉起之前先用**当前**配置把设置完整复核一遍（配置可以热改：危险模式、会话 env 开关、模型表都可能变了）。
     async fn begin(self: &Arc<Self>, sess: &Arc<Session>, st: &mut St) {
         // 运行的 worktree 里同一时刻只有一个 turn（§ 30.11）：拿不到所有权就还回并发名额、排进 worktree 的队，等
@@ -1904,6 +1985,7 @@ impl Sessions {
             first_event: false,
             cancel_requested_at: None,
             preparing: !wt_ready,
+            rechecking: false,
             by_agent: false,
             opening_messages: Vec::new(),
             opening_rejected: false,
@@ -1926,23 +2008,10 @@ impl Sessions {
             tracing::info!(session = %st.row.id, background_tasks = st.background_tasks, "deferring the agent restart for new settings until its background tasks finish");
         }
         if st.driver.is_some() && !restart && wt_ready {
-            // ADR-33 第 5 条：复用活着的进程之前也复核项目目录——空闲进程上的会话不能在目录被换掉之后照样收消息
-            if let Some(e) = self.recheck_live_project(st) {
-                let project = st.row.project.clone();
-                // 项目现在解析不了：消息留在队列里（不清掉），目录恢复之后的下一个 turn 一起发出；`session.cancel` 才清空
-                self.fail_turn_with(st, &stable_code_str(&e), e.message.clone(), true).await;
-                if let Some(p) = project {
-                    self.release_project_soon(p);
-                }
-                return;
-            }
-            // worktree 目录同样每个 turn 开始前复核（ADR-34 第 9 条）：不见了 / 被换掉就停下，不在别的地方续接
-            if let Some(e) = self.check_worktree(st).await {
-                self.fail_turn_with(st, &stable_code_str(&e), e.message.clone(), true).await;
-                return;
-            }
-            let cwd = self.session_cwd(st);
-            self.dispatch(st, cwd).await;
+            st.turn.as_mut().expect("opening turn exists").rechecking = true;
+            let this = self.clone();
+            let sess = sess.clone();
+            tokio::spawn(async move { this.finish_reuse(sess, turn_id).await });
         } else {
             if let Some(d) = self.detach_driver(st).await {
                 self.retire(st, d);
@@ -1954,27 +2023,83 @@ impl Sessions {
         }
     }
 
-    /// 有项目的会话在复用活着的进程开新 turn 之前复核：项目现在还能解析、还是创建会话时的那个位置、而且和进程拉起时的目录一样。
-    /// 不满足返回错误（`not_found`）。没有项目（scratch）的会话没有要复核的。
-    fn recheck_live_project(&self, st: &St) -> Option<RpcError> {
-        let project = st.row.project.as_deref()?;
-        match self.resolve_session_cwd(project, st.row.project_loc.as_deref()) {
-            Err(e) => Some(e),
-            Ok((dir, _)) if st.spawn_dir.as_ref().is_some_and(|d| *d != dir) => Some(err(
-                ErrorCode::NotFound,
-                format!("the directory of project {project} changed since the agent process was started"),
-            )),
-            Ok(_) => None,
+    /// 权限放行和插话在锁外复核，拿回锁后核对进程、turn 和目录快照。
+    async fn lock_rechecked<'a>(
+        &self,
+        sess: &'a Session,
+        when: impl Fn(&St) -> bool,
+    ) -> RpcResult<(tokio::sync::MutexGuard<'a, St>, RunningCheck)> {
+        for _ in 0..3 {
+            let st = sess.st.lock().await;
+            let snapshot = RunningSnapshot::of(&st);
+            let wt = st.wt_row();
+            if !when(&st) {
+                return Ok((st, RunningCheck::default()));
+            }
+            drop(st);
+            let mut check = self.recheck_action(&snapshot, wt).await;
+            check.rechecked = true;
+            let st = sess.st.lock().await;
+            if RunningSnapshot::of(&st) == snapshot {
+                return Ok((st, check));
+            }
         }
+        Err(err(ErrorCode::Busy, "the session changed while its directory was being checked; try again"))
     }
 
-    /// turn 进行中的复核（放行权限请求之前、插话之前、周期检查）：只对关联项目的会话（根目录下的项目不会被这样换掉）。
-    fn recheck_running_turn(&self, st: &St) -> Option<RpcError> {
-        let project = st.row.project.as_deref()?;
-        if !self.d.workspace.is_linked(project) {
-            return None;
+    /// 排队中的消息不碰盘；插话前后用同一个内存条件决定是否复核、是否派发。
+    fn can_interject(&self, st: &St) -> bool {
+        self.d.agents.info(&st.row.agent).is_some_and(|info| info.capabilities.interject)
+            && st.turn.as_ref().is_some_and(|turn| turn.dispatched && turn.cancel_requested_at.is_none())
+            && st.interjecting == 0
+            && st.backlog.is_empty()
+    }
+
+    async fn recheck_action(&self, snapshot: &RunningSnapshot, wt: Option<WorktreeRow>) -> RunningCheck {
+        let mut check = RunningCheck::default();
+        if snapshot.busy || !snapshot.driver || snapshot.turn_id.is_none() {
+            return check;
         }
-        self.recheck_live_project(st)
+        let Some(project) = &snapshot.project else { return check };
+        if self.d.workspace.project_location(project).is_err() {
+            return check;
+        }
+        let dir = if self.d.workspace.is_linked(project) {
+            match self.resolve_session_cwd_gated(project, snapshot.recorded.as_deref()).await {
+                Err(error) if directory_unavailable(&error) => return check,
+                Err(error) => {
+                    check.project_error = Some(error);
+                    return check;
+                }
+                Ok((dir, _)) => {
+                    if snapshot.spawn_dir.as_ref().is_some_and(|path| *path != dir) {
+                        check.project_error = Some(err(
+                            ErrorCode::NotFound,
+                            format!("the directory of project {project} changed since the agent process was started"),
+                        ));
+                        return check;
+                    }
+                    dir
+                }
+            }
+        } else {
+            let Some(dir) = &snapshot.spawn_dir else { return check };
+            dir.clone()
+        };
+        if let Some(wt) = wt.filter(|row| matches!(row.state, WorktreeState::Active | WorktreeState::Kept)) {
+            check.worktree = self.verify_session_worktree(&dir, &wt).await.ok();
+        }
+        check
+    }
+
+    async fn running_problem(self: &Arc<Self>, st: &mut St, check: RunningCheck) -> Option<(RpcError, bool)> {
+        if let Some(error) = check.project_error {
+            return Some((error, true));
+        }
+        if let Some(why) = check.worktree.and_then(wt::MissingWhy::of) {
+            return Some((self.mark_worktree_missing(st, why).await, false));
+        }
+        None
     }
 
     /// 在新任务里收掉一个项目所有会话的进程（不能在持有会话锁的地方直接做）。同一个项目已经有一轮在跑时只记一笔
@@ -2016,40 +2141,122 @@ impl Sessions {
         }
     }
 
-    /// 周期检查（共享的定时任务里每 [`PROJECT_RECHECK_EVERY`] 次扫描一次，约 2 秒）。
+    /// 周期检查（每 [`PROJECT_RECHECK_EVERY`] 次清扫提交后台任务，约 2 秒；上一轮未完成就跳过）。
     ///
     /// - **关联项目**的会话，进程还活着的：有 turn 在跑的，也包括**没有 turn 但进程还在**（空闲 / 已结束）的。
     ///   目录变了就像放行前的复核一样收掉。
     /// - **有 worktree 的会话**（不只关联项目，ADR-34）：目录不见了 / 被换掉就标 `missing`、收这个会话的进程（有 turn 就以
     ///   `not_found` 结束）；`missing` 的目录自己回来了（复核通过）就恢复成 `active`。
+    ///   根下项目有进程时只用 spawn_dir；没有进程时按快照 stat，不枚举根来找名字。
     ///
     /// agent 不经审批自己执行的命令（包括它记住的「本会话都允许」之后的工具调用）在目录被换掉之后，最多还能持续
     /// 「一个检查间隔 + 收进程的时间」（SIGINT 后最多 5 秒宽限再 SIGKILL）；复核通过之后、答复真正送到 agent 之前换目录同样拦不住。
     /// 这是纵深防御，不是隔离。
     async fn recheck_running_projects(self: &Arc<Self>) {
-        for sess in self.all() {
-            // 正忙的会话下一轮再看；不能在这里等一把长时间被占着的锁
-            let Ok(mut st) = tokio::time::timeout(Duration::from_millis(50), sess.st.lock()).await else { continue };
-            if st.deleted {
-                continue;
+        let checks = self.all().into_iter().map(|sess| async move {
+            let (project, recorded, wt, spawn_dir, gen, has_driver) = {
+                let Ok(st) = tokio::time::timeout(Duration::from_millis(50), sess.st.lock()).await else { return };
+                if st.deleted || st.wt_busy().is_some() {
+                    return;
+                }
+                let Some(project) = st.row.project.clone() else { return };
+                if st.wt.is_none() && st.driver.is_none() {
+                    return;
+                }
+                if st.row.archived && st.driver.is_none() && st.turn.is_none() {
+                    return;
+                }
+                (
+                    project,
+                    st.row.project_loc.clone(),
+                    st.wt_row(),
+                    st.spawn_dir.clone(),
+                    st.driver_gen,
+                    st.driver.is_some(),
+                )
+            };
+            let linked = self.d.workspace.is_linked(&project);
+            if !linked && wt.is_none() {
+                return;
             }
-            if st.wt.is_some() {
-                self.recheck_worktree_periodic(&mut st).await;
+            // 根下普通项目不做目录替换复核；worktree 只用项目目录核对自身。
+            let resolved = if linked {
+                self.resolve_session_cwd_gated(&project, recorded.as_deref()).await
+            } else if has_driver {
+                let Some(dir) = spawn_dir.clone() else { return };
+                if self.d.workspace.check_location(&dir).is_err() {
+                    return;
+                }
+                Ok((dir, None))
+            } else {
+                self.d.workspace.project_dir_stat(&project).await.map(|dir| (dir, None))
+            };
+            let checked = match (&resolved, &wt) {
+                (Ok((dir, _)), Some(wt))
+                    if matches!(wt.state, WorktreeState::Active | WorktreeState::Kept | WorktreeState::Missing) =>
+                {
+                    Some(self.verify_session_worktree(dir, wt).await)
+                }
+                _ => None,
+            };
+            if resolved.as_ref().is_err_and(directory_unavailable)
+                || checked.as_ref().is_some_and(|result| result.as_ref().is_err_and(directory_unavailable))
+            {
+                return;
             }
-            if st.deleted || st.driver.is_none() {
-                continue;
+            let Ok(mut st) = tokio::time::timeout(Duration::from_millis(50), sess.st.lock()).await else { return };
+            if st.deleted
+                || st.driver_gen != gen
+                || st.driver.is_some() != has_driver
+                || st.row.project.as_deref() != Some(&project)
+                || st.row.project_loc != recorded
+                || st.spawn_dir != spawn_dir
+                || st.wt_busy().is_some()
+                || st.wt_row() != wt
+            {
+                return;
             }
-            if let Some(e) = self.recheck_running_turn(&st) {
-                if st.turn.is_some() {
-                    self.abort_turn_for_project(&mut st, &e).await;
-                } else if let Some(project) = st.row.project.clone() {
-                    // 没有 turn、进程还活着（空闲 / 已结束）：agent 的后台任务仍可能在被换掉的目录里跑，收进程；
-                    // 会话保持原状态，下一次 send 时同样的复核会给出 `not_found`
-                    tracing::warn!(session = %st.row.id, project = %project, "the directory of a linked project changed under an idle agent process; closing it");
-                    self.release_project_soon(project);
+            let error = match resolved {
+                Err(_) if !linked => return,
+                Err(error) => Some(error),
+                Ok((dir, _)) if linked && spawn_dir.is_some_and(|path| path != dir) => {
+                    Some(err(ErrorCode::NotFound, "the project directory changed since the agent process was started"))
+                }
+                Ok(_) => None,
+            };
+            if let Some(error) = error {
+                if st.driver.is_some() {
+                    if st.turn.is_some() {
+                        self.abort_turn_for_project(&mut st, &error).await;
+                    } else {
+                        self.release_project_soon(project);
+                    }
+                }
+                return;
+            }
+            if let (Some(wt), Some(Ok(check))) = (wt, checked) {
+                match check {
+                    crate::worktree::WtCheck::Ok { identity, .. } if wt.state == WorktreeState::Missing => {
+                        self.set_worktree_state(&mut st, WorktreeState::Active, Some(identity), None).await;
+                        self.persist(&st).await;
+                        self.push_changed(self.changed_payload(&st), true);
+                    }
+                    other if matches!(wt.state, WorktreeState::Active | WorktreeState::Kept) => {
+                        if let Some(why) = wt::MissingWhy::of(other) {
+                            let error = self.mark_worktree_missing(&mut st, why).await;
+                            if st.turn.is_some() {
+                                self.fail_turn_with(&mut st, &stable_code_str(&error), error.message.clone(), true)
+                                    .await;
+                            } else if let Some(driver) = self.detach_driver(&mut st).await {
+                                self.retire(&mut st, driver);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
-        }
+        });
+        futures::future::join_all(checks).await;
     }
 
     /// 显式装箱，切断 begin → release_project → cancel → end_turn → … 的 auto-trait 递归。
@@ -2606,6 +2813,10 @@ impl Sessions {
         );
         if let Some(t) = st.turn.as_mut() {
             t.dispatched = true;
+            if t.rechecking {
+                t.started_at = Instant::now();
+                t.rechecking = false;
+            }
             t.opening_messages = msgs.into_iter().map(|m| m.message_id).collect();
         }
         if st.driver.as_ref().is_none_or(|d| d.tx.send(DriverCmd::Send { input, retry: None, place }).is_err()) {
@@ -2654,13 +2865,15 @@ impl Sessions {
     /// 只在调用方刚复核过目录的时刻用（开 turn、插话）。解析不了（项目不见了、worktree 不是 `active` / `kept`）返回 `None`。
     fn session_cwd(&self, st: &St) -> Option<WorkDir> {
         let Some(project) = st.row.project.as_deref() else {
-            let dir = self.d.workspace.scratch_path(&st.row.id);
+            let dir = self.d.workspace.scratch_path(&st.row.id).ok()?;
+            self.d.workspace.check_location(&dir).ok()?;
             return Some(WorkDir { boundary: dir.clone(), cwd: dir });
         };
         let dir = match st.spawn_dir.clone() {
             Some(d) => d,
             None => self.d.workspace.project_path(project).ok()?,
         };
+        self.d.workspace.check_location(&dir).ok()?;
         match st.wt_row() {
             None => Some(WorkDir { boundary: dir.clone(), cwd: dir }),
             Some(w) if matches!(w.state, WorktreeState::Active | WorktreeState::Kept) => {
@@ -2670,11 +2883,78 @@ impl Sessions {
         }
     }
 
+    /// 复用进程的磁盘复核在会话锁外完成；回来后只提交同一轮、同一进程的结果。
+    async fn finish_reuse(self: &Arc<Self>, sess: Arc<Session>, turn_id: u64) {
+        let (project, recorded, id, wt, spawn_dir, gen) = {
+            let st = sess.st.lock().await;
+            if st.deleted || st.turn.as_ref().map(|turn| turn.turn_id) != Some(turn_id) {
+                return;
+            }
+            (
+                st.row.project.clone(),
+                st.row.project_loc.clone(),
+                st.row.id.clone(),
+                st.wt_row(),
+                st.spawn_dir.clone(),
+                st.driver_gen,
+            )
+        };
+        let resolved = match &project {
+            Some(name) => self.resolve_opening_cwd(name, recorded.as_deref()).await.map(|(dir, _)| dir),
+            None => self.d.workspace.ensure_scratch(&id).await.map_err(Into::into),
+        };
+        let checked = match (&project, &resolved, &wt) {
+            (Some(_), Ok(dir), Some(wt)) => Some(self.verify_session_worktree(dir, wt).await),
+            _ => None,
+        };
+        let mut st = sess.st.lock().await;
+        if st.deleted
+            || st.driver_gen != gen
+            || st.turn.as_ref().map(|turn| turn.turn_id) != Some(turn_id)
+            || st.driver.is_none()
+        {
+            return;
+        }
+        let dir = match resolved {
+            Ok(dir) => dir,
+            Err(failure) => {
+                self.fail_opening_turn(&mut st, &failure.error).await;
+                if failure.linked_problem {
+                    if let Some(project) = project {
+                        self.release_project_soon(project);
+                    }
+                }
+                return;
+            }
+        };
+        if project.is_some() && spawn_dir.is_some_and(|path| path != dir) {
+            let error = err(ErrorCode::NotFound, "the project directory changed since the agent process was started");
+            self.abort_turn_for_project(&mut st, &error).await;
+            return;
+        }
+        if let Some(result) = checked {
+            let error = match result {
+                Err(error) => Some(error),
+                Ok(check) => match wt::MissingWhy::of(check) {
+                    Some(why) => Some(self.mark_worktree_missing(&mut st, why).await),
+                    None => None,
+                },
+            };
+            if let Some(error) = error {
+                self.fail_opening_turn(&mut st, &error).await;
+                return;
+            }
+        }
+        let cwd = self.session_cwd(&st);
+        self.dispatch(&mut st, cwd).await;
+    }
+
     /// driver 里、送进 adapter 之前：把 agent 不原生收的附件复制进工作目录，返回要追加到文字末尾的清单（没有文字时不带开头的空行）。
     async fn place_files(&self, job: PlaceJob, text_is_empty: bool) -> Result<String, PlaceError> {
         let Some(wd) = job.cwd else {
             return Err(PlaceError::Dir("the session's working directory cannot be resolved".into()));
         };
+        self.d.workspace.check_location(&wd.cwd).map_err(|error| PlaceError::Dir(error.message))?;
         let git = job.project.then(|| self.d.worktrees.git());
         let placed = self.workfiles.place(git, &wd.boundary, &wd.cwd, &job.session_id, job.files).await?;
         Ok(workfiles::note(&placed, !text_is_empty))
@@ -2739,14 +3019,9 @@ impl Sessions {
         };
         // 工作目录：项目每次都重新解析（missing / 被换成符号链接 / 按当前规则不再允许 → not_found），并且要和会话创建时
         // 记下的位置一致：解除关联后这个名字指向了别的目录，旧会话不能在新目录里续接
-        let cwd: Result<(PathBuf, Option<String>), RpcError> = match &cwd_project {
-            Some(name) => self.resolve_session_cwd(name, recorded_loc.as_deref()),
-            None => self
-                .d
-                .workspace
-                .scratch_dir(&scratch_id)
-                .map(|d| (d, None))
-                .map_err(|e| err(ErrorCode::Internal, e.to_string())),
+        let cwd: Result<_, crate::workspace::SessionProjectError> = match &cwd_project {
+            Some(name) => self.resolve_opening_cwd(name, recorded_loc.as_deref()).await,
+            None => self.d.workspace.ensure_scratch(&scratch_id).await.map(|d| (d, None)).map_err(Into::into),
         };
         // worktree 会话：在项目目录里的 worktree 里工作。先建（重建）它——在 `spawn_driver` 之前，agent 的启动超时之后才开始算；
         // 失败时 `prepare_worktree` 已经收尾了这个 turn
@@ -2759,8 +3034,9 @@ impl Sessions {
             }
             _ => None,
         };
+        let release_on_resolve = cwd.as_ref().is_err_and(|failure| failure.linked_problem);
         let result: Result<(Driver, Option<String>, PathBuf), Result<AdapterError, RpcError>> = match cwd {
-            Err(e) => Err(Err(e)),
+            Err(failure) => Err(Err(failure.error)),
             Ok((cwd, backfill)) => {
                 let spawn_cwd = wt_dir.clone().unwrap_or_else(|| cwd.clone());
                 match self.spawn_driver(&scratch_id, &agent, spawn_cwd, settings, agent_start, gen).await {
@@ -2769,36 +3045,64 @@ impl Sessions {
                 }
             }
         };
-        let mut st = sess.st.lock().await;
-        let still_current = !st.deleted && st.turn.as_ref().map(|t| t.turn_id) == Some(turn_id) && st.driver_gen == gen;
         // 进程起来之后再复核一次项目目录：解析项目和进程真正启动之间目录被换掉了，就不让它收消息
+        let mut release_on_swap = false;
         let swapped_during_spawn = match (&result, &cwd_project) {
             (Ok((_, backfill, cwd)), Some(name)) => {
                 let loc = backfill.as_deref().or(recorded_loc.as_deref());
-                match self.resolve_session_cwd(name, loc) {
+                match self.resolve_opening_cwd(name, loc).await {
                     Ok((dir, _)) if dir == *cwd => None,
                     Ok(_) => Some(err(
                         ErrorCode::NotFound,
                         format!("the directory of project {name} changed while the agent process was starting"),
                     )),
-                    Err(e) => Some(e),
+                    Err(failure) => {
+                        release_on_swap = failure.linked_problem;
+                        Some(failure.error)
+                    }
                 }
             }
             _ => None,
         };
+        let wt_check = if swapped_during_spawn.is_none() {
+            let wt = { sess.st.lock().await.wt_row() };
+            match (&result, &cwd_project, wt) {
+                (Ok((_, _, dir)), Some(_), Some(wt)) => {
+                    let check = self.verify_session_worktree(dir, &wt).await;
+                    Some(check)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut st = sess.st.lock().await;
+        let still_current = !st.deleted && st.turn.as_ref().map(|t| t.turn_id) == Some(turn_id) && st.driver_gen == gen;
         match result {
             Ok((driver, _, _)) if still_current && swapped_during_spawn.is_some() => {
                 let e = swapped_during_spawn.expect("checked above");
                 self.retire(&mut st, driver);
                 self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
-                if let Some(p) = cwd_project.clone() {
+                if let Some(p) = cwd_project.clone().filter(|_| release_on_swap) {
                     self.release_project_soon(p);
                 }
             }
-            Ok((driver, _, cwd)) if still_current && self.worktree_changed_since(&st, &cwd).is_some() => {
+            Ok((driver, _, _)) if still_current && matches!(wt_check, Some(Err(_))) => {
+                let e = wt_check.expect("checked above").unwrap_err();
+                self.retire(&mut st, driver);
+                self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
+            }
+            Ok((driver, _, _))
+                if still_current
+                    && wt_check
+                        .as_ref()
+                        .and_then(|r| r.as_ref().ok())
+                        .is_some_and(|check| !matches!(check, crate::worktree::WtCheck::Ok { .. })) =>
+            {
                 // 进程起来的这一刻 worktree 目录被换掉 / 删掉了：不让它收消息
                 self.retire(&mut st, driver);
-                let why = self.worktree_changed_since(&st, &cwd).unwrap_or(wt::MissingWhy::Gone);
+                let why = wt::MissingWhy::of(wt_check.expect("checked above").expect("successful verification"))
+                    .unwrap_or(wt::MissingWhy::Gone);
                 let e = self.mark_worktree_missing(&mut st, why).await;
                 self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
             }
@@ -2828,6 +3132,9 @@ impl Sessions {
                 // 项目解析失败：不拉起，turn 以 `not_found` 之类的稳定错误码收尾，会话进入 error，修好以后可以再发；
                 // 没送出去的消息留在队列里，下一个成功的 turn 把它们和新消息按顺序一起发出
                 self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
+                if let Some(project) = cwd_project.filter(|_| release_on_resolve) {
+                    self.release_project_soon(project);
+                }
             }
             Err(_) => {}
         }
@@ -2840,10 +3147,41 @@ impl Sessions {
         project: &str,
         recorded: Option<&str>,
     ) -> Result<(PathBuf, Option<String>), RpcError> {
-        use crate::workspace::{LocCheck, Workspace};
         let ws = &self.d.workspace;
+        ws.project_location(project)?;
         let dir = ws.project_path(project)?;
         let now = ws.project_loc(project)?;
+        self.check_recorded_cwd(project, recorded, dir, now)
+    }
+
+    async fn resolve_session_cwd_gated(
+        &self,
+        project: &str,
+        recorded: Option<&str>,
+    ) -> RpcResult<(PathBuf, Option<String>)> {
+        self.resolve_opening_cwd(project, recorded).await.map_err(|failure| failure.error)
+    }
+
+    /// 保留真实关联问题的类型；历史位置不匹配不能回收当前项目其它会话的进程。
+    async fn resolve_opening_cwd(
+        &self,
+        project: &str,
+        recorded: Option<&str>,
+    ) -> Result<(PathBuf, Option<String>), crate::workspace::SessionProjectError> {
+        self.d.workspace.project_location(project)?;
+        let (dir, now) = self.d.workspace.resolve_project_for_session(project).await?;
+        self.check_recorded_cwd(project, recorded, dir, now).map_err(Into::into)
+    }
+
+    fn check_recorded_cwd(
+        &self,
+        project: &str,
+        recorded: Option<&str>,
+        dir: PathBuf,
+        now: String,
+    ) -> RpcResult<(PathBuf, Option<String>)> {
+        use crate::workspace::{LocCheck, Workspace};
+        let ws = &self.d.workspace;
         let Some(rec) = recorded else { return Ok((dir, Some(now))) };
         match ws.check_loc(rec, &now) {
             LocCheck::Same => Ok((dir, None)),
@@ -2980,6 +3318,40 @@ impl Sessions {
         }
     }
 
+    /// 未派发的复用 turn 遇到暂时不可用的位置，只结束这一轮，保留进程和后台任务。
+    async fn fail_opening_turn(self: &Arc<Self>, st: &mut St, error: &RpcError) {
+        if !directory_unavailable(error) {
+            self.fail_turn_with(st, &stable_code_str(error), error.message.clone(), true).await;
+            return;
+        }
+        let overlaps_agent_turn = st.turn.as_ref().is_some_and(|turn| turn.overlaps_agent_turn);
+        st.backlog_paused = true;
+        // 权限属于仍在运行的 agent 自发轮，用户开轮失败不能替它拒绝。
+        let permissions = if overlaps_agent_turn { std::mem::take(&mut st.perms) } else { Vec::new() };
+        self.emit(
+            st,
+            Event::Error {
+                code: stable_code_str(error),
+                message: error.message.clone(),
+                recoverable: true,
+                resets_at_ms: None,
+                limit_scope: None,
+            },
+        )
+        .await;
+        self.end_turn(st, TurnDoneReason::Error, None, Some(SessionStatus::Error)).await;
+        self.notify_error(st).await;
+        if overlaps_agent_turn {
+            st.perms = permissions;
+            self.begin_agent_turn(st).await;
+            if st.turn.is_none() {
+                self.deny_all_inner(st, "turn ended", false).await;
+            } else if !st.perms.is_empty() {
+                self.set_status(st, SessionStatus::WaitingPermission, None).await;
+            }
+        }
+    }
+
     /// 以一个 `error` 事件收尾当前 turn（会话进入 error 状态，可以修好设置后再 send）。
     async fn fail_turn_with(self: &Arc<Self>, st: &mut St, code: &str, message: String, recoverable: bool) {
         self.emit(st, Event::Error { code: code.into(), message, recoverable, resets_at_ms: None, limit_scope: None })
@@ -3038,17 +3410,7 @@ impl Sessions {
             "record turn end",
             self.d.store.turn_end(&st.row.id, turn_id, now_ms(), reason_s, usage_json.as_ref()).await,
         );
-        if let Some(u) = &usage {
-            let t = &mut st.row.usage;
-            t.input_tokens += u.input_tokens.unwrap_or(0);
-            t.output_tokens += u.output_tokens.unwrap_or(0);
-            t.cache_read_tokens += u.cache_read_tokens.unwrap_or(0);
-            t.cache_write_tokens += u.cache_write_tokens.unwrap_or(0);
-            if let Some(c) = u.cost_usd {
-                t.cost_usd = Some(t.cost_usd.unwrap_or(0.0) + c);
-            }
-        }
-        st.row.usage.turns += 1;
+        self.add_turn_usage(st, usage.as_ref());
         // 从清单派出的会话：这一轮结束了，把 agent 的最后一段话交给清单（§ 22.4）。时机和 `turn_finished` 一样：
         // 正常结束的一轮在后台任务还在跑时推迟，到推迟的通知发出（或作废）时一起交；取消、出错的立即交
         // 运行里的会话不记这一项的 `result`：每一步的结果在执行记录里（§ 22.4、§ 30.11）
@@ -3100,9 +3462,29 @@ impl Sessions {
         self.persist(st).await;
     }
 
+    /// 合并已经完成的一轮的用量，自发轮和用户轮使用相同的累计方式。
+    fn add_turn_usage(&self, st: &mut St, usage: Option<&anycon_protocol::Usage>) {
+        if let Some(u) = usage {
+            let t = &mut st.row.usage;
+            t.input_tokens += u.input_tokens.unwrap_or(0);
+            t.output_tokens += u.output_tokens.unwrap_or(0);
+            t.cache_read_tokens += u.cache_read_tokens.unwrap_or(0);
+            t.cache_write_tokens += u.cache_write_tokens.unwrap_or(0);
+            if let Some(c) = u.cost_usd {
+                t.cost_usd = Some(t.cost_usd.unwrap_or(0.0) + c);
+            }
+        }
+        st.row.usage.turns += 1;
+    }
+
     /// 积压消息要开下一个 turn：排到队尾（FIFO 公平），由 pump 在新任务里启动。
     /// 不在这里直接 `begin`：避免 begin → finish_begin → end_turn → begin 的异步递归。
     async fn requeue_for_backlog(self: &Arc<Self>, st: &mut St) {
+        if st.backlog_paused {
+            // 用户消息没有派发，流程不能把 agent 自发轮的完成当成这一步成功。
+            self.set_status(st, SessionStatus::Error, None).await;
+            return;
+        }
         let max = self.d.config.get().sessions.max_concurrent;
         let (will_wait, pos) = {
             let mut sc = self.sched.lock().unwrap();
@@ -3297,8 +3679,9 @@ impl Sessions {
     }
 
     /// agent 自己开始了一个 turn（Claude Code 的后台任务结束后 CLI 自己跑一轮处理结果，daemon.md § 7.5）：开一个没有
-    /// 用户消息的 turn，`turn_start.message_id` 为空串，结束照常是 adapter 的 `TurnDone`。已经有 turn 时忽略——那是
-    /// `send` 撞上了这一轮，adapter 把它并进了用户的 turn。不占并发名额：进程已经在跑，daemon 拦不住它（和后台任务一样）。
+    /// 用户消息的 turn，`turn_start.message_id` 为空串，结束照常是 adapter 的 `TurnDone`。已有派发的用户 turn 时合并处理；
+    /// 用户 turn 尚在复核目录时，由事件处理记录重叠，等开轮结果决定是否单独跟踪自发轮。
+    /// 不占并发名额：进程已经在跑，daemon 拦不住它（和后台任务一样）。
     /// 已归档的会话不跑 turn（§ 7.1）：不开，这一轮的事件照旧记在 turn 之外。
     async fn begin_agent_turn(self: &Arc<Self>, st: &mut St) {
         if st.turn.is_some() || st.driver.is_none() || st.row.archived {
@@ -3321,6 +3704,7 @@ impl Sessions {
             first_event: true,
             cancel_requested_at: None,
             preparing: false,
+            rechecking: false,
             by_agent: true,
             opening_messages: Vec::new(),
             opening_rejected: false,
@@ -3335,7 +3719,7 @@ impl Sessions {
     }
 
     /// adapter 报告进程里还在跑的后台任务数（daemon.md § 7.3）。降到 0 时会话才算真正空闲：空闲的会话从这时起
-    /// 重新计 `idle_timeout` 和 `session_idle`，`ended` 的同理。
+    /// 重新计 `idle_timeout` 和 `session_idle`，保留进程的 `ended` / `error` 也重新计时。
     async fn on_background(self: &Arc<Self>, st: &mut St, tasks: u32) {
         if st.background_tasks == tasks {
             return;
@@ -3351,7 +3735,7 @@ impl Sessions {
                     st.idle_notified = false;
                     st.watched_during_idle = self.d.clients.has_watchers(&st.row.id);
                 }
-                SessionStatus::Ended => st.ended_since = Some(now),
+                SessionStatus::Ended | SessionStatus::Error => st.ended_since = Some(now),
                 _ => {}
             }
         } else {
@@ -3414,6 +3798,18 @@ impl Sessions {
                 tracing::warn!(session = %st.row.id, "adapter emitted a daemon-owned event type; dropped");
             }
             Event::TurnDone { reason, usage, .. } => {
+                if st.turn.as_ref().is_some_and(|turn| !turn.dispatched && turn.overlaps_agent_turn) {
+                    // 自发轮先完成：只收它的输出和权限，用户消息仍在等目录复核。
+                    st.turn.as_mut().expect("opening turn exists").overlaps_agent_turn = false;
+                    self.deny_all_inner(st, "turn ended", false).await;
+                    self.flush_text(st).await;
+                    st.last_text.reset();
+                    st.delta_budgets.clear();
+                    self.add_turn_usage(st, usage.as_ref());
+                    self.set_status(st, SessionStatus::Starting, None).await;
+                    self.persist(st).await;
+                    return;
+                }
                 if st.turn.is_some() {
                     let deferred_failed = reason == TurnDoneReason::Error
                         && (st.row.pending_fork.is_some() || st.row.pending_rewind.is_some());
@@ -3906,7 +4302,19 @@ impl Sessions {
             return Err(err(ErrorCode::NotFound, format!("permission request {} not found", p.request_id)));
         };
         let sess = self.get(&sid)?;
-        let mut st = sess.st.lock().await;
+        let (mut st, check) = self
+            .lock_rechecked(&sess, |st| {
+                st.perms.iter().find(|pending| pending.req.request_id == p.request_id).is_some_and(|pending| {
+                    pending.req.options.iter().any(|option| {
+                        p.option_id.as_deref() == Some(&option.id)
+                            && matches!(
+                                option.kind,
+                                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+                            )
+                    })
+                })
+            })
+            .await?;
         let Some(idx) = st.perms.iter().position(|x| x.req.request_id == p.request_id) else {
             return Err(err(ErrorCode::AlreadyResolved, "permission request was already resolved"));
         };
@@ -3936,10 +4344,7 @@ impl Sessions {
         // 放行之前复核项目目录（ADR-33 第 5 条）：目录变了，这个请求改按拒绝答复 adapter，turn 以 not_found 结束，
         // 进程收掉；客户端的 `permission.respond` 得到 `not_found` 错误（请求已经被消耗：事件 `permission_resolved` 带的是拒绝选项）
         if allow {
-            let problem = match self.recheck_running_turn(&st) {
-                Some(e) => Some((e, true)),
-                None => self.check_worktree(&mut st).await.map(|e| (e, false)),
-            };
+            let problem = self.running_problem(&mut st, check).await;
             if let Some((e, whole_project)) = problem {
                 let deny = reject_option_id(&req);
                 st.perms.remove(idx);
@@ -4153,10 +4558,20 @@ impl Sessions {
             }
             SessionStatus::Starting | SessionStatus::Running | SessionStatus::WaitingPermission => {
                 self.deny_all(&mut st, "cancelled").await;
-                if st.driver.is_none() {
-                    // 还在拉起进程：直接收尾，finish_begin 发现 turn 已变会把新进程关掉
+                if st.driver.is_none() || st.turn.as_ref().is_some_and(|turn| !turn.dispatched) {
+                    // 尚未派发（拉起或复用前的复核）：直接收尾，后台任务核对 turn 后不再派发
                     self.discard_backlog(&mut st).await;
+                    let overlaps = st.turn.as_ref().is_some_and(|turn| turn.overlaps_agent_turn);
                     self.end_turn(&mut st, TurnDoneReason::Cancelled, None, None).await;
+                    if overlaps {
+                        self.begin_agent_turn(&mut st).await;
+                        if let Some(turn) = st.turn.as_mut() {
+                            turn.cancel_requested_at = Some(Instant::now());
+                        }
+                        if let Some(driver) = &st.driver {
+                            let _ = driver.tx.send(DriverCmd::Cancel);
+                        }
+                    }
                 } else {
                     if let Some(t) = st.turn.as_mut() {
                         t.cancel_requested_at = Some(Instant::now());
@@ -4536,7 +4951,7 @@ impl Sessions {
         self.d.blobs.remove_files(&blob_files);
         self.workfiles.forget(&blob_files);
         if was_scratch {
-            self.d.workspace.remove_scratch(session_id);
+            self.d.workspace.remove_scratch(session_id).await;
         }
         self.map.write().unwrap().remove(session_id);
         // 从清单派出的会话被删了：清单项重新算（§ 22.3）
@@ -4721,12 +5136,19 @@ impl Sessions {
                     Some(name) => self
                         .d
                         .workspace
-                        .project_path(name)
+                        .project_location(name)
                         .ok()
+                        .and_then(|_| self.d.workspace.project_path(name).ok())
                         .map(|d| r.rel_path.as_deref().map_or(d.clone(), |rel| d.join(rel))),
-                    None => Some(self.d.workspace.scratch_path(&r.id)),
+                    None => self.d.workspace.scratch_path(&r.id).ok(),
                 };
-                let workdir = dir.map(|d| crate::sys::canonicalize(&d).unwrap_or(d));
+                let workdir = dir.map(|d| {
+                    if self.d.workspace.check_location(&d).is_err() {
+                        d
+                    } else {
+                        crate::sys::canonicalize(&d).unwrap_or(d)
+                    }
+                });
                 crate::preview::ports::SessionTarget {
                     pid: pids.get(&r.id).map(|(_, p)| *p),
                     session_id: r.id,
@@ -5017,7 +5439,7 @@ impl Sessions {
                 recheck += 1;
                 if recheck >= this.recheck_every.load(std::sync::atomic::Ordering::Relaxed) {
                     recheck = 0;
-                    this.recheck_running_projects().await;
+                    this.spawn_project_recheck();
                 }
                 // PR 轮次（每个会话一次 `gh pr view`，最坏几十秒）和每小时的 `cleanup`（保留期删除要跑 git）都不在这条
                 // 共享循环里同步跑：否则它们跑的时候启动超时、权限超时、空闲回收和 2 秒一次的目录复核全部停摆
@@ -5042,6 +5464,16 @@ impl Sessions {
         tokio::spawn(async move {
             let _flag = flag;
             this.auto_archive_round().await;
+        });
+    }
+
+    /// 周期复核不占用清扫循环；上一轮仍在等盘时不再提交新一轮。
+    fn spawn_project_recheck(self: &Arc<Self>) {
+        let Some(flag) = RunFlag::try_take(&self.recheck_running) else { return };
+        let this = self.clone();
+        tokio::spawn(async move {
+            let _flag = flag;
+            this.recheck_running_projects().await;
         });
     }
 
@@ -5085,13 +5517,12 @@ impl Sessions {
             for rid in expired {
                 self.auto_deny_one(&mut st, &rid, "timeout").await;
             }
-            // starting 超时：从 turn 开始算，拉起进程（spawn）卡住也算在内；时长按 agent 配置，改了立即生效
+            // starting 超时覆盖拉起进程；复用进程的目录复核不计时，从派发重新算。
             if st.row.status == SessionStatus::Starting {
                 let start_timeout = start_timeout_override.unwrap_or_else(|| cfg.agent_start_timeout(&st.row.agent));
-                let timed_out = st
-                    .turn
-                    .as_ref()
-                    .is_some_and(|t| !t.first_event && !t.preparing && t.started_at.elapsed() > start_timeout);
+                let timed_out = st.turn.as_ref().is_some_and(|t| {
+                    !t.first_event && !t.preparing && !t.rechecking && t.started_at.elapsed() > start_timeout
+                });
                 if timed_out {
                     self.emit(
                         &mut st,
@@ -5137,8 +5568,8 @@ impl Sessions {
                 // 流程的调度器看的是同一个宽限：到点之后这个会话才算真正闲下来
                 self.wake_run(&st);
             }
-            // ended（回合数 / 预算用完）但进程还活着：和 idle 一样按 `idle_timeout` 回收，别让它一直占着进程
-            if st.row.status == SessionStatus::Ended
+            // ended / error 仍保留进程时，和 idle 一样按 `idle_timeout` 回收。
+            if matches!(st.row.status, SessionStatus::Ended | SessionStatus::Error)
                 && st.driver.is_some()
                 && st.background_tasks == 0
                 && !idle_timeout.is_zero()
@@ -5280,12 +5711,35 @@ impl Sessions {
             let cutoff = now_ms().saturating_sub(days as u64 * 86_400_000);
             for sess in self.all() {
                 let st = sess.st.lock().await;
-                if st.row.project.is_none()
+                if !st.deleted
+                    && !st.promoting
+                    && st.row.project.is_none()
                     && st.row.status == SessionStatus::Ended
                     && st.row.updated_ms < cutoff
-                    && st.scratch_copy_idle().is_ok()
                 {
-                    self.d.workspace.remove_scratch(&st.row.id);
+                    let id = st.row.id.clone();
+                    let ws = self.d.workspace.clone();
+                    if ws.scratch_path(&id).is_ok_and(|path| ws.check_location(&path).is_ok()) {
+                        let Ok(copy) = st.scratch_copy.clone().try_lock_owned() else { continue };
+                        // 前一轮可能刚放复制锁、尚未清标记，不能覆盖它仍持有的标记。
+                        if st
+                            .scratch_cleaning
+                            .compare_exchange(
+                                false,
+                                true,
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                            )
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        let cleanup = ScratchCleanup { copy: Some(copy), cleaning: st.scratch_cleaning.clone() };
+                        tokio::spawn(async move {
+                            let _cleanup = cleanup;
+                            ws.retain_scratch(&id).await;
+                        });
+                    }
                 }
             }
         }
@@ -5928,7 +6382,17 @@ mod interject_order_tests {
                 // 先把 Exited 放进优先处理的事件通道，再放 Send。两个操作都在同一把会话锁下完成。
                 handle.inject(AgentEvent::Exited { code: Some(code), error: None }).await;
                 let r = sessions
-                    .accept_message(&sess, &mut st, &Caller::daemon(), "m2".into(), "queued on driver".into(), vec![])
+                    .accept_message(
+                        &sess,
+                        &mut st,
+                        &Caller::daemon(),
+                        IncomingMessage {
+                            message_id: "m2".into(),
+                            content: "queued on driver".into(),
+                            attached: vec![],
+                        },
+                        Some(RunningCheck { rechecked: true, ..RunningCheck::default() }),
+                    )
                     .await
                     .unwrap();
                 assert_eq!((r.turn_id, r.queued), (Some(1), false));
@@ -6192,5 +6656,1441 @@ mod start_timeout_tests {
         assert_eq!(describe_wait(Duration::from_secs(90)), "90 seconds");
         assert_eq!(describe_wait(Duration::from_secs(1)), "1 second");
         assert_eq!(describe_wait(Duration::from_millis(400)), "400 ms");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod disk_tests {
+    use super::*;
+    use crate::testutil::{eventually, TestClient, TestDaemon};
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    async fn wait_status(td: &TestDaemon, id: &str, status: SessionStatus) {
+        assert!(
+            eventually(WAIT, || async { td.ctx.sessions.get(id).unwrap().st.lock().await.row.status == status }).await
+        );
+    }
+
+    async fn create(
+        td: &TestDaemon,
+        client: &mut TestClient,
+        project: Option<&str>,
+        prompt: Option<&str>,
+    ) -> SessionSummary {
+        client.call(td, methods::SESSION_CREATE, json!({
+            "agent": "fake", "project": project, "prompt": prompt, "message_id": uuid::Uuid::new_v4().to_string()
+        })).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn unavailable_startup_root_uses_private_fallback_for_agent_files_preview_fork_and_cleanup() {
+        let disk = tempfile::tempdir().unwrap();
+        let blocker = disk.path().join("file");
+        std::fs::write(&blocker, "not a directory").unwrap();
+        let configured = serde_json::to_string(&blocker.join("ws")).unwrap();
+        let td = TestDaemon::start_with(
+            &[("workspace.root", &configured), ("workspace.scratch_retention_days", "1")],
+            false,
+        )
+        .await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let base = td.ctx.workspace.fallback_scratch();
+        let path = base.join(&session.id);
+        assert_eq!(td.fake.spawns.lock().unwrap()[0].cwd, path);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&base).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::write(path.join("report.html"), "fallback report").unwrap();
+        let read: anycon_protocol::FsReadResult = client
+            .call(&td, methods::FS_READ, json!({"path": format!(".scratch/{}/report.html", session.id)}))
+            .await
+            .unwrap();
+        assert_eq!(read.text, "fallback report");
+        let head = anycon_protocol::PreviewRequestHead {
+            method: "GET".into(),
+            path: format!("/{}/report.html", session.id),
+            headers: Vec::new(),
+            websocket: false,
+        };
+        let reply = crate::preview::dirserve::prepare(&td.ctx.workspace, ".scratch", &head);
+        assert_eq!(reply.status(), 200);
+        use crate::preview::upstream::{Credit, Emit, UpEvent};
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let emit: Emit = Arc::new(move |event| {
+            captured.lock().unwrap().push(event);
+            true
+        });
+        crate::preview::dirserve::run(crate::preview::dirserve::DirCtx {
+            workspace: td.ctx.workspace.clone(),
+            dir: ".scratch".into(),
+            head,
+            credit: Credit::new(65536),
+            emit,
+        })
+        .await;
+        {
+            let events = events.lock().unwrap();
+            assert!(matches!(&events[0], UpEvent::Head(head) if head.status == 200));
+            let bytes = events
+                .iter()
+                .filter_map(|event| match event {
+                    UpEvent::Data(bytes) => Some(bytes.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(bytes, b"fallback report");
+            assert!(matches!(events.last(), Some(UpEvent::End)));
+        }
+        let opening: anycon_protocol::PreviewOpenResult =
+            client.call(&td, methods::PREVIEW_OPEN, json!({"dir": ".scratch"})).await.unwrap();
+        assert_eq!(opening.dir.as_deref(), Some(".scratch"));
+        let error = client
+            .call::<anycon_protocol::Empty>(
+                &td,
+                methods::SESSION_PROMOTE,
+                json!({"session_id": session.id, "name": "promoted"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("scratch_on_fallback"));
+        let watermark = td.ctx.sessions.get(&session.id).unwrap().st.lock().await.row.last_seq;
+        td.ctx.sessions.copy_fork_scratch(&session.id, watermark, "sess_fork").await.unwrap();
+        assert_eq!(std::fs::read_to_string(base.join("sess_fork/report.html")).unwrap(), "fallback report");
+        let old = create(&td, &mut client, None, None).await;
+        {
+            let sess = td.ctx.sessions.get(&old.id).unwrap();
+            let mut st = sess.st.lock().await;
+            st.row.status = SessionStatus::Ended;
+            st.row.updated_ms = now_ms() - 2 * 86_400_000;
+        }
+        td.ctx.sessions.cleanup().await;
+        assert!(
+            eventually(WAIT, || async {
+                base.join(&old.id).is_dir() && std::fs::read_dir(base.join(&old.id)).unwrap().next().is_none()
+            })
+            .await
+        );
+        let _: anycon_protocol::Empty =
+            client.call(&td, methods::SESSION_DELETE, json!({"session_id": session.id})).await.unwrap();
+        assert!(!path.exists());
+        td.ctx.workspace.remove_scratch("sess_fork").await;
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn existing_primary_scratch_fails_a_turn_without_moving_to_fallback() {
+        let td = TestDaemon::start().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, None).await;
+        let root = td.ctx.workspace.root().to_path_buf();
+        std::fs::rename(&root, root.with_file_name("away")).unwrap();
+        td.ctx.workspace.rescan_and_notify().await;
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id": session.id, "message_id": "m1", "content": "hello"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Error).await;
+        let history: anycon_protocol::SessionHistoryResult =
+            client.call(&td, methods::SESSION_HISTORY, json!({"session_id": session.id})).await.unwrap();
+        assert!(history.events.iter().any(|event| matches!(&event.event, Event::Error { code, message, .. }
+            if code == "not_found" && message.contains("not available"))));
+        assert_eq!(td.fake.spawn_count(), 0);
+        assert!(!td.paths.fallback_scratch().join(session.id).exists());
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn periodic_hang_does_not_hold_session_locks_or_close_the_agent() {
+        let td = TestDaemon::start().await;
+        td.ctx.workspace.create("project", false, None).await.unwrap();
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("project"), Some("hold")).await;
+        assert!(
+            eventually(WAIT, || async {
+                td.fake.handle_count() > 0 && !td.fake.last_handle().inputs.lock().unwrap().is_empty()
+            })
+            .await
+        );
+        let handle = td.fake.last_handle();
+        let root = td.ctx.workspace.root().to_path_buf();
+        let location = root.join(".disk-check");
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_millis(100));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&location);
+        tokio::time::pause();
+        let gate = td.ctx.workspace.disk_gate().clone();
+        let detection = tokio::spawn(async move { gate.run(&location, || ()).await });
+        let started = Instant::now();
+        while hang.entered_for_test() == 0 {
+            assert!(started.elapsed() < WAIT);
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(101)).await;
+        tokio::time::resume();
+        assert!(detection.await.unwrap().is_err());
+        let sessions = td.ctx.sessions.clone();
+        let checking = tokio::spawn(async move { sessions.recheck_running_projects().await });
+        let _: SessionSummary =
+            tokio::time::timeout(WAIT, client.call(&td, methods::SESSION_GET, json!({"session_id": session.id})))
+                .await
+                .unwrap()
+                .unwrap();
+        checking.await.unwrap();
+        assert!(td.ctx.workspace.disk_gate().affects(&root));
+        let scratch = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &scratch.id, SessionStatus::Idle).await;
+        {
+            let sess = td.ctx.sessions.get(&session.id).unwrap();
+            let st = sess.st.lock().await;
+            assert!(st.turn.is_some() && st.driver.is_some());
+            assert!(td.ctx.workspace.project_location("project").is_err());
+        }
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        drop(hang);
+        assert!(
+            eventually(WAIT, || async {
+                !td.ctx.workspace.disk_gate().affects(&root)
+                    && td.ctx.workspace.roots()[0].state() == crate::workspace::RootState::Available
+            })
+            .await
+        );
+        td.ctx.sessions.recheck_running_projects().await;
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        handle.release();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn post_spawn_disk_error_does_not_release_other_sessions_of_the_project() {
+        let td = TestDaemon::start().await;
+        td.ctx.workspace.create("project", false, None).await.unwrap();
+        let mut client = td.local_cli_client();
+        let first = create(&td, &mut client, Some("project"), Some("hold")).await;
+        assert!(
+            eventually(WAIT, || async {
+                td.fake.handle_count() > 0 && !td.fake.last_handle().inputs.lock().unwrap().is_empty()
+            })
+            .await
+        );
+        let handle = td.fake.last_handle();
+        let (entered, release) = td.fake.pause_next_spawn();
+        let second = create(&td, &mut client, Some("project"), Some("hello")).await;
+        entered.await.unwrap();
+        let root = td.ctx.workspace.root().to_path_buf();
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_millis(100));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&root);
+        release.send(()).unwrap();
+        wait_status(&td, &second.id, SessionStatus::Error).await;
+        let history: anycon_protocol::SessionHistoryResult =
+            client.call(&td, methods::SESSION_HISTORY, json!({"session_id": second.id})).await.unwrap();
+        assert!(history.events.iter().any(|event| matches!(&event.event, Event::Error { code, .. } if code == "busy")));
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert!(td.ctx.sessions.get(&first.id).unwrap().st.lock().await.turn.is_some());
+        drop(hang);
+        handle.release();
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stalled_worktree_checks_preserve_active_and_missing_state_until_recovery() {
+        let td = TestDaemon::start_git(&[]).await;
+        let _repo = td.new_repo("p");
+        td.ctx.workspace.rescan_and_notify().await;
+        let mut client = td.local_cli_client();
+        let session: SessionSummary = client
+            .call(
+                &td,
+                methods::SESSION_CREATE,
+                json!({
+                    "agent":"fake", "project":"p", "workspace":{"mode":"worktree"},
+                    "prompt":"hold", "message_id":"m1"
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            eventually(WAIT, || async {
+                td.fake.handle_count() > 0 && !td.fake.last_handle().inputs.lock().unwrap().is_empty()
+            })
+            .await
+        );
+        let handle = td.fake.last_handle();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        let root = td.ctx.workspace.root().to_path_buf();
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_millis(100));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&root);
+        {
+            let st = sess.st.lock().await;
+            assert_eq!(st.wt_row().unwrap().state, WorktreeState::Active);
+            let snapshot = RunningSnapshot::of(&st);
+            let wt = st.wt_row();
+            drop(st);
+            let check = td.ctx.sessions.recheck_action(&snapshot, wt).await;
+            assert!(check.project_error.is_none() && check.worktree.is_none());
+            let st = sess.st.lock().await;
+            assert_eq!(st.wt_row().unwrap().state, WorktreeState::Active);
+        }
+        td.ctx.sessions.recheck_running_projects().await;
+        {
+            let mut st = sess.st.lock().await;
+            td.ctx.sessions.set_worktree_state(&mut st, WorktreeState::Missing, None, None).await;
+        }
+        td.ctx.sessions.recheck_running_projects().await;
+        assert_eq!(sess.st.lock().await.wt_row().unwrap().state, WorktreeState::Missing);
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        drop(hang);
+        assert!(
+            eventually(WAIT, || async {
+                !td.ctx.workspace.disk_gate().is_down(&root)
+                    && td.ctx.workspace.roots()[0].state() == crate::workspace::RootState::Available
+            })
+            .await
+        );
+        td.ctx.sessions.recheck_running_projects().await;
+        assert_eq!(sess.st.lock().await.wt_row().unwrap().state, WorktreeState::Active);
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        handle.release();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        td.shutdown().await;
+    }
+
+    async fn wait_hang(hang: &crate::diskgate::HangGuard) {
+        assert!(eventually(WAIT, || async { hang.entered_for_test() > 0 }).await);
+    }
+
+    async fn linked_fixture() -> (tempfile::TempDir, TestDaemon, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let base = crate::sys::canonicalize(temp.path()).unwrap();
+        let path = base.join("linked");
+        std::fs::create_dir(&path).unwrap();
+        let roots = serde_json::to_string(&vec![base]).unwrap();
+        let td = TestDaemon::start_with(&[("workspace.link_roots", &roots)], false).await;
+        td.ctx.sessions.set_recheck_every(u32::MAX);
+        td.ctx.workspace.link(path.to_str().unwrap(), Some("linked")).await.unwrap();
+        (temp, td, path)
+    }
+
+    #[tokio::test]
+    async fn cancel_during_reuse_verification_prevents_dispatch() {
+        let td = TestDaemon::start().await;
+        td.ctx.sessions.set_recheck_every(u32::MAX);
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let root = td.ctx.workspace.root().to_path_buf();
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&root);
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id": session.id, "message_id": "cancelled-message", "content": "must never dispatch"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_hang(&hang).await;
+        td.ctx.sessions.cancel(&session.id).await.unwrap();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        assert!(sess.st.lock().await.turn.is_none());
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        drop(hang);
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id": session.id, "message_id": "after-cancel", "content": "continue"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let texts = handle.input_texts();
+        assert_eq!(texts.len(), 2);
+        assert!(!texts.iter().any(|text| text.contains("must never dispatch")));
+        let history: SessionHistoryResult = client
+            .call(
+                &td,
+                methods::SESSION_HISTORY,
+                json!({
+                    "session_id": session.id
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(history
+            .events
+            .iter()
+            .any(|event| matches!(event.event, Event::TurnDone { reason: TurnDoneReason::Cancelled, .. })));
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn periodic_swap_check_leaves_root_folder_projects_alone() {
+        let td = TestDaemon::start().await;
+        td.ctx.sessions.set_recheck_every(u32::MAX);
+        td.ctx.workspace.create("project", false, None).await.unwrap();
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("project"), Some("hold")).await;
+        wait_status(&td, &session.id, SessionStatus::Running).await;
+        let handle = td.fake.last_handle();
+        let root = td.ctx.workspace.root().to_path_buf();
+        std::fs::rename(root.join("project"), root.join("old-project")).unwrap();
+        std::fs::create_dir(root.join("project")).unwrap();
+        td.ctx.sessions.recheck_running_projects().await;
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert!(td.ctx.sessions.get(&session.id).unwrap().st.lock().await.turn.is_some());
+        handle.release();
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_hang_inside_periodic_resolution_keeps_the_session_lock_free() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hold")).await;
+        wait_status(&td, &session.id, SessionStatus::Running).await;
+        let handle = td.fake.last_handle();
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&path);
+        assert!(td.ctx.workspace.project_location("linked").is_ok());
+        td.ctx.sessions.spawn_project_recheck();
+        wait_hang(&hang).await;
+        td.ctx.sessions.spawn_project_recheck();
+        let _: SessionSummary =
+            tokio::time::timeout(WAIT, client.call(&td, methods::SESSION_GET, json!({"session_id": session.id})))
+                .await
+                .unwrap()
+                .unwrap();
+        td.ctx.sessions.sweep().await;
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert!(hang.entered_for_test() >= 1);
+        drop(hang);
+        assert!(eventually(WAIT, || async { !td.ctx.sessions.recheck_running.load(Ordering::SeqCst) }).await);
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        handle.release();
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fork_of_primary_scratch_fails_when_the_root_is_missing() {
+        let td = TestDaemon::start().await;
+        td.fake.fork_supported.store(true, Ordering::SeqCst);
+        td.ctx.agents.refresh_all().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let root = td.ctx.workspace.root().to_path_buf();
+        std::fs::rename(&root, root.with_file_name("away")).unwrap();
+        td.ctx.workspace.rescan_and_notify().await;
+        let error = client
+            .call::<SessionSummary>(&td, methods::SESSION_FORK, json!({"session_id": session.id}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::NotFound));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("root_unavailable"));
+        assert!(!td.ctx.workspace.fallback_scratch().exists());
+        let _: anycon_protocol::Empty =
+            client.call(&td, methods::SESSION_DELETE, json!({"session_id": session.id})).await.unwrap();
+        let away = root.with_file_name("away");
+        assert!(away.join(".scratch").join(&session.id).is_dir());
+        std::fs::rename(&away, &root).unwrap();
+        td.ctx.workspace.rescan_and_notify().await;
+        assert!(root.join(".scratch").join(&session.id).is_dir());
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fallback_retention_holds_copy_lock_and_preserves_cwd_for_resume() {
+        let disk = tempfile::tempdir().unwrap();
+        let blocker = disk.path().join("file");
+        std::fs::write(&blocker, "block").unwrap();
+        let root = serde_json::to_string(&blocker.join("ws")).unwrap();
+        let td = TestDaemon::start_with(&[("workspace.root", &root), ("workspace.scratch_retention_days", "1")], false)
+            .await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        td.ctx.sessions.restart(&session.id).await.unwrap();
+        let base = td.ctx.workspace.fallback_scratch();
+        let dir = base.join(&session.id);
+        std::fs::write(dir.join("old.txt"), "old").unwrap();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        {
+            let mut st = sess.st.lock().await;
+            st.row.status = SessionStatus::Ended;
+            st.row.updated_ms = now_ms() - 2 * 86_400_000;
+        }
+        let hang = td.ctx.workspace.disk_gate().hang_untracked_for_test(&base);
+        td.ctx.sessions.cleanup().await;
+        wait_hang(&hang).await;
+        let error = client
+            .call::<SessionSendResult>(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id": session.id, "message_id": "during-retention", "content": "busy"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert!(error.message.contains("being cleaned up"));
+        for (method, params) in [
+            (methods::SESSION_RESTART, json!({"session_id":session.id})),
+            (methods::SESSION_ARCHIVE, json!({"session_id":session.id})),
+            (methods::SESSION_UNARCHIVE, json!({"session_id":session.id})),
+            (methods::SESSION_DELETE, json!({"session_id":session.id})),
+            (methods::SESSION_FORK, json!({"session_id":session.id})),
+            (methods::SESSION_PROMOTE, json!({"session_id":session.id, "name":"later"})),
+            (methods::SESSION_REWIND, json!({"session_id":session.id, "message_id":"first", "scope":"conversation"})),
+        ] {
+            let error = client.call::<serde_json::Value>(&td, method, params).await.unwrap_err();
+            assert_eq!(error.stable_code(), Some(ErrorCode::Busy), "{method}: {error:?}");
+            assert!(error.message.contains("being cleaned up"), "{method}: {error:?}");
+        }
+        drop(hang);
+        assert!(
+            eventually(WAIT, || async {
+                let st = sess.st.lock().await;
+                !dir.join("old.txt").exists() && st.scratch_copy_idle().is_ok()
+            })
+            .await
+        );
+        assert!(dir.is_dir());
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id": session.id, "message_id": "after-retention", "content": "continue"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        assert_eq!(td.fake.spawns.lock().unwrap().last().unwrap().cwd, dir);
+        assert!(!td.ctx.workspace.root().join(".scratch").join(&session.id).exists());
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn interjection_and_permission_grant_skip_a_hung_linked_directory() {
+        let (_temp, td, path) = linked_fixture().await;
+        td.fake.interject.store(true, Ordering::SeqCst);
+        td.fake.interject_folds_into_turn.store(true, Ordering::SeqCst);
+        td.ctx.agents.refresh_all().await;
+        let mut client = td.local_cli_client();
+        let holding = create(&td, &mut client, Some("linked"), Some("hold")).await;
+        wait_status(&td, &holding.id, SessionStatus::Running).await;
+        let handle = td.fake.last_handle();
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&path);
+        let sessions = td.ctx.sessions.clone();
+        let sid = holding.id.clone();
+        let sending = tokio::spawn(async move {
+            sessions
+                .send(
+                    &Caller::daemon(),
+                    SessionSendParams {
+                        session_id: sid,
+                        message_id: "interject".into(),
+                        content: "more".into(),
+                        attachments: vec![],
+                    },
+                )
+                .await
+        });
+        wait_hang(&hang).await;
+        let _: SessionSummary =
+            tokio::time::timeout(WAIT, client.call(&td, methods::SESSION_GET, json!({"session_id": holding.id})))
+                .await
+                .unwrap()
+                .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        sending.await.unwrap().unwrap();
+        assert!(eventually(WAIT, || async { handle.inputs.lock().unwrap().len() == 2 }).await);
+        assert!(handle.inputs.lock().unwrap()[1].interject);
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert!(td.ctx.workspace.disk_gate().is_down(&path));
+        drop(hang);
+        assert!(eventually(WAIT, || async { !td.ctx.workspace.disk_gate().is_down(&path) }).await);
+        let asking = create(&td, &mut client, Some("linked"), Some("permission")).await;
+        wait_status(&td, &asking.id, SessionStatus::WaitingPermission).await;
+        let ask_handle = td.fake.last_handle();
+        let request_id = td.ctx.sessions.get(&asking.id).unwrap().st.lock().await.perms[0].req.request_id.clone();
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&path);
+        let sessions = td.ctx.sessions.clone();
+        let granting = tokio::spawn(async move {
+            let params: PermissionRespondParams = serde_json::from_value(json!({
+                "request_id": request_id, "option_id": "allow"
+            }))
+            .unwrap();
+            sessions.respond_permission(&Caller::daemon(), params).await
+        });
+        wait_hang(&hang).await;
+        let _: SessionSummary =
+            tokio::time::timeout(WAIT, client.call(&td, methods::SESSION_GET, json!({"session_id": asking.id})))
+                .await
+                .unwrap()
+                .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        granting.await.unwrap().unwrap();
+        wait_status(&td, &asking.id, SessionStatus::Idle).await;
+        assert_eq!(ask_handle.decisions.lock().unwrap()[0].1.option_id.as_deref(), Some("allow"));
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(ask_handle.shutdowns.load(Ordering::SeqCst), 0);
+        drop(hang);
+        handle.release();
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn root_worktree_rechecks_use_spawn_dir_and_never_list_the_root() {
+        let td = TestDaemon::start_git(&[]).await;
+        td.ctx.sessions.set_recheck_every(u32::MAX);
+        let repo = td.new_repo("p");
+        td.ctx.workspace.rescan_and_notify().await;
+        let mut client = td.local_cli_client();
+        let session: SessionSummary = client
+            .call(
+                &td,
+                methods::SESSION_CREATE,
+                json!({
+                    "agent": "fake", "project": "p", "workspace": {"mode":"worktree"},
+                    "prompt":"hello", "message_id":"first"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        td.ctx.sessions.restart(&session.id).await.unwrap();
+        let before = td.ctx.workspace.name_list_count_for_test();
+        td.ctx.sessions.recheck_running_projects().await;
+        assert_eq!(td.ctx.workspace.name_list_count_for_test(), before);
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":"hold", "content":"hold"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Running).await;
+        let handle = td.fake.last_handle();
+        std::fs::rename(&repo, repo.with_file_name("renamed")).unwrap();
+        let before = td.ctx.workspace.name_list_count_for_test();
+        td.ctx.sessions.recheck_running_projects().await;
+        assert_eq!(td.ctx.workspace.name_list_count_for_test(), before);
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        {
+            let st = sess.st.lock().await;
+            assert_eq!(st.wt_row().unwrap().state, WorktreeState::Missing);
+            assert!(st.turn.is_none());
+            assert_eq!(st.row.status, SessionStatus::Error);
+        }
+        assert!(eventually(WAIT, || async { handle.shutdowns.load(Ordering::SeqCst) == 1 }).await);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fresh_opening_releases_real_linked_swaps_but_not_recorded_location_mismatches() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let active = create(&td, &mut client, Some("linked"), Some("hold")).await;
+        wait_status(&td, &active.id, SessionStatus::Running).await;
+        let handle = td.fake.last_handle();
+        let opening = create(&td, &mut client, Some("linked"), None).await;
+        let sess = td.ctx.sessions.get(&opening.id).unwrap();
+        let original = {
+            let mut st = sess.st.lock().await;
+            let original = st.row.project_loc.clone();
+            st.row.project_loc = Some("linked:/some/previous/location".into());
+            original
+        };
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":opening.id, "message_id":"wrong-record", "content":"first"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &opening.id, SessionStatus::Error).await;
+        assert!(td.ctx.sessions.releasing.lock().unwrap().is_empty());
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert!(td.ctx.sessions.get(&active.id).unwrap().st.lock().await.driver.is_some());
+        sess.st.lock().await.row.project_loc = original;
+        let replacement = path.with_file_name("replacement");
+        std::fs::create_dir(&replacement).unwrap();
+        std::fs::rename(&path, path.with_file_name("original")).unwrap();
+        std::os::unix::fs::symlink(&replacement, &path).unwrap();
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":opening.id, "message_id":"real-swap", "content":"second"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &opening.id, SessionStatus::Error).await;
+        assert!(eventually(WAIT, || async { handle.shutdowns.load(Ordering::SeqCst) == 1 }).await);
+        assert_eq!(td.fake.spawn_count(), 1, "the fresh opening must fail before spawning");
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_only_sends_do_not_wait_for_a_hung_linked_disk() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hold")).await;
+        wait_status(&td, &session.id, SessionStatus::Running).await;
+        let handle = td.fake.last_handle();
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&path);
+        let queued: SessionSendResult = tokio::time::timeout(
+            WAIT,
+            client.call(
+                &td,
+                methods::SESSION_SEND,
+                json!({"session_id":session.id, "message_id":"queued", "content":"later"}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(queued.queued);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        let _: anycon_protocol::Empty =
+            tokio::time::timeout(WAIT, client.call(&td, methods::SESSION_CANCEL, json!({"session_id":session.id})))
+                .await
+                .unwrap()
+                .unwrap();
+        drop(hang);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fallback_retention_ignores_the_other_side_even_if_the_primary_hangs() {
+        let td = TestDaemon::start_with(&[("workspace.scratch_retention_days", "1")], false).await;
+        let root = td.ctx.workspace.root().to_path_buf();
+        let scratch = root.join(".scratch");
+        let saved = root.join(".scratch-saved");
+        std::fs::rename(&scratch, &saved).unwrap();
+        std::fs::write(&scratch, "not a directory").unwrap();
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, None).await;
+        std::fs::remove_file(&scratch).unwrap();
+        std::fs::rename(saved, &scratch).unwrap();
+        let dir = td.ctx.workspace.fallback_scratch().join(&session.id);
+        assert!(dir.is_dir());
+        std::fs::write(dir.join("old"), "old").unwrap();
+        let other = scratch.join(&session.id);
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("keep"), "keep").unwrap();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        {
+            let mut st = sess.st.lock().await;
+            st.row.status = SessionStatus::Ended;
+            st.row.updated_ms = now_ms() - 2 * 86_400_000;
+            st.promoting = true;
+        }
+        td.ctx.sessions.cleanup().await;
+        assert!(dir.join("old").exists(), "promotion excludes this session from retention");
+        sess.st.lock().await.promoting = false;
+        let hang = td.ctx.workspace.disk_gate().hang_untracked_for_test(&root);
+        td.ctx.sessions.cleanup().await;
+        assert!(
+            eventually(WAIT, || async {
+                let st = sess.st.lock().await;
+                !dir.join("old").exists() && st.scratch_copy_idle().is_ok()
+            })
+            .await
+        );
+        assert!(dir.is_dir());
+        assert!(other.join("keep").exists());
+        drop(hang);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reused_process_and_background_tasks_survive_an_unresponsive_location() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        handle.inject(AgentEvent::Background { tasks: 1 }).await;
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        assert!(eventually(WAIT, || async { sess.st.lock().await.background_tasks == 1 }).await);
+        let gen = sess.st.lock().await.driver_gen;
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&path);
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":"unavailable", "content":"continue"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_hang(&hang).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        wait_status(&td, &session.id, SessionStatus::Error).await;
+        {
+            let st = sess.st.lock().await;
+            assert!(st.driver.is_some() && st.turn.is_none());
+            assert_eq!(st.driver_gen, gen);
+            assert_eq!(st.background_tasks, 1);
+        }
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        drop(hang);
+        assert!(eventually(WAIT, || async { !td.ctx.workspace.disk_gate().is_down(&path) }).await);
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":"recovered", "content":"continue now"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        assert_eq!(td.fake.spawn_count(), 1);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 2);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reused_primary_scratch_process_survives_a_missing_root() {
+        let td = TestDaemon::start().await;
+        td.ctx.sessions.set_recheck_every(u32::MAX);
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let root = td.ctx.workspace.root().to_path_buf();
+        std::fs::rename(&root, root.with_file_name("away")).unwrap();
+        td.ctx.workspace.rescan_and_notify().await;
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":"missing", "content":"continue"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Error).await;
+        assert!(td.ctx.sessions.get(&session.id).unwrap().st.lock().await.driver.is_some());
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        assert!(!td.ctx.workspace.fallback_scratch().join(&session.id).exists());
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_snapshot_changes_return_busy_without_applying_a_stale_check() {
+        let td = TestDaemon::start_git(&[]).await;
+        let _repo = td.new_repo("p");
+        td.ctx.workspace.rescan_and_notify().await;
+        let mut client = td.local_cli_client();
+        let session: SessionSummary = client
+            .call(
+                &td,
+                methods::SESSION_CREATE,
+                json!({
+                    "agent":"fake", "project":"p", "workspace":{"mode":"worktree"}
+                }),
+            )
+            .await
+            .unwrap();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let checked = td
+            .ctx
+            .sessions
+            .lock_rechecked(&sess, |st| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                st.wt.as_ref().unwrap().with(|row, _| row.created_ms += 1);
+                true
+            })
+            .await;
+        let error = match checked {
+            Err(error) => error,
+            Ok(_) => panic!("a changing snapshot must not be applied"),
+        };
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_messages_during_a_fresh_spawn_do_not_resolve_the_working_directory() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), None).await;
+        let (entered, release) = td.fake.pause_next_spawn();
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":"opening", "content":"hello"
+                }),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(WAIT, entered).await.unwrap().unwrap();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        assert!(sess.st.lock().await.spawn_dir.is_none());
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&path);
+        let _ = td.ctx.workspace.take_sync_link_roots_for_test();
+        let queued: SessionSendResult = tokio::time::timeout(
+            WAIT,
+            client.call(
+                &td,
+                methods::SESSION_SEND,
+                json!({"session_id":session.id, "message_id":"queued", "content":"later"}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(queued.queued);
+        let _: anycon_protocol::Empty =
+            tokio::time::timeout(WAIT, client.call(&td, methods::SESSION_CANCEL, json!({"session_id":session.id})))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(td.ctx.workspace.take_sync_link_roots_for_test().is_empty());
+        drop(hang);
+        release.send(()).unwrap();
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_kept_error_process_is_reaped_after_background_drain_and_idle_timeout() {
+        let td = TestDaemon::start_with(&[("sessions.idle_timeout", "\"1h\"")], false).await;
+        td.ctx.sessions.set_recheck_every(u32::MAX);
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        handle.inject(AgentEvent::Background { tasks: 1 }).await;
+        assert!(eventually(WAIT, || async { sess.st.lock().await.background_tasks == 1 }).await);
+        let root = td.ctx.workspace.root().to_path_buf();
+        std::fs::rename(&root, root.with_file_name("away")).unwrap();
+        td.ctx.workspace.rescan_and_notify().await;
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":"missing", "content":"continue"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Error).await;
+        {
+            let mut st = sess.st.lock().await;
+            assert!(st.driver.is_some() && st.ended_since.is_some());
+            st.ended_since = Some(Instant::now().checked_sub(Duration::from_secs(7200)).unwrap_or_else(Instant::now));
+        }
+        td.ctx.sessions.sweep().await;
+        assert!(sess.st.lock().await.driver.is_some(), "background work prevents idle reaping");
+        let drained_after = Instant::now();
+        handle.inject(AgentEvent::Background { tasks: 0 }).await;
+        assert!(eventually(WAIT, || async { sess.st.lock().await.background_tasks == 0 }).await);
+        {
+            let st = sess.st.lock().await;
+            assert_eq!(st.row.status, SessionStatus::Error);
+            assert!(st.ended_since.unwrap() >= drained_after);
+        }
+        td.ctx.sessions.sweep().await;
+        assert!(sess.st.lock().await.driver.is_some(), "drain starts a new idle interval");
+        crate::config::set_value(&td.paths, "sessions.idle_timeout", "\"1ms\"").unwrap();
+        td.ctx.config.reload().unwrap();
+        assert!(
+            eventually(WAIT, || async {
+                td.ctx.sessions.sweep().await;
+                sess.st.lock().await.driver.is_none() && handle.shutdowns.load(Ordering::SeqCst) == 1
+            })
+            .await
+        );
+        assert_eq!(sess.st.lock().await.row.status, SessionStatus::Error);
+        td.shutdown().await;
+    }
+
+    async fn hang_reused_opening(td: &TestDaemon, id: &str, path: &std::path::Path) -> crate::diskgate::HangGuard {
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(path);
+        let mut client = td.local_cli_client();
+        let _: SessionSendResult = client
+            .call(td, methods::SESSION_SEND, json!({"session_id": id, "message_id": "opening", "content": "continue"}))
+            .await
+            .unwrap();
+        wait_hang(&hang).await;
+        hang
+    }
+
+    async fn wait_overlap(td: &TestDaemon, id: &str) {
+        let sess = td.ctx.sessions.get(id).unwrap();
+        assert!(
+            eventually(WAIT, || async {
+                sess.st.lock().await.turn.as_ref().is_some_and(|turn| !turn.dispatched && turn.overlaps_agent_turn)
+            })
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_overlapping_opening_cancels_the_tracked_agent_turn() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let hang = hang_reused_opening(&td, &session.id, &path).await;
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        let opening_id = sess.st.lock().await.turn.as_ref().unwrap().turn_id;
+        handle.inject(AgentEvent::TurnStarted).await;
+        wait_overlap(&td, &session.id).await;
+        let (cancel_entered, cancel_release) = handle.pause_next_cancel();
+        td.ctx.sessions.cancel(&session.id).await.unwrap();
+        tokio::time::timeout(WAIT, cancel_entered).await.unwrap().unwrap();
+        {
+            let st = sess.st.lock().await;
+            let turn = st.turn.as_ref().unwrap();
+            assert!(turn.by_agent && turn.turn_id > opening_id);
+            assert!(turn.cancel_requested_at.is_some());
+            assert_eq!(st.row.status, SessionStatus::Running);
+            assert!(st.backlog.is_empty());
+        }
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        cancel_release.send(()).unwrap();
+        handle
+            .inject(AgentEvent::Event(Event::TurnDone { turn_id: 0, reason: TurnDoneReason::Cancelled, usage: None }))
+            .await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        drop(hang);
+        let history: SessionHistoryResult =
+            client.call(&td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+        assert!(history.events.iter().any(|event| event.turn_id == Some(opening_id)
+            && matches!(event.event, Event::TurnDone { reason: TurnDoneReason::Cancelled, .. })));
+        assert_eq!(handle.cancels.load(Ordering::SeqCst), 1);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_overlapping_agent_completion_leaves_the_opening_pending() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let hang = hang_reused_opening(&td, &session.id, &path).await;
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        let opening_id = sess.st.lock().await.turn.as_ref().unwrap().turn_id;
+        handle.inject(AgentEvent::TurnStarted).await;
+        wait_overlap(&td, &session.id).await;
+        handle.inject(AgentEvent::Event(Event::TextDelta { text: "background result".into() })).await;
+        handle
+            .inject(AgentEvent::Event(Event::TurnDone { turn_id: 0, reason: TurnDoneReason::Completed, usage: None }))
+            .await;
+        assert!(
+            eventually(WAIT, || async {
+                let st = sess.st.lock().await;
+                st.turn.as_ref().is_some_and(|turn| turn.turn_id == opening_id && !turn.overlaps_agent_turn)
+            })
+            .await
+        );
+        {
+            let st = sess.st.lock().await;
+            assert_eq!(st.row.status, SessionStatus::Starting);
+            assert!(!st.turn.as_ref().unwrap().dispatched);
+            assert_eq!(st.backlog.len(), 1);
+            assert!(st.pending_results.is_empty());
+            assert!(!st.finish_notify_pending);
+        }
+        let history: SessionHistoryResult =
+            client.call(&td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+        assert!(!history
+            .events
+            .iter()
+            .any(|event| event.turn_id == Some(opening_id) && matches!(event.event, Event::TurnDone { .. })));
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        drop(hang);
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        assert_eq!(handle.inputs.lock().unwrap().len(), 2);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn overlapping_permissions_survive_an_unavailable_opening() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let hang = hang_reused_opening(&td, &session.id, &path).await;
+        handle.inject(AgentEvent::TurnStarted).await;
+        wait_overlap(&td, &session.id).await;
+        handle
+            .inject(AgentEvent::Permission(anycon_agent_api::PendingPermission {
+                request_id: "overlapping-permission".into(),
+                kind: PermissionKind::Tool,
+                title: "Background tool".into(),
+                detail: Default::default(),
+                options: vec![],
+                expires_in: None,
+            }))
+            .await;
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        assert!(eventually(WAIT, || async { sess.st.lock().await.perms.len() == 1 }).await);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        assert!(
+            eventually(WAIT, || async { sess.st.lock().await.turn.as_ref().is_some_and(|turn| turn.by_agent) }).await
+        );
+        {
+            let st = sess.st.lock().await;
+            assert_eq!(st.row.status, SessionStatus::WaitingPermission);
+            assert_eq!(st.perms.len(), 1);
+            assert_eq!(st.perms[0].req.request_id, "overlapping-permission");
+        }
+        assert_eq!(td.ctx.sessions.perm_index.lock().unwrap().get("overlapping-permission"), Some(&session.id));
+        assert!(handle.decisions.lock().unwrap().is_empty());
+        let history: SessionHistoryResult =
+            client.call(&td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+        assert!(!history.events.iter().any(|event| matches!(
+            &event.event, Event::PermissionResolved { request_id, .. } if request_id == "overlapping-permission"
+        )));
+        drop(hang);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reuse_recheck_does_not_consume_the_agent_start_timeout() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let hang = hang_reused_opening(&td, &session.id, &path).await;
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        td.ctx.sessions.set_start_timeout(Duration::from_secs(10));
+        {
+            let mut st = sess.st.lock().await;
+            st.turn.as_mut().unwrap().started_at =
+                Instant::now().checked_sub(Duration::from_secs(11)).unwrap_or_else(Instant::now);
+            st.backlog[0].content = "hold".into();
+        }
+        td.ctx.sessions.sweep().await;
+        {
+            let st = sess.st.lock().await;
+            assert_eq!(st.row.status, SessionStatus::Starting);
+            assert!(st.driver.is_some());
+            assert!(st.turn.as_ref().unwrap().rechecking);
+        }
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        let released_at = Instant::now();
+        drop(hang);
+        wait_status(&td, &session.id, SessionStatus::Running).await;
+        {
+            let st = sess.st.lock().await;
+            let turn = st.turn.as_ref().unwrap();
+            assert!(turn.started_at >= released_at);
+            assert!(!turn.rechecking);
+        }
+        assert_eq!(handle.inputs.lock().unwrap().len(), 2);
+        let history: SessionHistoryResult =
+            client.call(&td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+        assert!(!history.events.iter().any(|event| matches!(
+            &event.event, Event::Error { code, .. } if code == "agent_start_timeout"
+        )));
+        handle.release();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_turn_overlapping_an_unavailable_opening_remains_tracked() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        handle.inject(AgentEvent::Background { tasks: 1 }).await;
+        assert!(eventually(WAIT, || async { sess.st.lock().await.background_tasks == 1 }).await);
+        td.ctx.workspace.disk_gate().set_timeout_for_test(Duration::from_secs(60));
+        let hang = td.ctx.workspace.disk_gate().hang_for_test(&path);
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":"opening", "content":"continue"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_hang(&hang).await;
+        let opening_id = sess.st.lock().await.turn.as_ref().unwrap().turn_id;
+        handle.inject(AgentEvent::Background { tasks: 0 }).await;
+        handle.inject(AgentEvent::TurnStarted).await;
+        assert!(
+            eventually(WAIT, || async {
+                let st = sess.st.lock().await;
+                st.turn.as_ref().is_some_and(|turn| turn.turn_id == opening_id && turn.overlaps_agent_turn)
+            })
+            .await
+        );
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        assert!(
+            eventually(WAIT, || async { sess.st.lock().await.turn.as_ref().is_some_and(|turn| turn.by_agent) }).await
+        );
+        let agent_turn_id = {
+            let st = sess.st.lock().await;
+            assert_eq!(st.row.status, SessionStatus::Running);
+            assert!(st.driver.is_some());
+            st.turn.as_ref().unwrap().turn_id
+        };
+        assert!(agent_turn_id > opening_id);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1, "the failed opening was not dispatched");
+        handle.inject(AgentEvent::Event(Event::TextDelta { text: "background result".into() })).await;
+        drop(hang);
+        assert!(eventually(WAIT, || async { !td.ctx.workspace.disk_gate().is_down(&path) }).await);
+        handle
+            .inject(AgentEvent::Event(Event::TurnDone { turn_id: 0, reason: TurnDoneReason::Completed, usage: None }))
+            .await;
+        wait_status(&td, &session.id, SessionStatus::Error).await;
+        let history: SessionHistoryResult =
+            client.call(&td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+        assert!(history.events.iter().any(|event| event.turn_id == Some(opening_id)
+            && matches!(event.event, Event::TurnDone { reason: TurnDoneReason::Error, .. })));
+        assert!(history.events.iter().any(|event| event.turn_id == Some(agent_turn_id)
+            && matches!(&event.event, Event::TurnStart { message_id, .. } if message_id.is_empty())));
+        assert!(history.events.iter().any(|event| event.turn_id == Some(agent_turn_id)
+            && matches!(&event.event, Event::TextDelta { text } if text == "background result")));
+        assert!(history.events.iter().any(|event| event.turn_id == Some(agent_turn_id)
+            && matches!(event.event, Event::TurnDone { reason: TurnDoneReason::Completed, .. })));
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        {
+            let st = sess.st.lock().await;
+            assert!(st.backlog_paused);
+            assert_eq!(st.backlog.len(), 1);
+            assert!(!st.queued);
+        }
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({"session_id":session.id, "message_id":"next-send", "content":"now retry"}),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let texts = handle.input_texts();
+        assert_eq!(texts.len(), 2);
+        assert!(texts[1].contains("continue") && texts[1].contains("now retry"));
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn agent_turns_after_a_failed_opening_stay_errors_for_flow_collection() {
+        use crate::flows::collect::{classify, observe, Outcome, RoleKind, Seen};
+
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        let hang = hang_reused_opening(&td, &session.id, &path).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        wait_status(&td, &session.id, SessionStatus::Error).await;
+        drop(hang);
+        assert!(eventually(WAIT, || async { !td.ctx.workspace.disk_gate().is_down(&path) }).await);
+
+        for _ in 0..2 {
+            handle.inject(AgentEvent::TurnStarted).await;
+            wait_status(&td, &session.id, SessionStatus::Running).await;
+            handle
+                .inject(AgentEvent::Event(Event::TurnDone {
+                    turn_id: 0,
+                    reason: TurnDoneReason::Completed,
+                    usage: None,
+                }))
+                .await;
+            wait_status(&td, &session.id, SessionStatus::Error).await;
+            let observed = observe(&td.ctx.sessions, Some(&session.id), false).await.unwrap();
+            assert!(matches!(observed.seen, Seen::Live(view) if view.status == SessionStatus::Error && !view.busy));
+            assert_eq!(observed.last_turn.as_ref().unwrap().reason, Some(TurnDoneReason::Completed));
+            assert!(matches!(
+                classify(&observed.seen, observed.last_turn.as_ref(), observed.last_error.as_ref(), RoleKind::Local,),
+                Outcome::Failed(_)
+            ));
+            let sess = td.ctx.sessions.get(&session.id).unwrap();
+            let st = sess.st.lock().await;
+            assert!(st.driver.is_some() && st.ended_since.is_some());
+            assert!(st.backlog_paused);
+            assert_eq!(st.backlog.len(), 1);
+            assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        }
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_started_turn_with_pending_permissions_still_starts_running() {
+        let td = TestDaemon::start().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, None, Some("hello")).await;
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        let handle = td.fake.last_handle();
+        handle
+            .inject(AgentEvent::Permission(anycon_agent_api::PendingPermission {
+                request_id: "pending-before-agent-turn".into(),
+                kind: PermissionKind::Tool,
+                title: "Background tool".into(),
+                detail: Default::default(),
+                options: vec![],
+                expires_in: None,
+            }))
+            .await;
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        assert!(eventually(WAIT, || async { sess.st.lock().await.perms.len() == 1 }).await);
+        handle.inject(AgentEvent::TurnStarted).await;
+        wait_status(&td, &session.id, SessionStatus::Running).await;
+        {
+            let st = sess.st.lock().await;
+            assert!(st.turn.as_ref().unwrap().by_agent);
+            assert_eq!(st.perms.len(), 1);
+        }
+        assert!(handle.decisions.lock().unwrap().is_empty());
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_reused_spawn_directory_mismatch_releases_the_project() {
+        let (_temp, td, path) = linked_fixture().await;
+        let mut client = td.local_cli_client();
+        let active = create(&td, &mut client, Some("linked"), Some("hold")).await;
+        wait_status(&td, &active.id, SessionStatus::Running).await;
+        let active_handle = td.fake.last_handle();
+        let reused = create(&td, &mut client, Some("linked"), Some("hello")).await;
+        wait_status(&td, &reused.id, SessionStatus::Idle).await;
+        let reused_handle = td.fake.last_handle();
+        td.ctx.sessions.get(&reused.id).unwrap().st.lock().await.spawn_dir = Some(path.with_file_name("previous"));
+        let _: SessionSendResult = client
+            .call(
+                &td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":reused.id, "message_id":"mismatch", "content":"continue"
+                }),
+            )
+            .await
+            .unwrap();
+        wait_status(&td, &reused.id, SessionStatus::Error).await;
+        assert!(
+            eventually(WAIT, || async {
+                active_handle.shutdowns.load(Ordering::SeqCst) == 1
+                    && reused_handle.shutdowns.load(Ordering::SeqCst) == 1
+            })
+            .await
+        );
+        assert_eq!(reused_handle.inputs.lock().unwrap().len(), 1);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn enabling_interjection_after_a_skipped_recheck_keeps_the_message_queued() {
+        let (_temp, td, _path) = linked_fixture().await;
+        td.fake.interject.store(true, Ordering::SeqCst);
+        td.fake.interject_folds_into_turn.store(true, Ordering::SeqCst);
+        td.ctx.agents.refresh_all().await;
+        let mut client = td.local_cli_client();
+        let session = create(&td, &mut client, Some("linked"), Some("hold")).await;
+        wait_status(&td, &session.id, SessionStatus::Running).await;
+        let handle = td.fake.last_handle();
+        let sess = td.ctx.sessions.get(&session.id).unwrap();
+        td.fake.interject.store(false, Ordering::SeqCst);
+        td.ctx.agents.refresh_all().await;
+        assert!(!td.ctx.agents.info("fake").unwrap().capabilities.interject);
+        let sessions = &td.ctx.sessions;
+        let (st, check) = sessions.lock_rechecked(&sess, |st| sessions.can_interject(st)).await.unwrap();
+        assert!(!check.rechecked);
+        drop(st);
+        td.fake.interject.store(true, Ordering::SeqCst);
+        td.ctx.agents.refresh_all().await;
+        assert!(td.ctx.agents.info("fake").unwrap().capabilities.interject);
+        let mut st = sess.st.lock().await;
+        let result = sessions
+            .send_locked(
+                &sess,
+                &mut st,
+                &Caller::daemon(),
+                SessionSendParams {
+                    session_id: session.id.clone(),
+                    message_id: "queued".into(),
+                    content: "do this later".into(),
+                    attachments: vec![],
+                },
+                check,
+            )
+            .await
+            .unwrap();
+        assert!(result.queued);
+        assert_eq!(st.interjecting, 0);
+        drop(st);
+        assert_eq!(handle.inputs.lock().unwrap().len(), 1);
+        handle.release();
+        wait_status(&td, &session.id, SessionStatus::Idle).await;
+        td.shutdown().await;
     }
 }

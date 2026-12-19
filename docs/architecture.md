@@ -366,7 +366,7 @@ daemon 配置一个主根（`workspace.root`），可以再加几个额外根（
 
 另外可以把本机**已有的目录**关联为项目（ADR-33）：客户端在选择器里挑一个 `workspace.link_roots`（默认 `~`）之内的目录，daemon 记下它的路径，不移动、不复制；解除关联也不动文件。关联项目的边界是那个目录本身。两种方式并存：多个根是运维把一整个父目录（比如外接盘上的 `projects/`）交给 anycon，关联是客户端挑单个目录；关联目录的规则对所有根生效。
 
-额外根不存在（外接盘没插）时跳过并 warn，daemon 照常启动；额外根和别的根相同 / 嵌套、在数据目录里或包含数据目录、是文件系统根，是配置错误，daemon 拒绝启动。`node.info.workspace_roots` 列出所有根和它们现在能不能用。细节见 [spec/daemon.md § 10](spec/daemon.md#10-workspace)。
+根（含主根）不存在（外接盘没插）时跳过并 warn，daemon 照常启动；盘挂上之后自动接上，中途拔掉或卡住的根同样只是暂时不可用，不会拖住 daemon（[ADR-86](decisions.md#adr-86-外接盘掉线根可以中途不可用daemon-不被它拖住)）。额外根和别的根相同 / 嵌套、在数据目录里或包含数据目录、是文件系统根，是配置错误，daemon 拒绝启动。`node.info.workspace_roots` 列出所有根和它们现在能不能用。细节见 [spec/daemon.md § 10](spec/daemon.md#10-workspace) 和 [§ 10.2](spec/daemon.md#102-盘掉线和无响应)。
 
 ### 6.2 客户端的项目操作
 
@@ -386,7 +386,7 @@ daemon 配置一个主根（`workspace.root`），可以再加几个额外根（
 
 ### 6.3 临时会话
 
-不绑定项目的会话在主根的 `.scratch/<session-id>/` 下运行（scratch 只在主根），适合「帮我写个脚本试试」。产出满意可一键转成项目（`mv`，落在主根）。
+不绑定项目的会话在主根的 `.scratch/<session-id>/` 下运行，适合「帮我写个脚本试试」。产出满意可一键转成项目（`mv`，落在主根）。主根不可用（外接盘掉线）时，新建的临时会话放在数据目录旁边的备用目录 `<数据目录>-scratch/<session-id>/`，所以盘出问题时仍然能开会话、让 agent 帮忙排查；这样的会话不能直接转成项目（[ADR-86](decisions.md#adr-86-外接盘掉线根可以中途不可用daemon-不被它拖住)）。
 
 ### 6.5 每会话 worktree
 

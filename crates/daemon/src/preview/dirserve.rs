@@ -56,6 +56,10 @@ pub struct DirCtx {
 /// 名字不合法（空、`.`、`..`、含 `/` `\` NUL、以 `.` 开头的其它名字）→ `invalid`，不存在 / 不是目录 → `not_found`。
 pub fn resolve_dir(ws: &Workspace, dir: &str) -> Result<PathBuf, RpcError> {
     if dir == SCRATCH_DIR {
+        let fallback = ws.fallback_scratch();
+        if std::fs::symlink_metadata(&fallback).is_ok_and(|md| md.is_dir()) {
+            return crate::sys::canonicalize(fallback).map_err(|e| RpcError::new(ErrorCode::NotFound, e.to_string()));
+        }
         let p = ws.resolve_rel(SCRATCH_DIR)?;
         if !p.is_dir() {
             return Err(RpcError::new(ErrorCode::NotFound, ".scratch is not a directory"));
@@ -257,8 +261,12 @@ fn rel_segments(target: &Path, root: &Path) -> Option<Vec<String>> {
 
 /// 按请求准备响应（同步：解析目录、canonicalize、打开文件；调用方放到阻塞线程上）。
 pub fn prepare(ws: &Workspace, dir: &str, head: &PreviewRequestHead) -> Reply {
+    prepare_at(ws, dir, head, None)
+}
+
+fn check_request(head: &PreviewRequestHead) -> Result<(bool, ReqPath), Reply> {
     if head.websocket {
-        return not_found();
+        return Err(not_found());
     }
     let head_only = head.method.eq_ignore_ascii_case("HEAD");
     if !head_only && !head.method.eq_ignore_ascii_case("GET") {
@@ -266,13 +274,35 @@ pub fn prepare(ws: &Workspace, dir: &str, head: &PreviewRequestHead) -> Reply {
         if let Reply::Small { headers, .. } = &mut r {
             headers.push(h("allow", "GET, HEAD"));
         }
-        return r;
+        return Err(r);
     }
-    let Some(req) = parse_path(&head.path) else { return text(400, "bad request\n") };
+    let Some(req) = parse_path(&head.path) else { return Err(text(400, "bad request\n")) };
     if is_hidden(&req.segs) {
-        return not_found();
+        return Err(not_found());
     }
-    let Ok(root) = resolve_dir(ws, dir) else { return not_found() };
+    Ok((head_only, req))
+}
+
+fn prepare_at(ws: &Workspace, dir: &str, head: &PreviewRequestHead, resolved: Option<PathBuf>) -> Reply {
+    let (head_only, req) = match check_request(head) {
+        Ok(request) => request,
+        Err(reply) => return reply,
+    };
+    let root = if resolved.is_some() {
+        resolved
+    } else if dir == SCRATCH_DIR {
+        let fallback = req.segs.first().is_some_and(|id| ws.fallback_session(id).ok().flatten().is_some());
+        if fallback {
+            crate::sys::canonicalize(ws.fallback_scratch()).ok()
+        } else if ws.check_location(ws.root()).is_ok() {
+            ws.resolve_rel(SCRATCH_DIR).ok()
+        } else {
+            None
+        }
+    } else {
+        resolve_dir(ws, dir).ok()
+    };
+    let Some(root) = root.filter(|root| ws.check_location(root).is_ok()) else { return not_found() };
     let mut segs = req.segs.clone();
     let mut index = false;
     let target = loop {
@@ -337,20 +367,77 @@ pub fn prepare(ws: &Workspace, dir: &str, head: &PreviewRequestHead) -> Reply {
 pub async fn run(ctx: DirCtx) {
     let DirCtx { workspace, dir, head, credit, emit } = ctx;
     let head_only = head.method.eq_ignore_ascii_case("HEAD");
-    let reply = match tokio::task::spawn_blocking(move || prepare(&workspace, &dir, &head)).await {
-        Ok(r) => r,
-        Err(_) => {
-            emit(UpEvent::Reset { code: PreviewResetCode::Internal, message: "cannot prepare the response" });
-            return;
+    // 无响应位置先回 404；其它请求仍在碰盘前完成原来的方法、路径和隐藏文件检查。
+    let hint = if dir == SCRATCH_DIR {
+        let fallback = parse_path(&head.path)
+            .and_then(|request| request.segs.first().cloned())
+            .is_some_and(|id| workspace.fallback_session(&id).ok().flatten().is_some());
+        let path = if fallback { workspace.fallback_scratch() } else { workspace.root().to_path_buf() };
+        workspace.check_location(&path)
+    } else {
+        workspace.project_location(&dir).map(|_| ())
+    };
+    if hint
+        .as_ref()
+        .is_err_and(|error| error.data.as_ref().and_then(|data| data.reason.as_deref()) == Some("disk_not_responding"))
+    {
+        send_reply(not_found(), head_only, &credit, &emit).await;
+        return;
+    }
+    if let Err(reply) = check_request(&head) {
+        send_reply(reply, head_only, &credit, &emit).await;
+        return;
+    }
+    let mut resolved = None;
+    let location = if dir == SCRATCH_DIR {
+        match parse_path(&head.path).and_then(|req| req.segs.first().cloned()) {
+            Some(id) if workspace.fallback_session(&id).ok().flatten().is_some() => workspace.fallback_scratch(),
+            _ => workspace.root().to_path_buf(),
+        }
+    } else {
+        match workspace.resolve_project(&dir).await {
+            Ok((path, _)) => {
+                let location = workspace.path_location(&path);
+                resolved = Some(path);
+                match location {
+                    Ok(location) => location,
+                    Err(_) => {
+                        send_reply(not_found(), head_only, &credit, &emit).await;
+                        return;
+                    }
+                }
+            }
+            Err(_) => {
+                send_reply(not_found(), head_only, &credit, &emit).await;
+                return;
+            }
         }
     };
+    let reply = if workspace.check_location(&location).is_err() {
+        not_found()
+    } else {
+        let gate = workspace.disk_gate().clone();
+        match gate.run(&location, move || prepare_at(&workspace, &dir, &head, resolved)).await {
+            Ok(r) => r,
+            Err(crate::diskgate::DiskError::NotResponding(_)) => not_found(),
+            Err(_) => {
+                emit(UpEvent::Reset { code: PreviewResetCode::Internal, message: "cannot prepare the response" });
+                return;
+            }
+        }
+    };
+    send_reply(reply, head_only, &credit, &emit).await;
+}
+
+/// 查找失败和文件响应共用发送路径，保留缓存、安全头以及 HEAD 的语义。
+async fn send_reply(reply: Reply, head_only: bool, credit: &Credit, emit: &Emit) {
     match reply {
         Reply::Small { status, headers, body } => {
             let head = PreviewResponseHead { status, headers, encoding: PreviewBodyEncoding::Identity };
             if !emit(UpEvent::Head(head)) {
                 return;
             }
-            if !head_only && !body.is_empty() && !send_data(&credit, &emit, &body).await {
+            if !head_only && !body.is_empty() && !send_data(credit, emit, &body).await {
                 return;
             }
             emit(UpEvent::End);
@@ -360,7 +447,7 @@ pub async fn run(ctx: DirCtx) {
             if !emit(UpEvent::Head(PreviewResponseHead { status: 200, headers, encoding })) {
                 return;
             }
-            if send_body && !send_file(file, len, gzip, &credit, &emit).await {
+            if send_body && !send_file(file, len, gzip, credit, emit).await {
                 return;
             }
             emit(UpEvent::End);
@@ -410,6 +497,67 @@ mod tests {
 
     fn segs(p: &str) -> Vec<String> {
         parse_path(p).unwrap().segs
+    }
+
+    #[tokio::test]
+    async fn a_down_scratch_root_returns_the_normal_404_without_starting_disk_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::config::Paths::new(temp.path().join("data"));
+        std::fs::create_dir_all(&paths.home).unwrap();
+        let store = crate::store::Store::open(&paths.db()).await.unwrap();
+        let config = crate::config::ConfigStore::with_config(paths, crate::config::Config::default());
+        let ws = Workspace::new(
+            &temp.path().join("ws"),
+            config,
+            store,
+            crate::clients::Clients::new(),
+            Arc::new(std::collections::HashMap::new()),
+        )
+        .await
+        .unwrap();
+        let root = ws.root().to_path_buf();
+        let hang = ws.disk_gate().hang_for_test(&root);
+        tokio::time::pause();
+        let gate = ws.disk_gate().clone();
+        let operation = tokio::spawn(async move { gate.run(&root, || ()).await });
+        let started = std::time::Instant::now();
+        while hang.entered_for_test() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(crate::diskgate::DISK_OP_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        assert!(operation.await.unwrap().is_err());
+        let entered = hang.entered_for_test();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let emit: Emit = Arc::new(move |event| {
+            captured.lock().unwrap().push(event);
+            true
+        });
+        run(DirCtx {
+            workspace: ws,
+            dir: SCRATCH_DIR.into(),
+            head: PreviewRequestHead {
+                method: "GET".into(),
+                path: "/sess_absent/file.html".into(),
+                headers: Vec::new(),
+                websocket: false,
+            },
+            credit: Credit::new(65536),
+            emit,
+        })
+        .await;
+        {
+            let events = events.lock().unwrap();
+            let UpEvent::Head(head) = &events[0] else { panic!("expected a response head") };
+            assert_eq!(head.status, 404);
+            assert!(head.headers.iter().any(|(key, value)| key == "cache-control" && value == "no-cache"));
+            assert!(head.headers.iter().any(|(key, value)| key == "x-content-type-options" && value == "nosniff"));
+            assert!(matches!(events.last(), Some(UpEvent::End)));
+        }
+        assert_eq!(hang.entered_for_test(), entered);
+        drop(hang);
     }
 
     #[test]

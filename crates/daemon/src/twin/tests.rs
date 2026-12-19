@@ -219,18 +219,22 @@ async fn delete_runs_removes_finished_local_runs_in_the_range() {
     let (td, _) = fixture(false).await;
     let mut client = td.local_cli_client();
     let store = &td.ctx.store;
+    // 启动清理可能尚未完成；样本必须在真实时钟的保留期内。
+    let base = crate::util::now_ms().saturating_sub(10_000);
     for (id, started) in [("before", 999), ("first", 1_000), ("last", 1_999), ("after", 2_000)] {
-        store.save_twin_run(&stat_run(id, started, false, TwinRunResult::Idle, vec![], &[])).await.unwrap();
+        store.save_twin_run(&stat_run(id, base + started, false, TwinRunResult::Idle, vec![], &[])).await.unwrap();
     }
-    let mut running = stat_run("running", 1_500, false, TwinRunResult::Idle, vec![], &[]);
+    let mut running = stat_run("running", base + 1_500, false, TwinRunResult::Idle, vec![], &[]);
     running.finished_ms = None;
     store.save_twin_run(&running).await.unwrap();
-    let mut device = stat_run("device", 1_500, false, TwinRunResult::Idle, vec![], &[]);
+    let mut device = stat_run("device", base + 1_500, false, TwinRunResult::Idle, vec![], &[]);
     device.requester = "twin-device".into();
     store.save_twin_run(&device).await.unwrap();
 
-    let r: TwinDeleteRunsResult =
-        client.call(&td, methods::TWIN_DELETE_RUNS, json!({"from_ms":1_000,"to_ms":2_000})).await.unwrap();
+    let r: TwinDeleteRunsResult = client
+        .call(&td, methods::TWIN_DELETE_RUNS, json!({"from_ms":base + 1_000,"to_ms":base + 2_000}))
+        .await
+        .unwrap();
     assert_eq!(r.deleted, 2);
     assert!(client.wait_notification(Duration::from_secs(5), |n| n.method == methods::TWIN_CHANGED).await.is_some());
     let mut left: Vec<String> =
@@ -1864,6 +1868,19 @@ async fn run_usage_sums_the_calls_and_leaves_missing_members_out() {
     td.shutdown().await;
 }
 
+/// 保留期内选一个相邻两日均为 24 小时的日界，固定时长样本不跨夏令时切换。
+fn recent_test_day() -> u64 {
+    let mut day = local_day_start(crate::util::now_ms()).unwrap();
+    loop {
+        let previous = local_day_start(day - 12 * 60 * MINUTE).unwrap();
+        let next = local_day_start(day + 36 * 60 * MINUTE).unwrap();
+        if day - previous == 24 * 60 * MINUTE && next - day == 24 * 60 * MINUTE {
+            return day;
+        }
+        day = previous;
+    }
+}
+
 /// 一个运行记录，字段只给统计用到的。
 fn stat_run(
     id: &str,
@@ -1960,7 +1977,7 @@ async fn stats_validates_days_and_zero_fills_ascending_local_days() {
         assert_eq!(e.data.unwrap().field.as_deref(), Some("days"));
     }
     assert_eq!(stats(&td.ctx, TwinStatsParams::default()).await.unwrap().days.len(), 7);
-    let noon = local_day_start(1_800_000_000_000).unwrap() + 12 * 60 * MINUTE;
+    let noon = recent_test_day() + 12 * 60 * MINUTE;
     td.ctx.judge.clock().set(noon);
     let r = stats(&td.ctx, TwinStatsParams { days: Some(90) }).await.unwrap();
     assert_eq!(r.days.len(), 90);
@@ -1983,7 +2000,7 @@ async fn stats_buckets_runs_calls_and_decisions_by_local_start_day() {
     use TwinAction as A;
     use TwinDecisionOutcome as O;
     let (td, _) = fixture(false).await;
-    let today = local_day_start(1_800_000_000_000).unwrap();
+    let today = recent_test_day();
     let yesterday = local_day_start(today - 12 * 60 * MINUTE).unwrap();
     td.ctx.judge.clock().set(today + 20 * 60 * MINUTE);
     let u1 = JudgeUsage { input_tokens: Some(10), output_tokens: Some(2), cost_usd: None };
@@ -2071,7 +2088,7 @@ async fn stats_buckets_runs_calls_and_decisions_by_local_start_day() {
 #[tokio::test]
 async fn stats_counts_closures_only_for_items_the_local_twin_dispatched() {
     let (td, _) = fixture(false).await;
-    let today = local_day_start(1_800_000_000_000).unwrap();
+    let today = recent_test_day();
     let yesterday = local_day_start(today - 12 * 60 * MINUTE).unwrap();
     td.ctx.judge.clock().set(today + 20 * 60 * MINUTE);
     let h = 60 * MINUTE;
@@ -2109,7 +2126,7 @@ async fn stats_counts_closures_only_for_items_the_local_twin_dispatched() {
 #[tokio::test]
 async fn stats_counts_hand_backs_and_takeovers_by_event_time() {
     let (td, _) = fixture(false).await;
-    let today = local_day_start(1_800_000_000_000).unwrap();
+    let today = recent_test_day();
     let yesterday = local_day_start(today - 12 * 60 * MINUTE).unwrap();
     td.ctx.judge.clock().set(today + 20 * 60 * MINUTE);
     let back = || TodoEventData::HandedBack { reason: "r".into(), run_id: None, done: false };
@@ -2131,7 +2148,7 @@ async fn stats_counts_hand_backs_and_takeovers_by_event_time() {
 #[tokio::test]
 async fn stats_closures_count_only_transitions_into_closed_after_a_twin_dispatch() {
     let (td, _) = fixture(false).await;
-    let today = local_day_start(1_800_000_000_000).unwrap();
+    let today = recent_test_day();
     td.ctx.judge.clock().set(today + 20 * 60 * MINUTE);
     let h = 60 * MINUTE;
     // done -> dropped 不是第二次关闭
@@ -2159,7 +2176,7 @@ async fn stats_closures_count_only_transitions_into_closed_after_a_twin_dispatch
 #[tokio::test]
 async fn stats_takeovers_ignore_twin_device_items_and_hand_backs_ignore_done_decisions() {
     let (td, fake) = fixture(false).await;
-    let today = local_day_start(1_800_000_000_000).unwrap();
+    let today = recent_test_day();
     td.ctx.judge.clock().set(today + 20 * 60 * MINUTE);
     let taken = || TodoEventData::TakenOver { by: by_human(), node_id: None };
     // 本机 Twin 派的算；Twin 设备派来的、派发之前的不算
@@ -2195,14 +2212,15 @@ async fn stats_takeovers_ignore_twin_device_items_and_hand_backs_ignore_done_dec
 #[tokio::test]
 async fn twin_runs_usage_is_batched_per_run_and_matches_judge_usage() {
     let (td, _) = fixture(false).await;
+    let base = crate::util::now_ms().saturating_sub(10_000);
     let u = |i, c| JudgeUsage { input_tokens: Some(i), output_tokens: None, cost_usd: c };
-    let a = judge_call(&td, 1000, u(10, Some(0.5))).await;
-    let b = judge_call(&td, 1001, u(5, None)).await;
-    let c = judge_call(&td, 1002, u(7, None)).await;
-    let mut r1 = stat_run("r1", 1000, false, TwinRunResult::Done, vec![], &[]);
+    let a = judge_call(&td, base + 1000, u(10, Some(0.5))).await;
+    let b = judge_call(&td, base + 1001, u(5, None)).await;
+    let c = judge_call(&td, base + 1002, u(7, None)).await;
+    let mut r1 = stat_run("r1", base + 1000, false, TwinRunResult::Done, vec![], &[]);
     r1.judge_calls = vec![a.clone(), b.clone(), a.clone()];
-    let r2 = stat_run("r2", 2000, false, TwinRunResult::Idle, vec![], &[]);
-    let mut r3 = stat_run("r3", 3000, false, TwinRunResult::Done, vec![], &[]);
+    let r2 = stat_run("r2", base + 2000, false, TwinRunResult::Idle, vec![], &[]);
+    let mut r3 = stat_run("r3", base + 3000, false, TwinRunResult::Done, vec![], &[]);
     r3.judge_calls = vec![c.clone(), "gone".into()];
     for r in [&r1, &r2, &r3] {
         td.ctx.store.save_twin_run(r).await.unwrap();

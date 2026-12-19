@@ -45,6 +45,12 @@ impl Paths {
     pub fn db(&self) -> PathBuf {
         self.home.join("daemon.db")
     }
+    /// 主 workspace 不可用时的临时会话目录，与数据目录同级。
+    pub fn fallback_scratch(&self) -> PathBuf {
+        let mut name = self.home.file_name().unwrap_or_else(|| std::ffi::OsStr::new("anycon")).to_os_string();
+        name.push("-scratch");
+        self.home.with_file_name(name)
+    }
     pub fn keys_dir(&self) -> PathBuf {
         self.home.join("keys")
     }

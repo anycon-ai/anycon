@@ -332,7 +332,8 @@ jobs:
           curl -fsS -o /dev/null "http://127.0.0.1:8900${asset}"
           # 真实 Noise wasm 在产物里：web 构建缺 wasm 时 vite 会换成桩，所以显式确认它被嵌进来并以 application/wasm 提供。
           # service worker 的预缓存清单（/sw.js）列出了全部产物，包括带哈希的 wasm。
-          wasm=$(curl -fsS http://127.0.0.1:8900/sw.js | grep -o 'assets/anycon_crypto_bg-[A-Za-z0-9_-]*\.wasm' | head -1)
+          # 压缩后的 sw.js 可能含 NUL 字节（i18next 的字符串里有 \u0000），要用 -a 当文本搜，否则 grep 只报 binary file matches。
+          wasm=$(curl -fsS http://127.0.0.1:8900/sw.js | grep -ao 'assets/anycon_crypto_bg-[A-Za-z0-9_-]*\.wasm' | head -1)
           test -n "$wasm"
           curl -fsS -D headers.txt -o wasm.bin "http://127.0.0.1:8900/${wasm}"
           grep -qi '^content-type: application/wasm' headers.txt

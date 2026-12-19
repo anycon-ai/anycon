@@ -20,18 +20,19 @@ Element.prototype.hasPointerCapture ??= () => false
 Element.prototype.releasePointerCapture ??= () => {}
 Element.prototype.setPointerCapture ??= () => {}
 Element.prototype.scrollIntoView ??= () => {}
-if (!window.matchMedia) {
-  window.matchMedia = ((query: string) => ({
-    matches: /min-width/.test(query),
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  })) as unknown as typeof window.matchMedia
-}
+// jsdom 31.3 起自带 matchMedia（按 1024×768 的窗口求值，方法在原型上）。测试统一用这个可预期的桩：
+// 所有 min-width 都成立（宽屏布局），其余查询不成立，返回对象上的方法是自有属性，`{ ...matchMedia(q) }` 也带得上。
+// 要别的视口用 `test/viewport.ts`。
+window.matchMedia = ((query: string) => ({
+  matches: /min-width/.test(query),
+  media: query,
+  onchange: null,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  addListener: () => {},
+  removeListener: () => {},
+  dispatchEvent: () => false,
+})) as unknown as typeof window.matchMedia
 
 afterEach(() => {
   cleanup()

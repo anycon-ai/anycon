@@ -423,6 +423,8 @@ async fn whitelisted_methods_work_on_its_own_items_and_sessions_and_are_forbidde
     assert_eq!(s.todo_id.as_deref(), Some(mine.id.as_str()));
     let history: TodoHistoryResult = f.a.call(&f.td, methods::TODO_HISTORY, json!({ "id": mine.id })).await.unwrap();
     assert!(history.events.iter().any(|e| matches!(e.data, TodoEventData::Dispatched { .. })));
+    // 派发返回时 worktree 可能还在建，`session.diff` 会回 busy（worktree_creating）
+    wait_worktree_active(&f.td, &mut f.a, &sid).await;
     let diff: SessionDiffResult = f.a.call(&f.td, methods::SESSION_DIFF, json!({ "session_id": sid })).await.unwrap();
     assert!(diff.files.is_empty());
     f.a.call::<Empty>(&f.td, methods::SESSION_WATCH, json!({ "session_id": sid })).await.unwrap();
@@ -646,6 +648,19 @@ async fn a_retried_dispatch_gets_the_first_result_even_when_the_budget_is_used_u
     let e = dispatch(&f.td, &mut f.a, &other.id).await.unwrap_err();
     assert_eq!(reason(&e).as_deref(), Some("budget"));
     f.td.shutdown().await;
+}
+
+async fn wait_worktree_active(td: &TestDaemon, c: &mut TestClient, sid: &str) {
+    let start = std::time::Instant::now();
+    loop {
+        let s: SessionSummary = c.call(td, methods::SESSION_GET, json!({ "session_id": sid })).await.unwrap();
+        let state = s.worktree.as_ref().map(|w| w.state);
+        if state == Some(WorktreeState::Active) {
+            return;
+        }
+        assert!(start.elapsed() < T, "the worktree never became active: {state:?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 async fn wait_not_working(td: &TestDaemon, c: &mut TestClient, sid: &str) {

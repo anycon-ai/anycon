@@ -161,10 +161,12 @@ test.describe.serial('待处理', () => {
     await expect(page).toHaveURL(/\/s\/sess_[0-9A-Za-z]+$/)
     await expect(page.getByTestId('sidebar')).toBeHidden()
 
-    // 节点首页在抽屉里空间切换器的菜单里
+    // 节点首页从抽屉里空间切换器菜单的「管理节点」进
     await page.getByTestId('menu-button').filter({ visible: true }).click()
     await page.getByTestId('sidebar').getByTestId('node-switcher').click()
-    await page.getByTestId('node-home').click()
+    await page.getByTestId('node-list').click()
+    await expect(page).toHaveURL(/\/nodes$/)
+    await page.getByTestId('nodes-row').first().getByTestId('nodes-home').click()
     await expect(page).toHaveURL(/\/n\/[0-9a-f]+$/)
 
     // 回「待处理」，在行内答复：条目消失，焦点落到「没有等你的事」

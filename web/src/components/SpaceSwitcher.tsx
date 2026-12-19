@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
-import { Check, ChevronDown, Home, List, Lock, Plus, Server, ServerOff, Settings, Users } from 'lucide-react'
+import { Check, ChevronDown, List, Lock, Plus, Server, ServerOff, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useDevices } from '@/api/queries'
 import { useInboxOutsideWhere } from '@/features/inbox/useInbox'
@@ -21,7 +21,7 @@ import { connectionTone } from './useConnectionLabel'
  * 多选，点一下只切换勾选，菜单不关）。有分组之后菜单最上面多出「全部」和各个空间，选一个空间就选中它的所有节点；下面照旧可以单独勾选节点。
  * `variant`：`sidebar` 是左栏（手机上是抽屉）里的整行按钮；`topbar` 是手机上「待处理」「清单」「Twin」顶栏里的紧凑按钮（只在有分组时出现）。
  */
-export function SpaceSwitcher({ nodeId, onNavigate, variant = 'sidebar' }: { nodeId: string | undefined; onNavigate?: () => void; variant?: 'sidebar' | 'topbar' }) {
+export function SpaceSwitcher({ onNavigate, variant = 'sidebar' }: { onNavigate?: () => void; variant?: 'sidebar' | 'topbar' }) {
   const { t } = useTranslation()
   const nodes = useNodes((s) => s.byId)
   const order = useNodes((s) => s.order)
@@ -153,36 +153,9 @@ export function SpaceSwitcher({ nodeId, onNavigate, variant = 'sidebar' }: { nod
           </>
         ) : null}
         <MenuSeparator />
-        {nodeId ? (
-          <MenuItem
-            icon={<Home className="size-4" />}
-            testId="node-home"
-            // 节点首页（项目、临时会话、最近会话）：首页换成「待处理」之后从这里进
-            hint={order.length > 1 ? cleanHintText(nodes[nodeId]?.name) : undefined}
-            onSelect={() => {
-              onNavigate?.()
-              void navigate({ to: '/n/$node', params: { node: shortNodeId(nodeId, order) } })
-            }}
-          >
-            {t('sidebar.nodeHome')}
-          </MenuItem>
-        ) : null}
-        {nodeId ? (
-          <MenuItem
-            icon={<Settings className="size-4" />}
-            // 设置属于某一个节点：勾了几个节点时写明是哪个（页面当前所在的那个）
-            hint={order.length > 1 ? cleanHintText(nodes[nodeId]?.name) : undefined}
-            onSelect={() => {
-              onNavigate?.()
-              void navigate({ to: '/n/$node/settings', params: { node: shortNodeId(nodeId, order) } })
-            }}
-          >
-            {t('sidebar.nodeSettings')}
-          </MenuItem>
-        ) : null}
         <MenuItem
           icon={<List className="size-4" />}
-          // 所有节点的列表（`/nodes`）：不在勾选里、左栏里什么都没有的节点也从这里进它的首页和设置
+          // 所有节点的列表（`/nodes`）：每台节点的首页和设置都从这里进
           onSelect={() => {
             onNavigate?.()
             void navigate({ to: '/nodes' })

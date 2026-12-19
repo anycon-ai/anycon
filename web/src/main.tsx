@@ -7,6 +7,7 @@ import './i18n'
 import './index.css'
 import { ApiError } from './api/client'
 import { fetchConfig, keys } from './api/queries'
+import { installKeyboardInset } from './lib/keyboardInset'
 import { listenForSwMessages } from './app/swMessages'
 import { navigateTo, setNavigator } from './lib/navigate'
 import { createAppRouter, installUnauthorizedHandler } from './router'
@@ -31,6 +32,8 @@ installUnauthorizedHandler(router, queryClient)
 setNavigator((to, opts) => (opts?.replace ? router.history.replace(to) : router.history.push(to)))
 // 点了系统通知：service worker 聚焦这个窗口并让它做站内跳转（ADR-37）
 listenForSwMessages(navigateTo)
+// iOS 软键盘弹起时整页贴住可视区域（Android 靠 viewport 的 interactive-widget）
+installKeyboardInset()
 
 // PWA：新 service worker 就绪后不自动刷新，让用户在横幅上决定（spec/web.md § 8）。
 const updateSW = registerSW({

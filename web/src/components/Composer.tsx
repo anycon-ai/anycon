@@ -404,8 +404,9 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
       {above}
     </div>
   ) : null
-  // 浮动按钮和展开后的卡片离底下 24px；底下直接是屏幕边时再加安全区，底下还有横幅时安全区归横幅
-  const bottomPad = belowStrip ? 'pb-6' : 'pb-[calc(1.5rem+env(safe-area-inset-bottom))]'
+  // 浮动按钮和展开后的卡片离底下 24px；底下直接是屏幕边时再加安全区，底下还有横幅时安全区归横幅。
+  // 软键盘弹起时底下是键盘，Home 条被盖住了，不要安全区，离键盘 12px
+  const bottomPad = belowStrip ? 'pb-6 keyboard:pb-3' : 'pb-[calc(1.5rem+env(safe-area-inset-bottom))] keyboard:pb-3'
   const morph = phase === 'opening' ? 'composer-grow' : phase === 'closing' ? 'composer-shrink' : undefined
 
   // 「＋」菜单：宽屏是工具栏最左边的一个小按钮（和选项按钮一样高），窄屏是那一行里的圆形图标按钮

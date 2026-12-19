@@ -2,6 +2,8 @@
 @import 'react-diff-view/style/index.css';
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* 软键盘弹起着（lib/keyboardInset.ts 在 <html> 上写 data-keyboard）：贴着屏幕底边的东西用它去掉安全区 */
+@custom-variant keyboard (&:where([data-keyboard] *));
 
 /* ---- 设计 token（说明见 web/DESIGN.md）---- */
 :root {
@@ -282,10 +284,18 @@ html[data-font='lg'] {
   }
 }
 
-/* 整页高度：手机上用 dvh，键盘弹起时输入区跟随（Android 上靠 index.html 视口的 interactive-widget=resizes-content） */
+/* 整页高度：手机上用 dvh，键盘弹起时输入区跟随。Android 靠 index.html 视口的 interactive-widget=resizes-content；
+   iOS Safari 不认它，键盘弹起时由 lib/keyboardInset.ts 写 data-keyboard 和可视区域的尺寸，外壳固定在可视区域里 */
 .h-screen-dvh {
   height: 100vh;
   height: 100dvh;
+}
+:root[data-keyboard] .h-screen-dvh {
+  position: fixed;
+  inset-inline: 0;
+  top: 0;
+  height: var(--vv-height, 100dvh);
+  transform: translateY(var(--vv-top, 0px));
 }
 
 /* 安全区（刘海、Home 条；横屏 iPhone 的刘海在左边或右边）。都是 utilities 层的工具类，和 p-* / py-* 按 Tailwind 的规则叠：

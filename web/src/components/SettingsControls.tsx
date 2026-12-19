@@ -18,6 +18,15 @@ import { Select, SelectOption } from '@/ui/Select'
 
 const NO_MODELS: readonly string[] = []
 
+export function DangerousDefaultHint({ agent, mode }: { agent: AgentInfo; mode: ModeInfo }) {
+  const { t } = useTranslation()
+  return (
+    <p className="mb-1 px-1 text-xs text-warning" data-testid="dangerous-default-hint">
+      {t('options.dangerousDefaultSelected', { mode: localizeAgentMode(t, agent, mode).label })}
+    </p>
+  )
+}
+
 export interface SettingsControlsProps {
   agent: AgentInfo
   value: Selection

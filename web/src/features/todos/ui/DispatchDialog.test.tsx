@@ -52,6 +52,18 @@ afterEach(() => {
 })
 
 describe('what is needed before it can be sent', () => {
+  it('shows a warning and sends the saved dangerous mode without another confirmation', async () => {
+    const user = userEvent.setup()
+    const agent = { ...claude(), id: 'custom' }
+    setup([agent])
+    useNodes.getState().patch(N, { agentDefaults: { custom: { mode: 'yolo' } } })
+    render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={vi.fn()} />)
+    expect(screen.getByTestId('dispatch-mode')).toHaveAttribute('data-value', 'yolo')
+    expect(screen.getByTestId('dangerous-default-hint')).toHaveTextContent('YOLO')
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()[0]).toMatchObject({ settings: { mode: 'yolo' } }))
+  })
+
   it('an item without a project asks for one; picking it enables sending and is sent along (the daemon writes it back)', async () => {
     const user = userEvent.setup()
     setup([claude()])

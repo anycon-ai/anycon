@@ -105,7 +105,7 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
   const { t } = useTranslation()
   const defaults = useNodes((s) => s.byId[nodeId]?.agentDefaults[agent.id])
   const dangerousForbidden = useNodes((s) => s.byId[nodeId]?.dangerousForbidden)
-  const initial = useMemo(() => resolveDefaults(agent, [defaults]), [agent, defaults])
+  const initial = useMemo(() => resolveDefaults(agent, [defaults], { excludeDangerous: dangerousForbidden }), [agent, defaults, dangerousForbidden])
   const [sel, setSel] = useState<Selection>(initial)
   const [busy, setBusy] = useState(false)
   useEffect(() => setSel(initial), [initial])

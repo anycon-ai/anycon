@@ -1,7 +1,7 @@
 // 模型 / 思考 / 权限模式的取值逻辑（spec/web.md § 5）。全部由 AgentInfo 驱动，不内置任何 agent 知识。
 //
 // 默认值优先级（§ 5.4）：本浏览器对 (节点, agent) 上次用的值 → 节点上该 agent 的默认选项 → agent 自己的默认。
-import type { AgentInfo, Choice, ClearableSetting, ConfigOption, ModeInfo, ModelInfo, SessionSettings } from '@/protocol'
+import type { AgentInfo, Choice, ClearableSetting, ConfigOption, ModelInfo, SessionSettings } from '@/protocol'
 
 /** UI 里正在编辑的一组选项。thinking = null 表示所选模型不支持思考等级。 */
 export interface Selection {
@@ -26,21 +26,6 @@ export function findModel(agent: AgentInfo, id: string | null | undefined): Mode
 export function agentDefaultModel(agent: AgentInfo): ModelInfo | undefined {
   const models = agent.models ?? []
   return models.find((m) => m.default) ?? models[0]
-}
-
-/** agent 自己（或节点配置）标成默认的模式。可能是危险模式——自动选择时不能用它，见 `agentDefaultMode`。 */
-export function flaggedDefaultMode(agent: AgentInfo): ModeInfo | undefined {
-  return (agent.modes ?? []).find((m) => m.default)
-}
-
-/**
- * 自动选择用的默认模式：**永远不是危险模式**。
- * 带 default 标记的非危险模式优先，否则第一个非危险模式；全是危险模式就不选（让用户显式选并确认）。
- * 注意 daemon 会把节点配置的 `default_mode` 标成 `default: true`，那可能是危险模式。
- */
-export function agentDefaultMode(agent: AgentInfo): ModeInfo | undefined {
-  const safe = (agent.modes ?? []).filter((m) => m.risk !== 'dangerous')
-  return safe.find((m) => m.default) ?? safe[0]
 }
 
 export function thinkingChoices(agent: AgentInfo, modelId: string | null | undefined): Choice[] {
@@ -132,38 +117,12 @@ export function activeOptionsOf(agent: AgentInfo, options: Record<string, unknow
   return out
 }
 
-export interface DefaultsResolution {
-  selection: Selection
-  /** 某个来源（上次用的 / 节点默认 / agent 默认标记）指向了危险模式，被跳过了：UI 据此给个提示。 */
-  skippedDangerousMode: ModeInfo | null
-}
-
-/** 同 `resolveDefaults`，另外报告有没有因为危险模式而回落。 */
-export function resolveDefaultsDetailed(agent: AgentInfo, candidates: Array<Candidate | null | undefined>): DefaultsResolution {
-  const cs = candidates.filter((c): c is Candidate => !!c)
-  const modes = agent.modes ?? []
-  // 按优先级找第一个指向「存在的模式」的来源：它是危险模式就说明被跳过了（安全模式则它自己胜出）
-  let skipped: ModeInfo | null = null
-  for (const id of [...cs.map((c) => c.mode), flaggedDefaultMode(agent)?.id]) {
-    const m = modes.find((x) => x.id === id)
-    if (!m) continue
-    if (m.risk === 'dangerous') skipped = m
-    break
-  }
-  return { selection: resolveSelection(agent, cs), skippedDangerousMode: skipped }
-}
-
 /**
- * 解析新建会话的初始选项。`candidates` 从高到低优先（通常是 [lastUsed, nodeDefaults]），
- * 每一项都会按 AgentInfo 校验，不合法的字段跳到下一个来源，最后落到 agent 自己的默认。
- * **任何来源的危险模式都不会被自动选中**（上次用的、节点默认、agent 默认标记都一样）——
- * 危险模式必须每次显式选择并确认；回落到第一个非危险的默认模式。
+ * 解析新建会话的初始选项。按优先级逐项校验（通常是 [lastUsed, nodeDefaults]），
+ * 不合法的字段跳到下一个来源，最后落到 agent 自己的默认。
  */
-export function resolveDefaults(agent: AgentInfo, candidates: Array<Candidate | null | undefined>): Selection {
-  return resolveSelection(agent, candidates.filter((c): c is Candidate => !!c))
-}
-
-function resolveSelection(agent: AgentInfo, cs: Candidate[]): Selection {
+export function resolveDefaults(agent: AgentInfo, candidates: Array<Candidate | null | undefined>, { excludeDangerous = false } = {}): Selection {
+  const cs = candidates.filter((c): c is Candidate => !!c)
   const model = cs.map((c) => c.model).find((m) => isValidModel(agent, m)) ?? agentDefaultModel(agent)?.id ?? ''
 
   // 思考等级跟着最终选中的模型走：来自哪个来源都可以，只要对该模型合法。
@@ -173,12 +132,12 @@ function resolveSelection(agent: AgentInfo, cs: Candidate[]): Selection {
     thinking = cs.map((c) => c.thinking).find((t) => t != null && choices.some((o) => o.id === t)) ?? defaultThinking(agent, model)
   }
 
-  const modes = agent.modes ?? []
+  // 节点配置的 default_mode 也会反映到 default 标记。没有保存值或默认标记时，只用非危险模式兜底。
+  const modes = (agent.modes ?? []).filter((m) => !excludeDangerous || m.risk !== 'dangerous')
   const mode =
-    cs
-      .map((c) => c.mode)
-      .find((m) => m != null && modes.some((x) => x.id === m && x.risk !== 'dangerous')) ??
-    agentDefaultMode(agent)?.id ??
+    cs.map((c) => c.mode).find((id) => id != null && modes.some((m) => m.id === id)) ??
+    modes.find((m) => m.default)?.id ??
+    modes.find((m) => m.risk !== 'dangerous')?.id ??
     null
 
   const options = agentDefaultOptions(agent)
@@ -205,7 +164,8 @@ export function toSessionSettings(sel: Selection): SessionSettings {
 
 /** 从会话当前 settings 还原成 Selection（用于已有会话的控件）。缺项用 agent 默认补。 */
 export function selectionFromSettings(agent: AgentInfo, s: SessionSettings | null | undefined): Selection {
-  const base = resolveDefaults(agent, [])
+  // 已有会话没有上报模式时，不能仅凭当前默认值推断它已开启危险模式。
+  const base = resolveDefaults(agent, [], { excludeDangerous: true })
   const model = s?.model ?? base.model
   const rec = reconcileThinking(agent, model, s?.thinking ?? null)
   return {

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Changed
+
+- New sessions and manually dispatched to-dos now preselect the last-used or default permission mode, including Full Access when the node allows it. The Web UI shows a warning for dangerous modes without asking you to confirm again. Switching to a dangerous mode manually still requires confirmation.
+
 ## [0.6.2] - 2026-12-18
 
 ### Added

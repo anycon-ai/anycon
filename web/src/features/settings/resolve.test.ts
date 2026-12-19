@@ -3,11 +3,9 @@ import { mockAgent, codexAgent } from '@/test/factories'
 import {
   activeOptions,
   activeOptionsOf,
-  agentDefaultMode,
   defaultThinking,
   reconcileThinking,
   resolveDefaults,
-  resolveDefaultsDetailed,
   selectModel,
   selectionFromSettings,
   applyUpdate,
@@ -46,11 +44,7 @@ describe('resolveDefaults', () => {
     expect(resolveDefaults(agent, [{ model: 'mock-small', thinking: 'high' }]).thinking).toBeNull()
   })
 
-  it('never auto-selects a dangerous mode from stored values', () => {
-    expect(resolveDefaults(agent, [{ mode: 'yolo' }, { mode: 'yolo' }]).mode).toBe('ask')
-  })
-
-  describe('never auto-selects a dangerous mode, whatever the source', () => {
+  describe('dangerous permission modes', () => {
     const dangerousDefault = mockAgent({
       modes: [
         { id: 'ask', label: 'Ask', risk: 'normal' },
@@ -60,32 +54,27 @@ describe('resolveDefaults', () => {
       ],
     })
 
-    it('ignores a dangerous mode flagged as the default (node default mirrored by the daemon) and falls back to the first non-dangerous mode', () => {
-      expect(agentDefaultMode(dangerousDefault)?.id).toBe('ask')
-      expect(resolveDefaults(dangerousDefault, []).mode).toBe('ask')
+    it('honors the default flag supplied by the node', () => {
+      expect(resolveDefaults(dangerousDefault, []).mode).toBe('yolo')
     })
 
-    it('prefers a flagged non-dangerous default over the first one', () => {
-      const a = mockAgent({ modes: [{ id: 'ask', label: 'Ask', risk: 'normal' }, { id: 'plan', label: 'Plan', default: true, risk: 'safe' }, { id: 'yolo', label: 'YOLO', risk: 'dangerous' }] })
-      expect(resolveDefaults(a, []).mode).toBe('plan')
+    it('uses the first valid saved mode regardless of risk', () => {
+      expect(resolveDefaults(agent, [{ mode: 'yolo' }, { mode: 'plan' }]).mode).toBe('yolo')
+      expect(resolveDefaults(agent, [{ mode: 'gone' }, { mode: 'yolo' }]).mode).toBe('yolo')
+      expect(resolveDefaults(dangerousDefault, [{ mode: 'plan' }, { mode: 'yolo' }]).mode).toBe('plan')
     })
 
-    it('ignores dangerous last-used and node-default modes, and picks the next safe source', () => {
-      expect(resolveDefaults(dangerousDefault, [{ mode: 'yolo' }, { mode: 'plan' }]).mode).toBe('plan')
-      expect(resolveDefaults(dangerousDefault, [{ mode: 'yolo' }, { mode: 'yolo' }]).mode).toBe('ask')
+    it('skips forbidden modes even if the cached list still marks one as default', () => {
+      const restricted = { excludeDangerous: true }
+      expect(resolveDefaults(dangerousDefault, [{ mode: 'yolo' }, { mode: 'plan' }], restricted).mode).toBe('plan')
+      expect(resolveDefaults(dangerousDefault, [{ mode: 'yolo' }], restricted).mode).toBe('ask')
     })
 
-    it('selects no mode at all when the agent only has dangerous modes', () => {
-      const a = mockAgent({ modes: [{ id: 'yolo', label: 'YOLO', default: true, risk: 'dangerous' }] })
-      expect(resolveDefaults(a, [{ mode: 'yolo' }]).mode).toBeNull()
-    })
-
-    it('reports which dangerous mode was skipped so the UI can show a hint', () => {
-      expect(resolveDefaultsDetailed(dangerousDefault, []).skippedDangerousMode?.id).toBe('yolo')
-      expect(resolveDefaultsDetailed(dangerousDefault, [{ mode: 'yolo' }, { mode: 'plan' }])).toMatchObject({ selection: { mode: 'plan' }, skippedDangerousMode: { id: 'yolo' } })
-      // 更高优先级的来源已经是安全模式：没有被跳过的东西
-      expect(resolveDefaultsDetailed(dangerousDefault, [{ mode: 'plan' }, { mode: 'yolo' }]).skippedDangerousMode).toBeNull()
-      expect(resolveDefaultsDetailed(mockAgent(), []).skippedDangerousMode).toBeNull()
+    it('never picks a dangerous mode just because it comes first or is the only one', () => {
+      const yolo = { id: 'yolo', label: 'YOLO', risk: 'dangerous' } as const
+      expect(resolveDefaults(mockAgent({ modes: [yolo, { id: 'ask', label: 'Ask', risk: 'normal' }] }), []).mode).toBe('ask')
+      expect(resolveDefaults(mockAgent({ modes: [yolo] }), []).mode).toBeNull()
+      expect(resolveDefaults(mockAgent({ modes: [yolo] }), [{ mode: 'yolo' }]).mode).toBe('yolo')
     })
 
     it('a session that really runs in a dangerous mode still shows it (that is state, not a default)', () => {

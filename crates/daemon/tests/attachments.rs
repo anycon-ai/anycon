@@ -982,9 +982,9 @@ async fn create_losing_a_blob_binding_race_leaves_no_scratch_session() {
     let sessions: SessionListResult = c.call(&td, methods::SESSION_LIST, json!({})).await.unwrap();
     assert_eq!(sessions.sessions.len(), 2);
     assert_eq!(td.ctx.store.load_sessions().await.unwrap().len(), 2);
-    let source_dir = td.ctx.workspace.scratch_path(&source.id);
+    let source_dir = td.ctx.workspace.scratch_path(&source.id).unwrap();
     assert_eq!(std::fs::read_dir(source_dir.parent().unwrap()).unwrap().count(), 2);
-    assert!(source_dir.is_dir() && td.ctx.workspace.scratch_path(&winner.id).is_dir());
+    assert!(source_dir.is_dir() && td.ctx.workspace.scratch_path(&winner.id).unwrap().is_dir());
     let owner = td.ctx.store.blob_get(&contested.blob_id).await.unwrap().unwrap().session_id;
     assert_eq!(owner.as_deref(), Some(winner.id.as_str()));
     assert!(td.ctx.store.blob_get(&uncontested.blob_id).await.unwrap().unwrap().session_id.is_none());

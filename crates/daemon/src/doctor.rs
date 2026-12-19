@@ -198,16 +198,34 @@ pub async fn run(paths: &Paths, cfg: &Config, ctx: Option<&Ctx>) -> Vec<DoctorCh
     }
 
     // 6. workspace：每个根一项（主根 `workspace`，额外根 `workspace:<路径>`，ADR-45）
-    out.push(primary_root_check(&cfg.workspace_root()));
-    match crate::wsroots::plan(cfg, &paths.home) {
-        Ok(roots) => out.extend(roots.iter().filter(|r| !r.primary).map(|r| extra_root_check(r, ctx))),
-        // 配置错误：daemon 拒绝启动，直到改掉它
-        Err(e) => out.push(check(
-            "workspace_roots",
-            false,
-            format!("{e}; the daemon refuses to start with this configuration"),
-            Some("fix workspace.extra_roots in config.toml (anycon config set workspace.extra_roots '[...]'), then restart the daemon"),
-        )),
+    if let Some(c) = ctx {
+        if let Some(result) = running_roots_configuration_check(&c.workspace, cfg).await {
+            out.push(result);
+        }
+        for root in c.workspace.roots() {
+            out.push(running_root_check(&c.workspace, root).await);
+        }
+        for entry in &cfg.workspace.extra_roots {
+            if !c.workspace.roots().iter().any(|r| &r.configured == entry) {
+                out.push(check(
+                    &format!("workspace:{entry}"),
+                    false,
+                    format!("{entry} is configured, but the running daemon was started without it"),
+                    Some("anycon service restart (workspace.extra_roots is read when the daemon starts)"),
+                ));
+            }
+        }
+    } else {
+        out.push(primary_root_check(&cfg.workspace_root()));
+        match crate::wsroots::plan(cfg, &paths.home) {
+            Ok(roots) => out.extend(roots.iter().filter(|r| !r.primary).map(extra_root_check)),
+            // 配置错误：daemon 拒绝启动，直到改掉它。
+            Err(error) => out.push(check(
+                "workspace_roots", false,
+                format!("{error}; the daemon refuses to start with this configuration"),
+                Some("fix workspace.extra_roots in config.toml (anycon config set workspace.extra_roots '[...]'), then restart the daemon"),
+            )),
+        }
     }
 
     // 7. 每个 adapter
@@ -400,9 +418,100 @@ fn primary_root_check(root: &Path) -> DoctorCheck {
     }
 }
 
-/// 额外根：不存在（外接盘没插）、不是目录、不可写都算失败。daemon 在跑时还要核对它启动时就带着这个根——启动之后才出现的根
-/// （盘后来挂上了、配置后来加的）要重启才生效。
-fn extra_root_check(r: &crate::wsroots::PlannedRoot, ctx: Option<&Ctx>) -> DoctorCheck {
+/// 配置检查跨多个根，只限制等待时间，不把超时记到任何一个目录上。
+pub(crate) async fn running_roots_configuration_check(
+    workspace: &std::sync::Arc<crate::workspace::Workspace>,
+    cfg: &Config,
+) -> Option<DoctorCheck> {
+    let cannot_check = || {
+        check(
+            "workspace_roots",
+            false,
+            "A workspace root is not responding; its configuration cannot be checked now",
+            Some("check or mount the disk; the running daemon picks it up automatically"),
+        )
+    };
+    let locations = std::iter::once(cfg.workspace_root())
+        .chain(cfg.workspace.extra_roots.iter().map(|p| crate::util::expand_tilde(p)));
+    if locations.into_iter().any(|p| workspace.disk_gate().is_down(&p)) {
+        return Some(cannot_check());
+    }
+    let cfg = cfg.clone();
+    let data = workspace.data_dir_for_checks().to_path_buf();
+    let task = tokio::task::spawn_blocking(move || crate::wsroots::plan(&cfg, &data));
+    match tokio::time::timeout(crate::diskgate::DISK_OP_TIMEOUT, task).await {
+        Ok(Ok(Ok(_))) => None,
+        Ok(Ok(Err(error))) => Some(check(
+            "workspace_roots",
+            false,
+            format!("{error}; the daemon refuses to start with this configuration"),
+            Some("fix workspace.extra_roots in config.toml, then restart the daemon"),
+        )),
+        Ok(Err(error)) => Some(check("workspace_roots", false, error.to_string(), None)),
+        Err(_) => Some(cannot_check()),
+    }
+}
+
+pub(crate) async fn running_root_check(
+    workspace: &std::sync::Arc<crate::workspace::Workspace>,
+    root: &crate::workspace::WsRoot,
+) -> DoctorCheck {
+    let id = if root.primary { "workspace".into() } else { format!("workspace:{}", root.path.display()) };
+    if root.state() != crate::workspace::RootState::Available {
+        return unavailable_root_check(&id, root);
+    }
+    let path = root.path.clone();
+    let primary = root.primary;
+    match workspace
+        .disk_gate()
+        .run(&root.path, move || {
+            if primary {
+                primary_root_check(&path)
+            } else {
+                let mut result = extra_root_check(&crate::wsroots::PlannedRoot {
+                    configured: path.display().to_string(),
+                    path: path.clone(),
+                    primary: false,
+                    unavailable: None,
+                });
+                if result.ok && !path.join(crate::workspace::TRASH_DIR).is_dir() {
+                    result = check(
+                        &result.id,
+                        false,
+                        format!("{}: .trash/ is missing", path.display()),
+                        Some("create .trash/ in this root, or fix its permissions"),
+                    );
+                }
+                result
+            }
+        })
+        .await
+    {
+        Ok(check) => check,
+        Err(error) => check(
+            &id,
+            false,
+            error.to_string(),
+            Some("check or mount the disk; the running daemon picks it up automatically, no restart needed"),
+        ),
+    }
+}
+
+fn unavailable_root_check(id: &str, root: &crate::workspace::WsRoot) -> DoctorCheck {
+    let reason = root.rejection().unwrap_or_else(|| match root.state() {
+        crate::workspace::RootState::NotResponding => "the disk is not responding".into(),
+        _ => "the directory is missing or not available".into(),
+    });
+    let hint = if root.rejection().is_some() {
+        "fix the root configuration, then restart the daemon"
+    } else {
+        "mount or check the disk; the running daemon picks it up automatically, no restart needed"
+    };
+    check(id, false, format!("{}: {reason}", root.path.display()), Some(hint))
+}
+
+/// 离线的额外根检查：不存在、不是目录、不可写都算失败。运行中 daemon 的检查使用运行时状态和盘闸。
+fn extra_root_check(r: &crate::wsroots::PlannedRoot) -> DoctorCheck {
     let id = format!("workspace:{}", r.path.display());
     if let Some(why) = &r.unavailable {
         return check(
@@ -419,38 +528,6 @@ fn extra_root_check(r: &crate::wsroots::PlannedRoot, ctx: Option<&Ctx>) -> Docto
             format!("{} is not writable: {e}", r.path.display()),
             Some("fix the permissions (new projects and the trash need to write here)"),
         );
-    }
-    if let Some(c) = ctx {
-        match c.workspace.roots().iter().find(|w| w.path == r.path) {
-            None => {
-                return check(
-                    &id,
-                    false,
-                    format!("{} is configured, but the running daemon was started without it", r.path.display()),
-                    Some("anycon service restart (workspace.extra_roots is read when the daemon starts)"),
-                )
-            }
-            Some(w) if !w.active => {
-                return check(
-                    &id,
-                    false,
-                    format!(
-                        "{} exists now, but it was missing when the daemon started, so it is being skipped",
-                        r.path.display()
-                    ),
-                    Some("anycon service restart"),
-                )
-            }
-            Some(_) if !r.path.join(crate::workspace::TRASH_DIR).is_dir() => {
-                return check(
-                    &id,
-                    false,
-                    format!("{}: .trash/ is missing", r.path.display()),
-                    Some("restart the daemon (it creates the directory)"),
-                )
-            }
-            Some(_) => {}
-        }
     }
     check(&id, true, format!("{} (writable)", r.path.display()), None)
 }

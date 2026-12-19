@@ -151,7 +151,7 @@ fn input(td: &TestDaemon, handle: usize, n: usize) -> anycon_agent_api::UserInpu
 }
 
 fn scratch(td: &TestDaemon, sid: &str) -> PathBuf {
-    td.ctx.workspace.scratch_path(sid)
+    td.ctx.workspace.scratch_path(sid).unwrap()
 }
 
 // ---------------------------------------------------------------- 上传

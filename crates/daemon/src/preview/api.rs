@@ -66,7 +66,18 @@ impl Preview {
                 // 名字合法、目录在（`invalid` / `not_found`）；之后每个请求还会再解析一次
                 let ws = self.d.workspace.clone();
                 let dir = dir.clone();
-                tokio::task::spawn_blocking(move || dirserve::resolve_dir(&ws, &dir)).await.map_err(internal)??;
+                if dir == crate::workspace::SCRATCH_DIR {
+                    let location = if std::fs::symlink_metadata(ws.fallback_scratch()).is_ok_and(|md| md.is_dir()) {
+                        ws.fallback_scratch()
+                    } else {
+                        ws.root().to_path_buf()
+                    };
+                    ws.check_location(&location)?;
+                    let gate = ws.disk_gate().clone();
+                    gate.run(&location, move || dirserve::resolve_dir(&ws, &dir)).await.map_err(RpcError::from)??;
+                } else {
+                    ws.resolve_project(&dir).await?;
+                }
             }
         }
         if let Some(sid) = &p.session_id {

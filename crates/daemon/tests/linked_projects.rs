@@ -1133,6 +1133,11 @@ async fn cancel_discards_the_messages_that_were_waiting_for_the_directory() {
     let _: Empty = a.call(&td, methods::SESSION_CANCEL, json!({ "session_id": s.id })).await.unwrap();
     restore_dir(&machine);
     say(&td, &mut a, &s.id, "m3", "a fresh start").await;
+    // cancel 之后会话本来就是 idle：先等新 turn 拉起 agent 进程并收到消息，再等它回到 idle
+    assert!(
+        eventually(T, || async { td.fake.handle_count() == 2 && !td.fake.handle(1).inputs.lock().unwrap().is_empty() })
+            .await
+    );
     assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Idle).await);
     let inputs = td.fake.handle(1).inputs.lock().unwrap().clone();
     assert_eq!(inputs.len(), 1);

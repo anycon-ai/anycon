@@ -651,7 +651,7 @@ impl Rpc {
             // ---------------- fs ----------------
             methods::FS_LIST => {
                 let p: FsListParams = params(p)?;
-                ok(c.workspace.fs_list(&p.path)?)
+                ok(c.workspace.fs_list(&p.path).await?)
             }
             methods::FS_READ => {
                 let p: FsReadParams = params(p)?;
@@ -1223,7 +1223,7 @@ impl Rpc {
                 c.direct.apply_config(self, true).await;
                 // 重读之后 daemon 对 `workspace.link_roots` 的判定：被忽略的项和目录不存在的项，各带原因。
                 // 这是本机 CLI 专用的本地方法，不经过 hub，可以带完整的原因（包括符号链接的真实路径）
-                Ok(json!({ "changed": changed, "link_roots_unusable": c.workspace.link_roots_report() }))
+                Ok(json!({ "changed": changed, "link_roots_unusable": c.workspace.link_roots_report().await }))
             }
             other => {
                 let mut e = err(ErrorCode::Unsupported, format!("method not found: {other}"));

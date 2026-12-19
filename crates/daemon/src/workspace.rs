@@ -39,11 +39,12 @@ use tokio::sync::{oneshot, watch};
 
 use crate::clients::Clients;
 use crate::config::ConfigStore;
+use crate::diskgate::{DiskError, DiskEvent, DiskGate, DISK_OP_TIMEOUT};
 use crate::fsopen::OpenError;
 use crate::gitops;
 use crate::linkrules::{
-    check_path_text, deny_table_with, expand_with_home, fold_path, lexical_clean, name_key, nfc, permission_message,
-    tcc_table, LinkCtx, LinkRoots, LinkedProblem, PathAliases,
+    check_path_text, deny_paths_with, expand_with_home, fold_path, lexical_clean, name_key, nfc, permission_message,
+    tcc_paths, DenyEntry, Identities, LinkCtx, LinkRoots, LinkedProblem, PathAliases,
 };
 use crate::mirror::serve::checks::Checks;
 use crate::store::{JobRow, LinkedRow, Store};
@@ -54,13 +55,17 @@ pub const SCRATCH_DIR: &str = ".scratch";
 pub(crate) const SCRATCH_FORK_PREFIX: &str = ".fork-";
 pub(crate) const SCRATCH_FORK_DEPTH: usize = 128;
 
-fn clean_abandoned_forks(root: &Path) {
+fn clean_abandoned_forks(root: &Path, names: Vec<std::ffi::OsString>) {
     let path = root.join(SCRATCH_DIR);
+    clean_fork_base(root, &path, names);
+}
+
+fn clean_fork_base(root: &Path, path: &Path, names: Vec<std::ffi::OsString>) {
     #[cfg(unix)]
-    let Ok(dir) = crate::fsopen::open_dir_chain(root, &path, &[]) else {
+    let Ok(dir) = crate::fsopen::open_dir_chain(root, path, &[]) else {
         return;
     };
-    let Ok((real, names)) = crate::fsopen::list_dir_verified(&path, root) else { return };
+    let Ok((real, _)) = crate::fsopen::list_dir_verified(path, root) else { return };
     if real != path {
         return;
     }
@@ -83,6 +88,7 @@ const GIT_COLD_BUDGET: Duration = Duration::from_secs(3);
 const GIT_UPDATED_DEBOUNCE: Duration = Duration::from_millis(200);
 const GIT_CACHE_TTL: Duration = Duration::from_secs(5);
 const GIT_HARD_TIMEOUT: Duration = Duration::from_secs(5);
+pub const ROOT_PROBE_INTERVAL: Duration = Duration::from_secs(5);
 const DEBOUNCE: Duration = Duration::from_millis(500);
 pub const FS_READ_DEFAULT: u64 = 1024 * 1024;
 pub const FS_READ_MAX: u64 = 10 * 1024 * 1024;
@@ -100,7 +106,7 @@ fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
     RpcError::new(code, msg)
 }
 
-/// [`Workspace::new`] 的错误：建主根的目录失败，或 `workspace.extra_roots` 的配置错误（daemon 拒绝启动）。
+/// [`Workspace::new`] 的错误：配置不合法，或配置路径无法变成绝对路径。根的可用性不阻止启动。
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
     #[error("workspace: {0}")]
@@ -109,17 +115,58 @@ pub enum WorkspaceError {
     Roots(#[from] crate::wsroots::RootsError),
 }
 
+/// 会话延后处理关联问题；只把真正的 Moved / NotAllowed 和普通解析失败区分开。
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .error.message)]
+pub(crate) struct SessionProjectError {
+    pub error: RpcError,
+    pub linked_problem: bool,
+}
+
+impl From<RpcError> for SessionProjectError {
+    fn from(error: RpcError) -> Self {
+        Self { error, linked_problem: false }
+    }
+}
+
 /// 一个 workspace 根（ADR-45）。`Workspace` 里下标 0 是主根。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WsRoot {
     /// 可用的根是 canonical 路径；不可用的根是 `~` 展开后的配置值。
     pub path: PathBuf,
     /// 主根：放 `.scratch/`，新项目缺省建在这里。
     pub primary: bool,
-    /// 启动时是一个存在的目录。不可用的根不扫描、不监听、没有 `.trash`、不能新建项目。
-    pub active: bool,
+    runtime: RwLock<RootRuntime>,
     /// 配置里的原样。
     pub configured: String,
+}
+
+/// 根的运行时可用性；固定路径和配置集合不随状态变化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootState {
+    Available,
+    Missing,
+    NotResponding,
+}
+
+#[derive(Debug)]
+struct RootRuntime {
+    state: RootState,
+    /// 自启动或最近一次 missing 以来，是否已经完整判定并准备过。
+    prepared: bool,
+    names: HashSet<String>,
+    identities: Identities,
+    rejection: Option<String>,
+}
+
+impl WsRoot {
+    pub fn state(&self) -> RootState {
+        self.runtime.read().unwrap().state
+    }
+
+    pub fn rejection(&self) -> Option<String> {
+        self.runtime.read().unwrap().rejection.clone()
+    }
 }
 
 /// 项目名校验：不含 `/` 和 NUL、不以 `.` 开头、≤ 255 字节、不是 `.trash` / `.scratch`。
@@ -186,6 +233,8 @@ enum RootJudgement {
     Usable(PathBuf),
     /// 目录不存在（或不是目录）：不 warn，但要让客户端看得到原因。
     Missing,
+    /// 盘闸暂时隔离的范围，不当作配置问题。
+    Unresponsive(PathBuf),
     /// 经过符号链接 / 展开不了 / HOME 变了：整项忽略，附原因（warn 和 `config set` 的输出用）和不带真实路径的简短说法（给配对设备的错误消息用）。
     Ignored { reason: String, brief: &'static str },
 }
@@ -201,6 +250,9 @@ pub struct IgnoredRoot {
     pub brief: String,
     /// 只是目录不存在（不算「被忽略」，不 warn）。
     pub missing: bool,
+    /// 暂时无响应与配置问题分别处理，不依赖展示文案。
+    #[serde(skip)]
+    pub unresponsive: bool,
 }
 
 /// HOME：daemon 启动时解析并固定下来。进程的 HOME 环境变量不会变，但它可能是一个链接，链接事后被改指向别处时，
@@ -241,19 +293,168 @@ struct JobHandle {
 
 /// 守护 watcher 的 RAII。drop 即停止。
 pub struct WatchGuard {
-    _watcher: RecommendedWatcher,
+    workspace: std::sync::Weak<Workspace>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for WatchGuard {
     fn drop(&mut self) {
         self.task.abort();
+        if let Some(ws) = self.workspace.upgrade() {
+            ws.clear_watchers();
+        }
+    }
+}
+
+/// 任务真正退出时再清一次，覆盖 guard drop 与监听发布并发的窗口。
+struct WatchCleanup(std::sync::Weak<Workspace>);
+
+impl Drop for WatchCleanup {
+    fn drop(&mut self) {
+        if let Some(workspace) = self.0.upgrade() {
+            workspace.clear_watchers();
+        }
+    }
+}
+
+struct FsScope {
+    location: PathBuf,
+    root: Option<usize>,
+    linked: Option<(String, LinkCtx)>,
+    fallback: bool,
+}
+
+struct LocatedTrash {
+    entry: TrashEntry,
+    path: PathBuf,
+}
+
+#[derive(Clone)]
+struct RuleSnapshot {
+    canonical: PathBuf,
+    identities: Identities,
+}
+
+struct ComputedRule {
+    canonical: PathBuf,
+    unavailable: bool,
+    exists: bool,
+}
+
+#[derive(Default)]
+struct StartupPrepared {
+    case_insensitive: bool,
+    forks: Vec<std::ffi::OsString>,
+    scanned: Option<Vec<Scanned>>,
+}
+
+/// 全 daemon 共用大小统计名额；超时后名额仍由尚未结束的阻塞操作持有。
+struct TrashSizes {
+    permits: Arc<tokio::sync::Semaphore>,
+    running: Mutex<HashSet<PathBuf>>,
+}
+
+impl Default for TrashSizes {
+    fn default() -> Self {
+        Self { permits: Arc::new(tokio::sync::Semaphore::new(8)), running: Mutex::new(HashSet::new()) }
+    }
+}
+
+struct SizeRun {
+    sizes: Arc<TrashSizes>,
+    path: PathBuf,
+}
+
+impl Drop for SizeRun {
+    fn drop(&mut self) {
+        self.sizes.running.lock().unwrap().remove(&self.path);
+    }
+}
+
+impl TrashSizes {
+    async fn size(self: &Arc<Self>, gate: &DiskGate, path: &Path, timeout: Duration) -> u64 {
+        self.measure(gate, path, timeout, true).await
+    }
+
+    async fn try_size(self: &Arc<Self>, gate: &DiskGate, path: &Path, timeout: Duration) -> u64 {
+        self.measure(gate, path, timeout, false).await
+    }
+
+    async fn measure(self: &Arc<Self>, gate: &DiskGate, path: &Path, timeout: Duration, wait_for_permit: bool) -> u64 {
+        if gate.is_down(path) || !self.running.lock().unwrap().insert(path.to_path_buf()) {
+            return 0;
+        }
+        let run = SizeRun { sizes: self.clone(), path: path.to_path_buf() };
+        let deadline = tokio::time::Instant::now() + gate.untracked_timeout(path, timeout);
+        let permit = if wait_for_permit {
+            let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, self.permits.clone().acquire_owned()).await else {
+                return 0;
+            };
+            permit
+        } else {
+            let Ok(permit) = self.permits.clone().try_acquire_owned() else { return 0 };
+            permit
+        };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return 0;
+        }
+        let target = path.to_path_buf();
+        gate.run_untracked(path, remaining, move || {
+            // 这两个 guard 必须属于闭包，不能随请求超时而释放。
+            let _permit = permit;
+            let _run = run;
+            dir_size_blocking(target)
+        })
+        .await
+        .unwrap_or(0)
+    }
+}
+
+enum RootScan {
+    Entries(Vec<Scanned>),
+    Missing,
+    NotResponding,
+    OtherError,
+}
+
+/// 命名操作结束或取消后推进版本，覆盖预检恰好发生在改动中途的窗口。
+struct NamespaceChange<'a>(&'a std::sync::atomic::AtomicU64);
+
+impl Drop for NamespaceChange<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum FsFailure {
+    #[error("{}", .0.message)]
+    Rpc(RpcError),
+    #[error("linked project {name} could not be resolved")]
+    Linked { name: String, problem: LinkedProblem },
+}
+
+impl From<RpcError> for FsFailure {
+    fn from(error: RpcError) -> Self {
+        Self::Rpc(error)
     }
 }
 
 pub struct Workspace {
     /// 所有根：下标 0 是主根，后面是额外根（配置顺序）。启动时定下来，之后不变。
     roots: Vec<WsRoot>,
+    gate: Arc<DiskGate>,
+    rule_known: Mutex<HashMap<PathBuf, PathBuf>>,
+    data_known: Mutex<Option<RuleSnapshot>>,
+    fallback_abandoned: Mutex<Vec<std::ffi::OsString>>,
+    fallback_base: PathBuf,
+    trash_sizes: Arc<TrashSizes>,
+    watchers: Mutex<Vec<RecommendedWatcher>>,
+    roots_changed: tokio::sync::Notify,
+    availability_changed: std::sync::atomic::AtomicBool,
+    probe_interval_ms: std::sync::atomic::AtomicU64,
+    rescan_lock: tokio::sync::Mutex<()>,
     config: Arc<ConfigStore>,
     store: Store,
     clients: Arc<Clients>,
@@ -263,6 +464,20 @@ pub struct Workspace {
     /// 测试用：额外的 firmlink（数据卷前缀, 系统卷前缀），模拟 macOS 的 `/System/Volumes/Data`。
     #[cfg(any(test, feature = "testing"))]
     test_firmlinks: RwLock<Vec<(PathBuf, PathBuf)>>,
+    #[cfg(any(test, feature = "testing"))]
+    test_lookups: Mutex<Option<Vec<PathBuf>>>,
+    #[cfg(any(test, feature = "testing"))]
+    test_name_lists: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    test_sync_link_roots: Mutex<Option<Vec<String>>>,
+    #[cfg(test)]
+    test_monitor_event_lock: tokio::sync::Mutex<()>,
+    #[cfg(all(test, unix))]
+    test_scan_errors: Mutex<HashMap<usize, std::io::ErrorKind>>,
+    #[cfg(all(test, unix))]
+    test_rule_lookups: Mutex<Option<Vec<PathBuf>>>,
+    #[cfg(all(test, unix))]
+    test_link_prechecked: tokio::sync::Notify,
     git: Arc<GitMetaSvc>,
     jobs: Mutex<HashMap<String, JobHandle>>,
     /// 目录名 → 目录身份 `(dev, ino)`，用来在重新扫描时识别「改名」（含所有可用根下的项目，不含被盖住的同名文件夹）。
@@ -283,6 +498,7 @@ pub struct Workspace {
     remote_checks: OnceLock<Arc<Checks>>,
     /// 串行化「占用项目名」的操作（link / create / clone / rename / trash / restore / promote），让命名空间检查和落盘是一个整体。
     ns_lock: tokio::sync::Mutex<()>,
+    namespace_version: std::sync::atomic::AtomicU64,
 }
 
 impl Workspace {
@@ -295,45 +511,76 @@ impl Workspace {
         clients: Arc<Clients>,
         env: Arc<HashMap<String, String>>,
     ) -> Result<Arc<Self>, WorkspaceError> {
-        std::fs::create_dir_all(root)?;
-        std::fs::create_dir_all(root.join(TRASH_DIR))?;
-        std::fs::create_dir_all(root.join(SCRATCH_DIR))?;
-        let root = crate::sys::canonicalize(root)?;
-        let scratch_root = root.clone();
-        if let Err(e) = tokio::task::spawn_blocking(move || clean_abandoned_forks(&scratch_root)).await {
-            tracing::warn!(error = %e, "cannot clean up leftover scratch forks");
-        }
-        let roots = {
-            let cfg = config.get();
-            let planned = crate::wsroots::plan_with(
-                &cfg.workspace.root,
-                &root,
-                &cfg.workspace.extra_roots,
-                &config.paths().home,
-            )?;
-            let mut roots = Vec::with_capacity(planned.len());
-            for p in planned {
-                if let Some(why) = &p.unavailable {
-                    tracing::warn!(
-                        root = %p.path.display(),
-                        "workspace.extra_roots: skipping {:?}: {why}; its projects are not listed. Restart the daemon after fixing it",
-                        p.configured
-                    );
-                } else if !p.primary {
-                    // 每个根有自己的 `.trash/`（rename 不跨文件系统）；建不了（只读的盘）不拦：项目照常列出，trash 时才报错
-                    if let Err(e) = std::fs::create_dir_all(p.path.join(TRASH_DIR)) {
-                        tracing::warn!(root = %p.path.display(), error = %e, "cannot create .trash in this workspace root");
-                    }
-                }
-                roots.push(WsRoot {
-                    path: if p.primary { root.clone() } else { p.path },
-                    primary: p.primary,
-                    active: p.unavailable.is_none(),
-                    configured: p.configured,
-                });
-            }
-            roots
+        Self::new_with_gate(root, config, store, clients, env, Arc::new(DiskGate::default())).await
+    }
+
+    async fn new_with_gate(
+        root: &Path,
+        config: Arc<ConfigStore>,
+        store: Store,
+        clients: Arc<Clients>,
+        env: Arc<HashMap<String, String>>,
+        gate: Arc<DiskGate>,
+    ) -> Result<Arc<Self>, WorkspaceError> {
+        let cfg = config.get();
+        let primary = lexical_clean(&std::path::absolute(root)?);
+        let mut configured = vec![cfg.workspace.root.clone()];
+        configured.extend(cfg.workspace.extra_roots.clone());
+        let checks = configured.into_iter().enumerate().map(|(idx, entry)| {
+            let gate = gate.clone();
+            let primary = primary.clone();
+            async move { check_startup_root(&gate, primary, idx, entry).await }
+        });
+        let home_check = async {
+            let raw = PathBuf::from(anycon_agent_api::env_home(&env)?);
+            let path = raw.clone();
+            let canon = gate
+                .run(&raw, move || crate::sys::canonicalize(&path))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| lexical_clean(&raw));
+            Some(HomeDir { raw, canon })
         };
+        let fallback = config.paths().fallback_scratch();
+        let fallback_path = fallback.clone();
+        let fallback_check = gate.run(&fallback, move || {
+            let real =
+                std::fs::symlink_metadata(&fallback_path).is_ok_and(|md| md.is_dir() && !md.file_type().is_symlink());
+            // 不跟随备用目录本身的链接，保证后续不经盘闸的查找仍留在数据目录所在盘上。
+            let canonical = if real {
+                crate::linkrules::canonicalize_lenient(&fallback_path)
+            } else {
+                crate::linkrules::canonicalize_lenient(fallback_path.parent().unwrap_or(Path::new(".")))
+                    .join(fallback_path.file_name().unwrap_or(OsStr::new("anycon-scratch")))
+            };
+            if !real {
+                return (canonical, Vec::new());
+            }
+            let names = std::fs::read_dir(fallback_path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .filter(|name| name.to_str().is_some_and(|name| name.starts_with(SCRATCH_FORK_PREFIX)))
+                .collect();
+            (canonical, names)
+        });
+        let (mut roots, home, fallback_abandoned) =
+            tokio::join!(futures::future::join_all(checks), home_check, fallback_check);
+        let (fallback_base, fallback_abandoned) = fallback_abandoned.unwrap_or((fallback.clone(), Vec::new()));
+        validate_roots(&roots, &config.paths().home, None)?;
+        let primary_was_missing = roots[0].state() == RootState::Missing;
+        // 所有根通过校验后才准备；初始扫描也属于这个并行阶段。
+        let preparations = roots.iter_mut().enumerate().map(|(idx, root)| prepare_startup_root(&gate, idx, root));
+        let mut prepared = futures::future::join_all(preparations).await;
+        if primary_was_missing && roots[0].state() == RootState::Available {
+            // § 10.2：新建主根的身份检查失败时拒绝启动，已经建好的空目录保留。
+            validate_roots(&roots, &config.paths().home, None)?;
+        }
+        let case_insensitive = prepared.iter().any(|value| value.case_insensitive);
+        let primary_forks = std::mem::take(&mut prepared[0].forks);
+
         let linked: BTreeMap<String, PathBuf> = match store.list_linked().await {
             Ok(rows) => rows.into_iter().map(|r| (r.name, PathBuf::from(r.path))).collect(),
             Err(e) => {
@@ -341,15 +588,20 @@ impl Workspace {
                 BTreeMap::new()
             }
         };
-        let case_insensitive = roots.iter().filter(|r| r.active).any(|r| probe_case_insensitive(&r.path));
-        let home = anycon_agent_api::env_home(&env).map(|h| {
-            let raw = PathBuf::from(h);
-            let canon = crate::sys::canonicalize(&raw).unwrap_or_else(|_| raw.clone());
-            HomeDir { raw, canon }
-        });
-        let git = Arc::new(GitMetaSvc::new(env.clone(), clients.clone()));
+        let git = Arc::new(GitMetaSvc::new(env.clone(), clients.clone(), gate.clone()));
         let ws = Arc::new(Workspace {
             roots,
+            gate,
+            rule_known: Mutex::new(HashMap::new()),
+            data_known: Mutex::new(None),
+            fallback_abandoned: Mutex::new(fallback_abandoned),
+            fallback_base,
+            trash_sizes: Arc::new(TrashSizes::default()),
+            watchers: Mutex::new(Vec::new()),
+            roots_changed: tokio::sync::Notify::new(),
+            availability_changed: std::sync::atomic::AtomicBool::new(false),
+            probe_interval_ms: std::sync::atomic::AtomicU64::new(ROOT_PROBE_INTERVAL.as_millis() as u64),
+            rescan_lock: tokio::sync::Mutex::new(()),
             config,
             store,
             clients,
@@ -357,6 +609,20 @@ impl Workspace {
             home,
             #[cfg(any(test, feature = "testing"))]
             test_firmlinks: RwLock::new(Vec::new()),
+            #[cfg(any(test, feature = "testing"))]
+            test_lookups: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            test_name_lists: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            test_sync_link_roots: Mutex::new(None),
+            #[cfg(test)]
+            test_monitor_event_lock: tokio::sync::Mutex::new(()),
+            #[cfg(all(test, unix))]
+            test_scan_errors: Mutex::new(HashMap::new()),
+            #[cfg(all(test, unix))]
+            test_rule_lookups: Mutex::new(None),
+            #[cfg(all(test, unix))]
+            test_link_prechecked: tokio::sync::Notify::new(),
             git,
             jobs: Mutex::new(HashMap::new()),
             snapshot: Mutex::new(HashMap::new()),
@@ -367,12 +633,32 @@ impl Workspace {
             problem_hook: RwLock::new(None),
             remote_checks: OnceLock::new(),
             ns_lock: tokio::sync::Mutex::new(()),
+            namespace_version: std::sync::atomic::AtomicU64::new(0),
         });
-        *ws.snapshot.lock().unwrap() = ws.scan_names();
+        let results = prepared
+            .into_iter()
+            .enumerate()
+            .map(|(idx, value)| {
+                if let Some(entries) = &value.scanned {
+                    ws.roots[idx].runtime.write().unwrap().names =
+                        entries.iter().map(|entry| name_key(&entry.name, ws.ci())).collect();
+                }
+                (idx, value.scanned)
+            })
+            .collect();
+        *ws.snapshot.lock().unwrap() =
+            ws.merge_scans(results).0.into_iter().map(|entry| (entry.name, entry.id)).collect();
         // 启动时和配置变化（热加载 / `config set`）时对被忽略的 link_roots 项 warn（每个原因一次）
-        ws.warn_ignored_roots();
         ws.spawn_roots_watcher();
+        if ws.roots[0].state() == RootState::Available {
+            ws.clean_forks(ws.root(), primary_forks);
+        }
+        ws.clean_fallback_forks();
         Ok(ws)
+    }
+
+    pub(crate) fn data_dir_for_checks(&self) -> &Path {
+        &self.config.paths().home
     }
 
     /// 主根。
@@ -385,21 +671,22 @@ impl Workspace {
         &self.roots
     }
 
-    /// `node.info.workspace_roots`：`available` = 启动时可用并且现在目录还在（外接盘中途拔掉会变成 false）。
+    /// `node.info.workspace_roots` 只读取运行时状态，不访问根目录。
     pub fn roots_info(&self) -> Vec<WorkspaceRootInfo> {
+        self.sync_gate_states();
         self.roots
             .iter()
             .map(|r| WorkspaceRootInfo {
                 path: path_string(&r.path),
                 primary: r.primary,
-                available: r.active && r.path.is_dir(),
+                available: r.state() == RootState::Available,
             })
             .collect()
     }
 
-    /// 可用的根（启动时可用的，含现在目录已经不在的），带下标，主根在最前。
-    fn active_roots(&self) -> impl Iterator<Item = (usize, &WsRoot)> {
-        self.roots.iter().enumerate().filter(|(_, r)| r.active)
+    /// 当前可用的根，带下标，主根在最前。
+    pub fn active_roots(&self) -> impl Iterator<Item = (usize, &WsRoot)> {
+        self.roots.iter().enumerate().filter(|(_, r)| r.state() == RootState::Available && !self.gate.affects(&r.path))
     }
 
     /// workspace 根所在的卷不区分大小写（项目名按小写比较）。
@@ -444,6 +731,32 @@ impl Workspace {
         self.locate(name).map(|(_, canon)| canon)
     }
 
+    fn lookup_error(&self, name: &str) -> RpcError {
+        let key = name_key(name, self.ci());
+        for root in &self.roots {
+            let rt = root.runtime.read().unwrap();
+            if rt.names.iter().any(|n| name_key(n, self.ci()) == key) {
+                if rt.state == RootState::NotResponding || self.gate.affects(&root.path) {
+                    return DiskError::NotResponding(root.path.clone()).into();
+                }
+                if rt.state == RootState::Missing {
+                    let mut error = err(
+                        ErrorCode::NotFound,
+                        format!(
+                            "project {name} is in workspace root {} which is not available (is the disk connected?)",
+                            root.path.display()
+                        ),
+                    );
+                    if let Some(data) = error.data.as_mut() {
+                        data.reason = Some("root_unavailable".into());
+                    }
+                    return error;
+                }
+            }
+        }
+        err(ErrorCode::NotFound, format!("project {name} not found"))
+    }
+
     /// 项目所在的根（下标；关联项目没有，是 `None`）和 canonical 目录。规则同 [`project_path`](Self::project_path)。
     fn locate(&self, name: &str) -> RpcResult<(Option<usize>, PathBuf)> {
         validate_name(name)?;
@@ -451,7 +764,7 @@ impl Workspace {
             return self.linked_dir(&stored).map(|d| (None, d));
         }
         let Some((idx, p)) = self.find_entry(name) else {
-            return Err(err(ErrorCode::NotFound, format!("project {name} not found")));
+            return Err(self.lookup_error(name));
         };
         let root = &self.roots[idx].path;
         let canon =
@@ -500,10 +813,35 @@ impl Workspace {
             }
         }
         let first = segments.first().and_then(|s| s.to_str());
-        let (boundary, rest) = match first.and_then(|n| self.find_linked(n)) {
-            Some(name) => (self.linked_dir(&name)?, &segments[1..]),
-            None => (self.boundary_root(first), &segments[..]),
+        if let Some(name) = first.filter(|n| !n.starts_with('.') && !self.is_linked(n)) {
+            if self.find_entry(name).is_none() {
+                let error = self.lookup_error(name);
+                if error.data.as_ref().is_some_and(|data| data.reason.is_some()) {
+                    return Err(error);
+                }
+            }
+        }
+        let fallback = if first == Some(SCRATCH_DIR) {
+            segments.get(1).and_then(|id| id.to_str()).map(|id| self.fallback_session(id)).transpose()?.flatten()
+        } else {
+            None
         };
+        let (boundary, rest) = match (fallback, first.and_then(|n| self.find_linked(n))) {
+            (Some(_), _) => (
+                crate::sys::canonicalize(self.fallback_scratch())
+                    .map_err(|e| err(ErrorCode::NotFound, e.to_string()))?,
+                &segments[1..],
+            ),
+            (_, Some(name)) => (self.linked_dir(&name)?, &segments[1..]),
+            _ => (self.boundary_root(first), &segments[..]),
+        };
+        self.gate.check(&boundary).map_err(RpcError::from)?;
+        if self.roots.iter().any(|r| r.path == boundary && r.state() != RootState::Available) {
+            return Err(err(
+                ErrorCode::NotFound,
+                format!("workspace root {} is not available (is the disk connected?)", boundary.display()),
+            ));
+        }
         let mut joined = boundary.clone();
         joined.extend(rest);
         let canon =
@@ -520,34 +858,359 @@ impl Workspace {
         self.roots[idx].path.clone()
     }
 
-    /// `.scratch/<session-id>`（主根下；scratch 只在主根），不存在则创建。
-    pub fn scratch_dir(&self, session_id: &str) -> std::io::Result<PathBuf> {
-        let p = self.scratch_path(session_id);
-        std::fs::create_dir_all(&p)?;
-        Ok(p)
+    /// 备用目录与数据目录同盘，不需要访问主 workspace。
+    pub fn fallback_scratch(&self) -> PathBuf {
+        self.fallback_base.clone()
     }
 
-    pub fn scratch_path(&self, session_id: &str) -> PathBuf {
-        self.root().join(SCRATCH_DIR).join(session_id)
+    /// 只认备用目录下真实的会话目录，符号链接不能改变会话所在的一侧。
+    pub fn fallback_session(&self, id: &str) -> RpcResult<Option<PathBuf>> {
+        validate_scratch_id(id)?;
+        let base = self.fallback_scratch();
+        if !std::fs::symlink_metadata(&base).is_ok_and(|md| md.is_dir()) {
+            return Ok(None);
+        }
+        let path = base.join(id);
+        Ok(std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_dir()).then_some(path))
     }
 
-    /// 删除 scratch 目录（会话删除 / 过期清理）。
-    pub fn remove_scratch(&self, session_id: &str) {
-        if session_id.contains('/') || session_id.contains("..") || session_id.is_empty() {
+    /// 已有会话优先查备用侧；这里不创建目录，也不 stat 主根。
+    pub fn scratch_path(&self, id: &str) -> RpcResult<PathBuf> {
+        Ok(self.fallback_session(id)?.unwrap_or_else(|| self.root().join(SCRATCH_DIR).join(id)))
+    }
+
+    /// 位置的同步检查只读状态；不可用不能当成目录被替换。
+    pub fn check_location(&self, path: &Path) -> RpcResult<()> {
+        self.gate.check(path).map_err(RpcError::from)?;
+        if path.starts_with(self.fallback_scratch()) {
+            return Ok(());
+        }
+        for root in &self.roots {
+            if path.starts_with(&root.path) {
+                if root.state() == RootState::NotResponding || self.gate.affects(&root.path) {
+                    return Err(DiskError::NotResponding(root.path.clone()).into());
+                }
+                if root.state() != RootState::Available {
+                    let mut error = err(
+                        ErrorCode::NotFound,
+                        format!("workspace root {} is not available (is the disk connected?)", root.path.display()),
+                    );
+                    if let Some(data) = error.data.as_mut() {
+                        data.reason = Some("root_unavailable".into());
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 会话复核的位置，完全取自关联登记和最近一次扫描，不访问项目所在的盘。
+    pub fn project_location(&self, name: &str) -> RpcResult<PathBuf> {
+        validate_name(name)?;
+        let location = self.linked_path(name).unwrap_or_else(|| {
+            let key = name_key(name, self.ci());
+            self.roots
+                .iter()
+                .find(|root| root.runtime.read().unwrap().names.contains(&key))
+                .unwrap_or(&self.roots[0])
+                .path
+                .clone()
+        });
+        self.check_location(&location)?;
+        Ok(location)
+    }
+
+    /// 已解析的目录反查位置，只比较路径，不重新按名字搜索其它根。
+    pub fn path_location(&self, path: &Path) -> RpcResult<PathBuf> {
+        self.check_location(path)?;
+        let fallback = self.fallback_scratch();
+        if path.starts_with(&fallback) {
+            return Ok(fallback);
+        }
+        if let Some(root) = self.roots.iter().find(|root| path.starts_with(&root.path)) {
+            return Ok(root.path.clone());
+        }
+        if let Some(dir) = self
+            .linked
+            .read()
+            .unwrap()
+            .values()
+            .filter(|dir| path.starts_with(dir))
+            .max_by_key(|dir| dir.components().count())
+        {
+            return Ok(dir.clone());
+        }
+        Ok(path.to_path_buf())
+    }
+
+    /// 解析项目和会话位置；每次阻塞操作仅访问所选根或关联目录。
+    pub async fn resolve_project(self: &Arc<Self>, name: &str) -> RpcResult<(PathBuf, String)> {
+        self.finish_fs(self.resolve_project_inner(name).await)
+    }
+
+    /// 会话先在锁外复核，拿回锁并核对快照后再处理问题，避免 hook 提前消耗权限请求。
+    pub(crate) async fn resolve_project_for_session(
+        self: &Arc<Self>,
+        name: &str,
+    ) -> Result<(PathBuf, String), SessionProjectError> {
+        self.resolve_project_inner(name).await.map_err(|failure| {
+            let linked_problem = matches!(
+                failure,
+                FsFailure::Linked { problem: LinkedProblem::Moved | LinkedProblem::NotAllowed(_), .. }
+            );
+            let error = self.finish_fs_with::<()>(Err(failure), false).unwrap_err();
+            SessionProjectError { error, linked_problem }
+        })
+    }
+
+    async fn resolve_project_inner(self: &Arc<Self>, name: &str) -> Result<(PathBuf, String), FsFailure> {
+        validate_name(name)?;
+        let scope = self.fs_scope(name).await?;
+        let location = scope.location.clone();
+        let this = self.clone();
+        let name = name.to_string();
+        self.gate
+            .run(&location, move || -> Result<_, FsFailure> {
+                let (dir, _) = this.resolve_scoped(&name, &scope)?;
+                let md = std::fs::metadata(&dir).map_err(|e| err(ErrorCode::NotFound, e.to_string()))?;
+                if !md.is_dir() {
+                    return Err(err(ErrorCode::NotFound, "project is not a directory").into());
+                }
+                let loc = if scope.linked.is_some() {
+                    format!("linked:{}", dir.display())
+                } else {
+                    let (dev, ino) = crate::sys::file_identity(&md, &dir, true)
+                        .ok_or_else(|| err(ErrorCode::NotFound, "project identity is unavailable"))?;
+                    let disk_name = this.disk_name_in(&scope.location, &name).unwrap_or(name);
+                    format!("folder:{disk_name}#{dev}:{ino}")
+                };
+                Ok((dir, loc))
+            })
+            .await
+            .map_err(RpcError::from)?
+    }
+
+    /// 无进程的 worktree 复核只 stat 已知名字；不为找盘上写法而枚举根。
+    pub(crate) async fn project_dir_stat(&self, name: &str) -> RpcResult<PathBuf> {
+        let location = self.project_location(name)?;
+        let key = name_key(name, self.ci());
+        let disk_name = self
+            .snapshot
+            .lock()
+            .unwrap()
+            .keys()
+            .find(|candidate| name_key(candidate, self.ci()) == key)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+        let path = location.join(disk_name);
+        self.gate
+            .run(&location.clone(), move || {
+                let md = std::fs::metadata(&path).map_err(|e| err(ErrorCode::NotFound, e.to_string()))?;
+                let canonical = crate::sys::canonicalize(&path).map_err(|e| err(ErrorCode::NotFound, e.to_string()))?;
+                if !md.is_dir() || !canonical.starts_with(&location) {
+                    return Err(err(ErrorCode::NotFound, "project directory not found"));
+                }
+                Ok(canonical)
+            })
+            .await
+            .map_err(RpcError::from)?
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn name_list_count_for_test(&self) -> usize {
+        self.test_name_lists.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn take_sync_link_roots_for_test(&self) -> Vec<String> {
+        self.test_sync_link_roots.lock().unwrap().replace(Vec::new()).unwrap_or_default()
+    }
+
+    /// 新临时会话可以选择备用侧；已有会话必须用 ensure_scratch，不能悄悄换 cwd。
+    pub async fn new_scratch(&self, id: &str) -> RpcResult<PathBuf> {
+        validate_scratch_id(id)?;
+        if let Some(path) = self.fallback_session(id)? {
+            self.check_location(&path)?;
+            return Ok(path);
+        }
+        if self.check_location(self.root()).is_ok() {
+            let path = self.root().join(SCRATCH_DIR).join(id);
+            let target = path.clone();
+            match self.root_op(0, move || create_scratch_directory(&target)).await {
+                Ok(Ok(())) => return Ok(path),
+                result => {
+                    tracing::warn!(path = %path.display(), error = ?result, "cannot create primary scratch directory; using fallback");
+                }
+            }
+        }
+        let base = self.fallback_scratch();
+        let path = base.join(id);
+        let target = path.clone();
+        self.gate
+            .run(&base.clone(), move || -> std::io::Result<()> {
+                if std::fs::symlink_metadata(&base).is_ok_and(|md| !md.is_dir()) {
+                    return Err(std::io::Error::other("fallback scratch base is not a real directory"));
+                }
+                #[cfg_attr(not(unix), allow(unused_mut))]
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                match builder.create(&base) {
+                    Ok(()) => crate::sys::restrict_to_owner(&base)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+                create_scratch_directory(&target)
+            })
+            .await
+            .map_err(RpcError::from)?
+            .map_err(|e| err(ErrorCode::Internal, format!("scratch directory: {e}")))?;
+        Ok(path)
+    }
+
+    /// 续接已有临时会话：主根不可用时失败，绝不另建备用目录。
+    pub async fn ensure_scratch(&self, id: &str) -> RpcResult<PathBuf> {
+        if let Some(path) = self.fallback_session(id)? {
+            self.check_location(&path)?;
+            return Ok(path);
+        }
+        self.check_location(self.root())?;
+        let path = self.root().join(SCRATCH_DIR).join(id);
+        let target = path.clone();
+        self.root_op(0, move || create_scratch_directory(&target))
+            .await
+            .map_err(RpcError::from)?
+            .map_err(|e| err(ErrorCode::Internal, format!("scratch directory: {e}")))?;
+        Ok(path)
+    }
+
+    /// 分叉在来源同侧发布；来源被保留期清理后按新会话规则选位置。
+    pub async fn scratch_fork_paths(&self, source: &str, id: &str) -> RpcResult<Option<(PathBuf, PathBuf, PathBuf)>> {
+        validate_scratch_id(source)?;
+        validate_scratch_id(id)?;
+        if let Some(from) = self.fallback_session(source)? {
+            let base = self.fallback_scratch();
+            self.check_location(&base)?;
+            return Ok(Some((from, base.join(id), base)));
+        }
+        let from = self.root().join(SCRATCH_DIR).join(source);
+        self.gate.check(&from).map_err(RpcError::from)?;
+        self.check_location(self.root())?;
+        {
+            let path = from.clone();
+            let exists = self
+                .root_op(0, move || std::fs::symlink_metadata(path).map(|md| md.is_dir()))
+                .await
+                .map_err(RpcError::from)?;
+            match exists {
+                Ok(true) => return Ok(Some((from, self.root().join(SCRATCH_DIR).join(id), self.root().to_path_buf()))),
+                Ok(false) => return Err(err(ErrorCode::Invalid, "the source is not a scratch directory")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(err(ErrorCode::Internal, error.to_string())),
+            }
+        }
+        self.new_scratch(id).await?;
+        Ok(None)
+    }
+
+    /// 删除两侧的工作目录；递归删除只限制等待，不改变盘闸状态。
+    pub async fn remove_scratch(&self, id: &str) {
+        self.clean_scratch(id, false).await;
+    }
+
+    /// 备用侧保留空目录作为 cwd 标记，避免续接时切回主根。
+    pub async fn retain_scratch(&self, id: &str) {
+        self.clean_scratch(id, true).await;
+    }
+
+    async fn clean_scratch(&self, id: &str, keep_fallback: bool) {
+        if validate_scratch_id(id).is_err() {
             return;
         }
-        let p = self.scratch_path(session_id);
-        if p.starts_with(self.root().join(SCRATCH_DIR)) {
-            let _ = std::fs::remove_dir_all(p);
+        let base = self.fallback_scratch();
+        let mut paths = Vec::new();
+        if keep_fallback {
+            // 保留期只清当前 cwd 所在的一侧，不能为了清理备用会话去等主盘。
+            let Ok(path) = self.scratch_path(id) else { return };
+            let Ok(location) = self.path_location(&path) else { return };
+            let keep = path.parent() == Some(base.as_path());
+            paths.push((location, path, keep));
+        } else {
+            if std::fs::symlink_metadata(&base).is_ok_and(|md| md.is_dir() && !md.file_type().is_symlink()) {
+                paths.push((base.clone(), base.join(id), false));
+            }
+            if self.check_location(self.root()).is_ok() {
+                paths.push((self.root().to_path_buf(), self.root().join(SCRATCH_DIR).join(id), false));
+            }
         }
+        futures::future::join_all(paths.into_iter().map(|(location, path, keep)| async move {
+            let remove = move || -> std::io::Result<()> {
+                if keep {
+                    let md = std::fs::symlink_metadata(&path)?;
+                    if !md.is_dir() || md.file_type().is_symlink() {
+                        return remove_scratch_entry(&path);
+                    }
+                    for entry in std::fs::read_dir(&path)? {
+                        match entry {
+                            Ok(entry) => {
+                                let child = entry.path();
+                                if let Err(error) = remove_scratch_entry(&child) {
+                                    tracing::warn!(path = %child.display(), %error, "cannot clean scratch entry");
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(path = %path.display(), %error, "cannot read scratch entry");
+                            }
+                        }
+                    }
+                    Ok(())
+                } else {
+                    std::fs::remove_dir_all(path)
+                }
+            };
+            if keep_fallback {
+                // 调用方已把整次保留期删除放到后台，并持有复制锁；不能超时后先放锁。
+                let gate = self.gate.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if gate.is_down(&location) {
+                        return;
+                    }
+                    #[cfg(any(test, feature = "testing"))]
+                    gate.wait_untracked_for_test(&location);
+                    let _ = remove();
+                })
+                .await;
+            } else {
+                let _ = self.gate.run_untracked(&location, DISK_OP_TIMEOUT, remove).await;
+            }
+        }))
+        .await;
     }
 
     /// scratch 会话转项目：`mv .scratch/<id> <主根>/<name>`（scratch 在主根，转成的项目也在主根，同一个文件系统）。
     pub async fn promote_scratch(&self, session_id: &str, name: &str) -> RpcResult<PathBuf> {
+        if self.fallback_session(session_id)?.is_some() {
+            let mut error = err(
+                ErrorCode::Invalid,
+                concat!(
+                    "This session's directory is on the system disk because the workspace disk was unavailable, ",
+                    "so it cannot be turned into a project directly. Ask the agent to move the files into a project."
+                ),
+            );
+            if let Some(data) = error.data.as_mut() {
+                data.reason = Some("scratch_on_fallback".into());
+            }
+            return Err(error);
+        }
+        self.check_location(self.root())?;
         let name = nfc(name);
         let name = name.as_str();
         validate_name(name)?;
-        let src = self.scratch_path(session_id);
+        let src = self.scratch_path(session_id)?;
         if !src.is_dir() {
             return Err(err(ErrorCode::NotFound, "scratch directory not found"));
         }
@@ -567,37 +1230,30 @@ impl Workspace {
 
     /// 所有可用根下的项目。名字全局唯一，同名时 关联项目 > 主根 > 额外根（按配置顺序）：输的那个文件夹不算项目，
     /// 记在第二个返回值里（调用方 warn）。同一个根里按字节不同、只差大小写 / NFC 的两个文件夹不互相盖住（沿用 v0.1）。
-    fn scan(&self) -> (Vec<Scanned>, Vec<Shadowed>) {
+    async fn scan(&self) -> (Vec<Scanned>, Vec<Shadowed>) {
+        let scans = self.active_roots().map(|(idx, _)| async move { (idx, self.scan_root(idx).await) });
+        let results = futures::future::join_all(scans).await;
+        self.merge_scans(results)
+    }
+
+    fn merge_scans(&self, results: Vec<(usize, Option<Vec<Scanned>>)>) -> (Vec<Scanned>, Vec<Shadowed>) {
         let mut out = Vec::new();
         let mut shadowed = Vec::new();
         let linked_keys: HashSet<String> = self.linked.read().unwrap().keys().map(|n| name_key(n, self.ci())).collect();
-        // 更高优先级的根已经占了的名字（键 → 根的下标）
         let mut taken: HashMap<String, usize> = HashMap::new();
-        for (idx, root) in self.active_roots() {
-            let Ok(rd) = std::fs::read_dir(&root.path) else { continue };
+        for (idx, result) in results {
+            let Some(entries) = result else { continue };
             let mut mine = Vec::new();
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
-                    continue;
-                }
-                // metadata() 跟随符号链接：指向根外的目录不算项目
-                let Some(md) = project_dir_metadata(&root.path, &e.path()) else { continue };
-                let key = name_key(&name, self.ci());
+            for e in entries {
+                let key = name_key(&e.name, self.ci());
                 if linked_keys.contains(&key) {
-                    shadowed.push(Shadowed { name, root: idx, by: ShadowedBy::Linked });
-                    continue;
+                    shadowed.push(Shadowed { name: e.name, root: idx, by: ShadowedBy::Linked });
+                } else if let Some(&winner) = taken.get(&key) {
+                    shadowed.push(Shadowed { name: e.name, root: idx, by: ShadowedBy::Root(winner) });
+                } else {
+                    mine.push(key);
+                    out.push(e);
                 }
-                if let Some(&winner) = taken.get(&key) {
-                    shadowed.push(Shadowed { name, root: idx, by: ShadowedBy::Root(winner) });
-                    continue;
-                }
-                mine.push(key);
-                out.push(Scanned {
-                    id: crate::sys::file_identity(&md, &e.path(), true).unwrap_or((0, 0)),
-                    name,
-                    root: idx,
-                });
             }
             for key in mine {
                 taken.insert(key, idx);
@@ -606,8 +1262,55 @@ impl Workspace {
         (out, shadowed)
     }
 
-    fn scan_names(&self) -> HashMap<String, (u64, u64)> {
-        self.scan().0.into_iter().map(|e| (e.name, e.id)).collect()
+    async fn scan_root(&self, idx: usize) -> Option<Vec<Scanned>> {
+        match self.scan_root_outcome(idx).await {
+            RootScan::Entries(entries) => Some(entries),
+            _ => None,
+        }
+    }
+
+    async fn scan_root_outcome(&self, idx: usize) -> RootScan {
+        let root = &self.roots[idx];
+        let path = root.path.clone();
+        #[cfg(all(test, unix))]
+        let injected = self.test_scan_errors.lock().unwrap().get(&idx).copied();
+        let result = self
+            .root_op(idx, move || {
+                #[cfg(all(test, unix))]
+                if let Some(error) = injected {
+                    return Err(std::io::Error::from(error));
+                }
+                scan_root_blocking(idx, &path)
+            })
+            .await;
+        match result {
+            Ok(Ok(entries)) => {
+                let names = entries.iter().map(|entry| name_key(&entry.name, self.ci())).collect();
+                let changed = {
+                    let mut runtime = root.runtime.write().unwrap();
+                    let changed = runtime.names != names;
+                    runtime.names = names;
+                    changed
+                };
+                if changed {
+                    self.namespace_version.fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
+                RootScan::Entries(entries)
+            }
+            Ok(Err(e)) => {
+                if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) {
+                    self.set_root_state(idx, RootState::Missing);
+                    return RootScan::Missing;
+                }
+                RootScan::OtherError
+            }
+            Err(DiskError::NotResponding(_)) => RootScan::NotResponding,
+            Err(DiskError::Failed { .. }) => RootScan::OtherError,
+        }
+    }
+
+    async fn scan_names(&self) -> HashMap<String, (u64, u64)> {
+        self.scan().await.0.into_iter().map(|e| (e.name, e.id)).collect()
     }
 
     /// 被盖住的同名文件夹：warn 一次（每个名字每次进程只记一次）。
@@ -621,21 +1324,27 @@ impl Workspace {
                 ShadowedBy::Linked => tracing::warn!(
                     project = %s.name,
                     root = %hidden_root,
-                    "a folder in a workspace root has the same name as a linked project; the linked project wins and the folder is hidden"
+                    concat!(
+                        "a folder in a workspace root has the same name as a linked project; ",
+                        "the linked project wins and the folder is hidden",
+                    )
                 ),
                 ShadowedBy::Root(winner) => tracing::warn!(
                     project = %s.name,
                     root = %hidden_root,
                     winner = %path_string(&self.roots[winner].path),
-                    "a folder in this workspace root has the same name as a project in a workspace root listed before it; the earlier one wins and this folder is hidden"
+                    concat!(
+                        "a folder in this workspace root has the same name as a project in a workspace root ",
+                        "listed before it; the earlier one wins and this folder is hidden",
+                    )
                 ),
             }
         }
     }
 
     /// `workspace.list`：所有可用根下的项目 + 关联的项目。`active` = 项目名 → 活跃会话数（由 sessions 提供）。
-    pub async fn list(&self, active: &HashMap<String, u32>) -> WorkspaceListResult {
-        let (entries, shadowed) = self.scan();
+    pub async fn list(self: &Arc<Self>, active: &HashMap<String, u32>) -> WorkspaceListResult {
+        let (entries, shadowed) = self.scan().await;
         self.warn_shadowed(shadowed);
         // 会话里存的项目名可能和盘上的写法不同（NFC / NFD、大小写）：按规范化的键汇总活跃会话数
         let mut active_by_key: HashMap<String, u32> = HashMap::new();
@@ -650,10 +1359,10 @@ impl Workspace {
             let name = e.name;
             let active_sessions = active_of(&name);
             let git_svc = self.git.clone();
+            let loc = self.roots[e.root].path.clone();
             tasks.push(tokio::spawn(async move {
-                let md = std::fs::metadata(&path).ok();
-                let modified_at_ms = md.as_ref().map(mtime_ms).unwrap_or(0);
-                let (git, git_pending) = git_svc.get(&name, &path).await;
+                let modified_at_ms = e.modified_at_ms;
+                let (git, git_pending) = git_svc.get_scanned(&name, &path, &loc, e.has_git).await;
                 (
                     Project {
                         name,
@@ -670,7 +1379,7 @@ impl Workspace {
                 )
             }));
         }
-        let ctx = Arc::new(self.link_ctx_lenient());
+        let ctx = Arc::new(self.link_ctx_lenient_async().await);
         for (name, path) in ctx.linked.clone() {
             let active_sessions = active_of(&name);
             let git_svc = self.git.clone();
@@ -689,16 +1398,23 @@ impl Workspace {
                 projects.push(p);
             }
         }
+        self.sync_gate_states();
+        projects.retain(|p| {
+            p.kind != ProjectKind::Folder
+                || p.root.as_ref().is_some_and(|path| {
+                    self.roots.iter().any(|r| path == &path_string(&r.path) && r.state() == RootState::Available)
+                })
+        });
         projects.sort_by(|a, b| b.modified_at_ms.cmp(&a.modified_at_ms).then(a.name.cmp(&b.name)));
         WorkspaceListResult { root: path_string(self.root()), projects }
     }
 
     /// 单个项目的当前信息。关联项目的目录不在了不算错误（`missing: true`）；根目录下不存在的项目是 `not_found`。
-    pub async fn project(&self, name: &str, active: u32) -> RpcResult<Project> {
+    pub async fn project(self: &Arc<Self>, name: &str, active: u32) -> RpcResult<Project> {
         validate_name(name)?;
         if let Some(stored) = self.find_linked(name) {
             let path = self.linked_path(&stored).unwrap_or_default();
-            let ctx = self.link_ctx_lenient();
+            let ctx = Arc::new(self.link_ctx_lenient_async().await);
             let (project, problem) = linked_project_state(&ctx, &self.git, stored, &path, active).await;
             if let Some(problem) = problem {
                 self.report_problem(&project.name, &problem);
@@ -706,9 +1422,23 @@ impl Workspace {
             return Ok(project);
         }
         let (idx, path) = self.locate(name)?;
-        let modified_at_ms = std::fs::metadata(&path).ok().as_ref().map(mtime_ms).unwrap_or(0);
+        let loc = idx.map_or_else(|| path.clone(), |i| self.roots[i].path.clone());
         let canonical_name = self.canonical_project_name(name);
-        let (git, git_pending) = self.git.get(&canonical_name, &path).await;
+        let p = path.clone();
+        let modified_at_ms = self
+            .gate
+            .run(&loc, move || std::fs::metadata(&p).ok())
+            .await
+            .map_err(RpcError::from)?
+            .as_ref()
+            .map(mtime_ms)
+            .unwrap_or(0);
+        let (git, git_pending) = self.git.get(&canonical_name, &path, &loc).await;
+        self.sync_gate_states();
+        self.gate.check(&loc).map_err(RpcError::from)?;
+        if idx.is_some_and(|i| self.roots[i].state() != RootState::Available) {
+            return Err(self.lookup_error(&canonical_name));
+        }
         Ok(Project {
             name: canonical_name,
             path: path.to_string_lossy().into_owned(),
@@ -728,7 +1458,12 @@ impl Workspace {
     /// 跨根的移动要拷贝，身份会变，是一次删除加一次新增）。同名项目换了落脚的目录（更高优先级的根里的同名文件夹没了、
     /// 露出另一个根里的）进 `updated`，客户端重新拉列表。
     pub async fn rescan_and_notify(&self) {
-        let new = self.scan_names();
+        self.rescan_with_notification(false).await;
+    }
+
+    async fn rescan_with_notification(&self, force: bool) {
+        let _rescan = self.rescan_lock.lock().await;
+        let new = self.scan_names().await;
         let change = {
             let mut snap = self.snapshot.lock().unwrap();
             let old = std::mem::replace(&mut *snap, new.clone());
@@ -750,7 +1485,10 @@ impl Workspace {
             updated.sort();
             WorkspaceChanged { added, removed, renamed, updated }
         };
-        if !change.added.is_empty()
+        let availability_changed = self.availability_changed.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if force
+            || availability_changed
+            || !change.added.is_empty()
             || !change.removed.is_empty()
             || !change.renamed.is_empty()
             || !change.updated.is_empty()
@@ -759,41 +1497,321 @@ impl Workspace {
         }
     }
 
-    /// 只 watch 每个可用根的一层，500 ms 防抖。返回的 guard drop 时停止。额外根 watch 不上只 warn（主根不行才报错）。
-    pub fn spawn_watcher(self: &Arc<Self>) -> notify::Result<WatchGuard> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let roots: Vec<PathBuf> = self.active_roots().map(|(_, r)| r.path.clone()).collect();
-        let event_roots = roots.clone();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(ev) = res else { return };
-            if ev.paths.iter().any(|p| event_is_relevant(&event_roots, p)) {
-                let _ = tx.send(());
+    /// 盘闸供会话等调用方复用；这里只管理 workspace 的根状态。
+    pub fn disk_gate(&self) -> &Arc<DiskGate> {
+        &self.gate
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_probe_interval_for_test(&self, interval: Duration) {
+        self.probe_interval_ms.store(interval.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.roots_changed.notify_one();
+    }
+
+    fn set_root_state(&self, idx: usize, state: RootState) {
+        let root = &self.roots[idx];
+        let old = {
+            let mut runtime = root.runtime.write().unwrap();
+            let old = runtime.state;
+            runtime.state = state;
+            if state == RootState::Missing {
+                runtime.prepared = false;
             }
-        })?;
-        for (i, root) in roots.iter().enumerate() {
-            match watcher.watch(root, RecursiveMode::NonRecursive) {
-                Ok(()) => {}
-                Err(e) if i > 0 => {
-                    tracing::warn!(root = %root.display(), error = %e, "cannot watch this workspace root; changes in it show up on the next list");
-                }
-                Err(e) => return Err(e),
+            old
+        };
+        if old == state {
+            return;
+        }
+        if old == RootState::Available || state == RootState::Available {
+            self.availability_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.namespace_version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+        if state == RootState::Available {
+            tracing::info!(root = %root.path.display(), state = ?state, "workspace root is available again");
+        } else if old == RootState::Available {
+            tracing::warn!(root = %root.path.display(), state = ?state, "workspace root is unavailable");
+        }
+        self.roots_changed.notify_one();
+    }
+
+    fn sync_gate_states(&self) {
+        for (idx, root) in self.roots.iter().enumerate() {
+            if self.gate.affects(&root.path) {
+                self.set_root_state(idx, RootState::NotResponding);
             }
         }
-        let this = Arc::clone(self);
-        let task = tokio::spawn(async move {
-            while rx.recv().await.is_some() {
-                // 防抖：安静 500 ms 后再扫
-                loop {
-                    match tokio::time::timeout(DEBOUNCE, rx.recv()).await {
-                        Ok(Some(())) => continue,
-                        Ok(None) => return,
-                        Err(_) => break,
-                    }
+    }
+
+    async fn root_op<T, F>(&self, idx: usize, f: F) -> Result<T, DiskError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let result = self.gate.run(&self.roots[idx].path, f).await;
+        if result.is_err() && self.gate.affects(&self.roots[idx].path) {
+            self.set_root_state(idx, RootState::NotResponding);
+        }
+        result
+    }
+
+    async fn probe_root(&self, idx: usize) {
+        let root = &self.roots[idx];
+        if self.gate.affects(&root.path) || root.rejection().is_some() {
+            return;
+        }
+        let previous = root.state();
+        if previous == RootState::Available {
+            self.rescan_with_notification(true).await;
+            return;
+        }
+        if previous == RootState::NotResponding && root.runtime.read().unwrap().prepared {
+            let responded = matches!(self.scan_root_outcome(idx).await, RootScan::Entries(_) | RootScan::OtherError);
+            if responded && !self.gate.affects(&root.path) {
+                if self.availability_changed.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.rescan_and_notify().await;
                 }
-                this.rescan_and_notify().await;
+                self.set_root_state(idx, RootState::Available);
+            }
+            return;
+        }
+        let path = root.path.clone();
+        let primary = root.primary;
+        let result = self
+            .root_op(idx, move || -> std::io::Result<_> {
+                if !std::fs::metadata(&path)?.is_dir() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory));
+                }
+                let canon = crate::sys::canonicalize(&path)?;
+                let ids = Identities::of(&canon);
+                Ok((canon, ids))
+            })
+            .await;
+        let (canon, ids) = match result {
+            Ok(Ok(v)) => v,
+            Ok(Err(_)) => {
+                self.set_root_state(idx, RootState::Missing);
+                return;
+            }
+            Err(_) => return,
+        };
+        let rejection = if canon != root.path {
+            Some(format!("canonical directory {} differs from fixed root {}", canon.display(), root.path.display()))
+        } else {
+            validate_roots(&self.roots, &self.config.paths().home, Some((idx, &ids))).err().map(|e| e.to_string())
+        };
+        if let Some(reason) = rejection {
+            self.set_root_state(idx, RootState::Missing);
+            tracing::error!(
+                root = %root.path.display(), reason = %reason,
+                "returning workspace root rejected; restart after fixing its configuration",
+            );
+            root.runtime.write().unwrap().rejection = Some(reason);
+            return;
+        }
+        let path = root.path.clone();
+        let prepared = self
+            .root_op(idx, move || {
+                let forks = prepare_root(&path, primary)?;
+                Ok::<_, std::io::Error>((forks, probe_case_insensitive(&path)))
+            })
+            .await;
+        let (forks, ci) = match prepared {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(_)) => {
+                self.set_root_state(idx, RootState::Missing);
+                return;
+            }
+            Err(_) => return,
+        };
+        if primary {
+            self.clean_forks(&root.path, forks);
+            self.clean_fallback_forks();
+        }
+        // 扫描报权限等错误也说明盘已响应；不存在和超时仍不能恢复。
+        if matches!(self.scan_root_outcome(idx).await, RootScan::Missing | RootScan::NotResponding) {
+            return;
+        }
+        {
+            let mut runtime = root.runtime.write().unwrap();
+            runtime.identities = ids;
+            runtime.prepared = true;
+        }
+        if ci {
+            self.case_insensitive.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        // 盘可能在丢失通知发布前就回来了；先发布不可用的快照，避免把 removed / added 合并成 updated。
+        if self.availability_changed.load(std::sync::atomic::Ordering::Relaxed) {
+            self.rescan_and_notify().await;
+        }
+        if self.gate.affects(&root.path) {
+            return;
+        }
+        self.set_root_state(idx, RootState::Available);
+    }
+
+    /// 递归清理不能占住启动或共享的根监控循环。
+    fn clean_forks(&self, path: &Path, names: Vec<std::ffi::OsString>) {
+        if names.is_empty() || self.gate.is_down(path) {
+            return;
+        }
+        let root = path.to_path_buf();
+        let location = root.join(SCRATCH_DIR);
+        let gate = self.gate.clone();
+        tokio::spawn(async move {
+            let log_path = location.clone();
+            let task = tokio::task::spawn_blocking(move || {
+                if gate.is_down(&root) {
+                    return;
+                }
+                #[cfg(any(test, feature = "testing"))]
+                gate.wait_untracked_for_test(&location);
+                if !gate.is_down(&root) {
+                    clean_abandoned_forks(&root, names);
+                }
+            });
+            if let Err(error) = task.await {
+                tracing::warn!(path = %log_path.display(), error = %error, "cannot clean abandoned scratch forks");
             }
         });
-        Ok(WatchGuard { _watcher: watcher, task })
+    }
+
+    /// 备用侧也清理遗留分叉，但递归清理不能挡住启动或根监控。
+    fn clean_fallback_forks(&self) {
+        let base = self.fallback_scratch();
+        let gate = self.gate.clone();
+        // 只清理启动前拍下的名字，不能删除运行中正在复制的分叉。
+        let names = std::mem::take(&mut *self.fallback_abandoned.lock().unwrap());
+        if names.is_empty() {
+            return;
+        }
+        tokio::task::spawn_blocking(move || {
+            if gate.is_down(&base) || !std::fs::symlink_metadata(&base).is_ok_and(|md| md.is_dir()) {
+                return;
+            }
+            clean_fork_base(&base, &base, names);
+        });
+    }
+
+    fn clear_watchers(&self) {
+        let watchers = std::mem::take(&mut *self.watchers.lock().unwrap());
+        if watchers.is_empty() {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || drop(watchers));
+        } else {
+            std::thread::spawn(move || drop(watchers));
+        }
+    }
+
+    async fn rebuild_watchers(self: &Arc<Self>, tx: &tokio::sync::mpsc::UnboundedSender<()>) {
+        self.clear_watchers();
+        let builds = self.active_roots().map(|(idx, root)| {
+            let path = root.path.clone();
+            let sender = tx.clone();
+            async move {
+                let result = self.root_op(idx, move || watcher_for_root(path, sender)).await;
+                match result {
+                    Ok(Ok(watcher)) => Some(watcher),
+                    Ok(Err(error)) => {
+                        tracing::warn!(root = %self.roots[idx].path.display(), error = %error,
+                            "cannot watch workspace root");
+                        None
+                    }
+                    Err(error) => {
+                        tracing::warn!(root = %self.roots[idx].path.display(), error = %error,
+                            "cannot watch workspace root");
+                        None
+                    }
+                }
+            }
+        });
+        let watchers = futures::future::join_all(builds).await.into_iter().flatten().collect();
+        *self.watchers.lock().unwrap() = watchers;
+    }
+
+    fn probe_interval(&self) -> Duration {
+        Duration::from_millis(self.probe_interval_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    async fn probe_unavailable_roots(&self) {
+        let probes = self
+            .roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| root.state() != RootState::Available)
+            .map(|(idx, _)| self.probe_root(idx));
+        futures::future::join_all(probes).await;
+    }
+
+    async fn handle_gate_event(&self, event: Result<DiskEvent, tokio::sync::broadcast::error::RecvError>) -> bool {
+        #[cfg(test)]
+        let _event_guard = self.test_monitor_event_lock.lock().await;
+        match event {
+            Ok(DiskEvent::Down(location)) => {
+                for (idx, root) in self.roots.iter().enumerate() {
+                    let related = location.starts_with(&root.path) || root.path.starts_with(&location);
+                    if related && self.gate.affects(&root.path) {
+                        self.set_root_state(idx, RootState::NotResponding);
+                    }
+                }
+            }
+            Ok(DiskEvent::Recovered(location)) => {
+                let probes = self
+                    .roots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, root)| location.starts_with(&root.path) || root.path.starts_with(&location))
+                    .map(|(idx, _)| self.probe_root(idx));
+                futures::future::join_all(probes).await;
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => self.sync_gate_states(),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+        }
+        true
+    }
+
+    /// 监控任务接收盘闸事件、定时探测缺失根和处理 500 ms 防抖后的目录事件；guard drop 停止任务和监听。
+    pub fn spawn_watcher(self: &Arc<Self>) -> notify::Result<WatchGuard> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let mut events = self.gate.subscribe();
+        let this = Arc::clone(self);
+        let task = tokio::spawn(async move {
+            let _cleanup = WatchCleanup(Arc::downgrade(&this));
+            this.rebuild_watchers(&tx).await;
+            this.rescan_and_notify().await;
+            let mut next_probe = tokio::time::Instant::now() + this.probe_interval();
+            let mut debounce = None;
+            loop {
+                let deadline = debounce.unwrap_or(next_probe + Duration::from_secs(86400));
+                tokio::select! {
+                    _ = this.roots_changed.notified() => {
+                        this.rebuild_watchers(&tx).await;
+                        this.rescan_and_notify().await;
+                        next_probe = next_probe.min(tokio::time::Instant::now() + this.probe_interval());
+                    }
+                    event = events.recv() => {
+                        if !this.handle_gate_event(event).await {
+                            return;
+                        }
+                    }
+                    Some(()) = rx.recv() => {
+                        debounce = Some(tokio::time::Instant::now() + DEBOUNCE);
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        if debounce.is_some_and(|at| at <= tokio::time::Instant::now()) {
+                            debounce = None;
+                            this.rescan_and_notify().await;
+                        }
+                    }
+                    _ = tokio::time::sleep_until(next_probe) => {
+                        this.probe_unavailable_roots().await;
+                        next_probe = tokio::time::Instant::now() + this.probe_interval();
+                    }
+                }
+            }
+        });
+        Ok(WatchGuard { workspace: Arc::downgrade(self), task })
     }
 
     // ---------------- 关联已有目录（ADR-33） ----------------
@@ -824,7 +1842,17 @@ impl Workspace {
         let stored =
             self.find_linked(name).ok_or_else(|| err(ErrorCode::NotFound, format!("project {name} not found")))?;
         let registered = self.linked_path(&stored).unwrap_or_default();
-        self.link_ctx_lenient().resolve_linked(&registered).map_err(|problem: LinkedProblem| {
+        self.gate.check(&registered).map_err(RpcError::from)?;
+        let ctx = self.build_link_ctx(Some(&registered)).0;
+        if let Some(location) = ctx.unresponsive_root_at(&registered) {
+            return Err(DiskError::NotResponding(location.to_path_buf()).into());
+        }
+        ctx.resolve_linked(&registered).map_err(|problem: LinkedProblem| {
+            if matches!(problem, LinkedProblem::Missing) {
+                if let Some(location) = ctx.unresponsive_at(&registered) {
+                    return DiskError::NotResponding(location.to_path_buf()).into();
+                }
+            }
             self.report_problem(&stored, &problem);
             err(ErrorCode::NotFound, problem.describe(&stored))
         })
@@ -857,6 +1885,33 @@ impl Workspace {
         }
         if self.root_name_taken(name) {
             return Err(err(ErrorCode::Exists, format!("project {name} already exists")));
+        }
+        Ok(())
+    }
+
+    /// 关联之前逐根预检名字，锁内用版本号确认这些结果没有被其它命名操作覆盖。
+    async fn check_link_name_on_disk(&self, name: &str) -> RpcResult<()> {
+        let checks = self.active_roots().map(|(idx, root)| {
+            let path = root.path.clone();
+            let name = name.to_string();
+            let key = name_key(&name, self.ci());
+            let ci = self.ci();
+            async move {
+                self.root_op(idx, move || {
+                    if std::fs::symlink_metadata(path.join(&name)).is_ok() {
+                        return true;
+                    }
+                    std::fs::read_dir(path).is_ok_and(|rd| {
+                        rd.flatten().any(|entry| name_key(&entry.file_name().to_string_lossy(), ci) == key)
+                    })
+                })
+                .await
+            }
+        });
+        for result in futures::future::join_all(checks).await {
+            if result.map_err(RpcError::from)? {
+                return Err(err(ErrorCode::Exists, format!("project {name} already exists")));
+            }
         }
         Ok(())
     }
@@ -894,6 +1949,11 @@ impl Workspace {
 
     /// `root` 里和 `name` 按规范化的键等价的那一项（不含点开头的），返回盘上原样的名字。
     fn disk_name_in(&self, root: &Path, name: &str) -> Option<String> {
+        #[cfg(any(test, feature = "testing"))]
+        self.test_name_lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !self.active_roots().any(|(_, r)| r.path == root) {
+            return None;
+        }
         let key = name_key(name, self.ci());
         std::fs::read_dir(root)
             .ok()?
@@ -905,7 +1965,14 @@ impl Workspace {
     /// 根 `root` 下项目 `name` 在盘上的路径：原样的名字在就用它，否则用按规范化的键找到的那一项。
     /// APFS 不区分 NFC / NFD，ext4 之类按字节比较名字：NFC 写法找不到 NFD 名字的文件夹，要靠后一步。
     fn root_entry_in(&self, root: &Path, name: &str) -> PathBuf {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(lookups) = self.test_lookups.lock().unwrap().as_mut() {
+            lookups.push(root.to_path_buf());
+        }
         let p = root.join(name);
+        if !self.active_roots().any(|(_, r)| r.path == root) {
+            return p;
+        }
         if std::fs::symlink_metadata(&p).is_ok() {
             return p;
         }
@@ -976,7 +2043,7 @@ impl Workspace {
 
     /// 有没有可用的 workspace 根在设备 `dev` 上。
     fn is_root_device(&self, dev: u64) -> bool {
-        self.active_roots().any(|(_, r)| crate::sys::identity_of(&r.path).is_some_and(|(d, _)| d == dev))
+        self.roots.iter().any(|r| r.runtime.read().unwrap().identities.me.is_some_and(|(d, _)| d == dev))
     }
 
     /// `project_loc` 的人读形式（拒绝续接时写进消息）。
@@ -993,7 +2060,13 @@ impl Workspace {
         if self.is_linked(name) {
             Err(err(
                 ErrorCode::Invalid,
-                format!("{name} is a linked directory and is never moved or deleted; use workspace.unlink to remove it from the list"),
+                format!(
+                    concat!(
+                        "{} is a linked directory and is never moved or deleted; ",
+                        "use workspace.unlink to remove it from the list",
+                    ),
+                    name
+                ),
             ))
         } else {
             Ok(())
@@ -1037,36 +2110,75 @@ impl Workspace {
         expand_with_home(raw, self.home_canonical().as_deref())
     }
 
+    fn link_location(&self, configured: &str, aliases: &PathAliases) -> Option<PathBuf> {
+        self.expand_user_path(configured).ok().map(|p| crate::linkrules::normalize_aliases(&p, &aliases.prefixes))
+    }
+
     /// 判定 `link_roots` 的一项（ADR-33 第 1 条，**每次请求都重判**，不依赖任何快照）：`~` 按启动时固定的 canonical HOME 展开
     /// （HOME 的 canonical 路径之后变了，`~` 开头的项整项忽略），系统别名 / firmlink 规范化，然后**逐段 `lstat`**：
     /// 任何一段是符号链接就整项忽略；大小写或 NFC / NFD 写法和盘上不同不算链接，以 canonical 路径作为这个 root。
     /// 返回规范化的词法路径（展开失败为 `None`）和判定。
     fn judge_root(&self, configured: &str, aliases: &PathAliases) -> (Option<PathBuf>, RootJudgement) {
+        self.judge_root_with_home(configured, aliases, true)
+    }
+
+    fn judge_root_with_home(
+        &self,
+        configured: &str,
+        aliases: &PathAliases,
+        check_home: bool,
+    ) -> (Option<PathBuf>, RootJudgement) {
         let Ok(expanded) = self.expand_user_path(configured) else {
             return (
                 None,
                 RootJudgement::Ignored {
-                    reason: "it cannot be expanded (the daemon environment has no usable HOME, or the entry is not an absolute path / `~` / `~/…`)".into(),
+                    reason: concat!(
+                        "it cannot be expanded (the daemon environment has no usable HOME, ",
+                        "or the entry is not an absolute path / `~` / `~/…`)",
+                    )
+                    .into(),
                     brief: "cannot be expanded",
                 },
             );
         };
-        if configured == "~" || crate::util::strip_tilde_slash(configured).is_some() {
+        let lexical = crate::linkrules::normalize_aliases(&expanded, &aliases.prefixes);
+        if self.gate.is_down(&lexical) {
+            return (Some(lexical.clone()), RootJudgement::Unresponsive(lexical));
+        }
+        let normalized = aliases.normalize(&expanded);
+        if self.gate.is_down(&normalized) {
+            return (Some(normalized.clone()), RootJudgement::Unresponsive(normalized));
+        }
+        if check_home && (configured == "~" || crate::util::strip_tilde_slash(configured).is_some()) {
+            if self.home.as_ref().is_some_and(|h| self.gate.is_down(&h.raw)) {
+                return (Some(normalized.clone()), RootJudgement::Unresponsive(normalized));
+            }
             if let Some(now) = self.home_moved() {
                 let was = self.home.as_ref().map(|h| h.canon.display().to_string()).unwrap_or_default();
                 return (
                     None,
                     RootJudgement::Ignored {
                         reason: format!(
-                            "HOME now resolves to {} but it was {was} when the daemon started; restart the daemon (or write the real path)",
-                            now.display()
+                            concat!(
+                                "HOME now resolves to {} but it was {} when the daemon started; ",
+                                "restart the daemon (or write the real path)",
+                            ),
+                            now.display(),
+                            was
                         ),
                         brief: "HOME was changed after the daemon started (restart the daemon)",
                     },
                 );
             }
         }
-        let normalized = aliases.normalize(&expanded);
+        if self.roots.iter().any(|r| {
+            normalized.starts_with(&r.path) && (r.state() != RootState::Available || self.gate.affects(&r.path))
+        }) {
+            return (Some(normalized), RootJudgement::Missing);
+        }
+        if self.gate.is_down(&normalized) {
+            return (Some(normalized.clone()), RootJudgement::Unresponsive(normalized));
+        }
         // 逐段 lstat：任何一段是符号链接 -> 忽略；任何一段不存在 -> 目录不存在
         let mut cur = PathBuf::new();
         for c in normalized.components() {
@@ -1076,14 +2188,18 @@ impl Workspace {
             }
             match std::fs::symlink_metadata(&cur) {
                 Ok(m) if m.file_type().is_symlink() => {
-                    let target = crate::sys::canonicalize(&cur).map(|t| t.display().to_string()).unwrap_or_default();
+                    let target = std::fs::read_link(&cur).map(|t| t.display().to_string()).unwrap_or_default();
                     return (
                         Some(normalized.clone()),
                         RootJudgement::Ignored {
                             reason: format!(
-                                "{} goes through a symbolic link at {} (its real path is {target}); write the real path instead",
+                                concat!(
+                                    "{} goes through a symbolic link at {} (its link target is {}); ",
+                                    "write the real path instead",
+                                ),
                                 normalized.display(),
-                                cur.display()
+                                cur.display(),
+                                target,
                             ),
                             brief: "goes through a symbolic link (write the real path)",
                         },
@@ -1117,48 +2233,126 @@ impl Workspace {
     }
 
     /// 把配置里的 `link_roots` 逐项判定成规则引擎用的 [`LinkRoots`]，同时返回不能用的项和原因（被忽略的和不存在的）。
-    fn evaluate_roots(&self, aliases: &PathAliases) -> (LinkRoots, Vec<IgnoredRoot>) {
+    fn evaluate_roots(&self, aliases: &PathAliases, registered: Option<&Path>) -> (LinkRoots, Vec<IgnoredRoot>) {
         let cfg = self.config.get();
-        let mut roots = LinkRoots::default();
-        let mut unusable = Vec::new();
-        for configured in &cfg.workspace.link_roots {
-            match self.judge_root(configured, aliases).1 {
-                RootJudgement::Usable(c) => {
-                    if !roots.canon.contains(&c) {
-                        roots.raw.push(c.clone());
-                        roots.canon.push(c);
+        let judgements = cfg.workspace.link_roots.iter().filter_map(|entry| {
+            if registered.is_some_and(|path| !self.link_root_may_contain(entry, path, aliases)) {
+                return None;
+            }
+            let judged = match self.link_location(entry, aliases).filter(|p| self.gate.is_down(p)) {
+                Some(path) => RootJudgement::Unresponsive(path),
+                None => {
+                    #[cfg(test)]
+                    if let Some(entries) = self.test_sync_link_roots.lock().unwrap().as_mut() {
+                        entries.push(entry.clone());
+                    }
+                    self.judge_root(entry, aliases).1
+                }
+            };
+            Some((entry.clone(), judged))
+        });
+        collect_link_roots(judgements.collect())
+    }
+
+    /// 这里只作保守的词法筛选；firmlink 的身份复核仍留在选中范围的判定里。
+    fn link_root_may_contain(&self, entry: &str, registered: &Path, aliases: &PathAliases) -> bool {
+        let Some(root) = self.link_location(entry, aliases) else { return true };
+        let spellings = |path: &Path| {
+            let path = crate::linkrules::normalize_aliases(path, &aliases.prefixes);
+            let mut paths = vec![fold_path(&path, true)];
+            for (data, system) in &aliases.firmlinks {
+                if let Ok(rest) = path.strip_prefix(data) {
+                    paths.push(fold_path(
+                        &crate::linkrules::normalize_aliases(&system.join(rest), &aliases.prefixes),
+                        true,
+                    ));
+                }
+            }
+            paths
+        };
+        let roots = spellings(&root);
+        spellings(registered).iter().any(|path| roots.iter().any(|root| path.starts_with(root)))
+    }
+
+    async fn evaluate_roots_async(self: &Arc<Self>, aliases: &PathAliases) -> (LinkRoots, Vec<IgnoredRoot>) {
+        let cfg = self.config.get();
+        let checks = cfg.workspace.link_roots.iter().cloned().map(|entry| {
+            let aliases = aliases.clone();
+            async move {
+                let Some(location) = self.link_location(&entry, &aliases) else {
+                    let judged = self.judge_root(&entry, &aliases).1;
+                    return (entry, judged);
+                };
+                let tilde = entry == "~" || crate::util::strip_tilde_slash(&entry).is_some();
+                let mut check_home = true;
+                if let Some(home) = self.home.as_ref().filter(|h| tilde && !h.raw.starts_with(&location)) {
+                    let this = self.clone();
+                    match self.gate.run(&home.raw, move || this.home_moved()).await {
+                        Ok(Some(now)) => {
+                            let reason = format!(
+                                concat!(
+                                    "HOME now resolves to {} but it was {} ",
+                                    "when the daemon started; restart the daemon",
+                                ),
+                                now.display(),
+                                home.canon.display(),
+                            );
+                            return (
+                                entry,
+                                RootJudgement::Ignored {
+                                    reason,
+                                    brief: "HOME was changed after the daemon started (restart the daemon)",
+                                },
+                            );
+                        }
+                        Err(_) => return (entry, RootJudgement::Unresponsive(location)),
+                        Ok(None) => check_home = false,
                     }
                 }
-                RootJudgement::Missing => unusable.push(IgnoredRoot {
-                    entry: configured.clone(),
-                    reason: "the directory does not exist (or is not a directory)".into(),
-                    brief: "does not exist".into(),
-                    missing: true,
-                }),
-                RootJudgement::Ignored { reason, brief } => unusable.push(IgnoredRoot {
-                    entry: configured.clone(),
-                    reason,
-                    brief: brief.into(),
-                    missing: false,
-                }),
+                let this = self.clone();
+                let name = entry.clone();
+                let result =
+                    self.gate.run(&location, move || this.judge_root_with_home(&name, &aliases, check_home).1).await;
+                let judged = match result {
+                    Ok(judged) => judged,
+                    Err(DiskError::NotResponding(_)) => RootJudgement::Unresponsive(location),
+                    Err(_) => RootJudgement::Missing,
+                };
+                (entry, judged)
             }
-        }
-        (roots, unusable)
+        });
+        collect_link_roots(futures::future::join_all(checks).await)
+    }
+
+    async fn link_ctx_lenient_async(self: &Arc<Self>) -> LinkCtx {
+        let aliases = self.path_aliases();
+        let ((roots, unusable), base) =
+            tokio::join!(self.evaluate_roots_async(&aliases), self.link_base_async(&aliases),);
+        self.assemble_link_ctx(roots, &unusable, base)
+    }
+
+    async fn link_ctx_async(self: &Arc<Self>) -> RpcResult<LinkCtx> {
+        let aliases = self.path_aliases();
+        self.require_linking_enabled()?;
+        let ((roots, unusable), base) =
+            tokio::join!(self.evaluate_roots_async(&aliases), self.link_base_async(&aliases),);
+        self.require_link_ctx(roots, unusable, base)
     }
 
     /// 现在被忽略的 `link_roots` 项和原因（经过符号链接的、展开不了的、HOME 变了的）。目录只是不存在的项不算被忽略。
-    pub fn ignored_link_roots(&self) -> Vec<(String, String)> {
-        self.link_roots_report().into_iter().filter(|r| !r.missing).map(|r| (r.entry, r.reason)).collect()
+    pub async fn ignored_link_roots(self: &Arc<Self>) -> Vec<(String, String)> {
+        self.link_roots_report().await.into_iter().filter(|r| !r.missing).map(|r| (r.entry, r.reason)).collect()
     }
 
     /// `link_roots` 里所有不能用的项（被忽略的和目录不存在的）和原因：`config set` 之后打印给用户看。
-    pub fn link_roots_report(&self) -> Vec<IgnoredRoot> {
-        self.evaluate_roots(&self.path_aliases()).1
+    pub async fn link_roots_report(self: &Arc<Self>) -> Vec<IgnoredRoot> {
+        self.evaluate_roots_async(&self.path_aliases()).await.1
     }
 
     /// 对被忽略的 `link_roots` 项 warn（每个原因每个进程一次）。
-    fn warn_ignored_roots(&self) {
-        for (configured, why) in self.ignored_link_roots() {
+    async fn warn_ignored_roots(self: &Arc<Self>) {
+        let (_, unusable) = self.evaluate_roots_async(&self.path_aliases()).await;
+        for (configured, why) in unusable.into_iter().filter(|r| !r.missing).map(|r| (r.entry, r.reason)) {
             if self.roots_warned.lock().unwrap().insert(format!("{configured}\0{why}")) {
                 tracing::warn!(entry = %configured, "workspace.link_roots: this entry is ignored: {why}");
             }
@@ -1170,9 +2364,13 @@ impl Workspace {
         let weak = Arc::downgrade(self);
         let mut rx = self.config.subscribe();
         tokio::spawn(async move {
-            while rx.changed().await.is_ok() {
+            loop {
                 let Some(ws) = weak.upgrade() else { return };
-                ws.warn_ignored_roots();
+                ws.warn_ignored_roots().await;
+                drop(ws);
+                if rx.changed().await.is_err() {
+                    return;
+                }
             }
         });
     }
@@ -1180,73 +2378,287 @@ impl Workspace {
     /// 规则快照（使用已有关联时用）：`workspace.link_roots` 可以是空的、里面的项可以都不存在 / 被忽略。
     /// `~` 按启动时固定的 canonical HOME 展开，拒绝表和 TCC 表按固定的 HOME 展开（词法 + canonical 两种写法），数据目录取
     /// `ConfigStore::paths()`。root 每次都重新判定（不经过符号链接）。
+    #[cfg(all(test, unix))]
     fn link_ctx_lenient(&self) -> LinkCtx {
-        self.build_link_ctx().0
+        self.build_link_ctx(None).0
     }
 
-    /// [`link_ctx_lenient`](Self::link_ctx_lenient)，同时返回 `link_roots` 里不能用的项（被忽略的和目录不存在的）。
-    fn build_link_ctx(&self) -> (LinkCtx, Vec<IgnoredRoot>) {
+    /// 同步复核关联目录的规则快照，同时返回选中范围里不能用的项。
+    fn build_link_ctx(&self, registered: Option<&Path>) -> (LinkCtx, Vec<IgnoredRoot>) {
         let aliases = self.path_aliases();
-        let (roots, unusable) = self.evaluate_roots(&aliases);
+        let (roots, unusable) = self.evaluate_roots(&aliases, registered);
         for r in unusable.iter().filter(|r| !r.missing) {
             if self.roots_warned.lock().unwrap().insert(format!("{}\0{}", r.entry, r.reason)) {
                 tracing::warn!(entry = %r.entry, "workspace.link_roots: this entry is ignored: {}", r.reason);
             }
         }
-        let home = self.home.as_ref();
-        let data = &self.config.paths().home;
-        let mut ctx = LinkCtx {
-            roots,
-            workspace_roots: self.roots.iter().map(|r| r.path.clone()).collect(),
-            data: crate::sys::canonicalize(data).unwrap_or_else(|_| data.clone()),
-            data_lexical: lexical_clean(data),
-            root_ids: Vec::new(),
-            data_ids: Default::default(),
-            deny: deny_table_with(home.map(|h| h.raw.as_path()), home.map(|h| h.canon.as_path())),
-            aliases,
-            tcc: tcc_table(home.map(|h| h.canon.as_path())),
-            linked: self.linked.read().unwrap().iter().map(|(n, p)| (n.clone(), p.clone())).collect(),
-            case_insensitive: self.ci(),
-        };
-        ctx.refresh_identities();
+        let base = self.link_base_sync(&aliases);
+        let ctx = self.assemble_link_ctx(roots, &unusable, base);
         (ctx, unusable)
     }
 
-    /// `link` / `browse` 用的规则快照：列表为空，或一项都不可用：`forbidden`（整个功能不可用）；
-    /// 一项都不可用时，错误消息列出每一项和原因（配置里写了、目录也在，却只看到「都不存在」，用户没法排查）。
-    fn link_ctx(&self) -> RpcResult<LinkCtx> {
+    /// 先换词法前缀别名；不能在盘闸之前通过 stat 复核 firmlink。
+    fn normalize_disk_path(&self, path: &Path) -> PathBuf {
+        crate::linkrules::normalize_aliases(path, &self.path_aliases().prefixes)
+    }
+
+    fn rule_paths(&self) -> (Vec<DenyEntry>, Vec<PathBuf>) {
+        let raw = self.home.as_ref().map(|h| h.raw.as_path());
+        let canon = self.home.as_ref().map(|h| h.canon.as_path());
+        (deny_paths_with(raw, canon), tcc_paths(canon))
+    }
+
+    /// 只在操作返回后更新快照；超时的后台操作不能覆盖最近一次成功值。
+    fn computed_rule(
+        &self,
+        path: &Path,
+        current: Option<crate::linkrules::RuleCanonical>,
+        unavailable: bool,
+    ) -> ComputedRule {
+        let mut known = self.rule_known.lock().unwrap();
+        let exists = current.as_ref().is_some_and(|value| value.exists);
+        let canonical = match current {
+            Some(value) => {
+                known.insert(path.to_path_buf(), value.path.clone());
+                value.path
+            }
+            None => known.get(path).cloned().unwrap_or_else(|| path.to_path_buf()),
+        };
+        ComputedRule { canonical, unavailable, exists }
+    }
+
+    /// 只有数据目录复核身份；拒绝表和隐私授权表只记录 canonical 路径。
+    fn data_snapshot(&self, path: &Path, current: Option<RuleSnapshot>) -> RuleSnapshot {
+        let mut known = self.data_known.lock().unwrap();
+        if let Some(snapshot) = current {
+            *known = Some(snapshot);
+        }
+        known
+            .clone()
+            .unwrap_or_else(|| RuleSnapshot { canonical: path.to_path_buf(), identities: Identities::default() })
+    }
+
+    fn rule_locations(&self, deny: &[DenyEntry], tcc: &[PathBuf], aliases: &PathAliases) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = deny
+            .iter()
+            .map(|d| &d.canon)
+            .chain(tcc.iter())
+            .map(|p| crate::linkrules::normalize_aliases(p, &aliases.prefixes))
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    fn rule_tables(
+        &self,
+        mut deny: Vec<DenyEntry>,
+        mut tcc: Vec<PathBuf>,
+        aliases: &PathAliases,
+        canonical: &HashMap<PathBuf, ComputedRule>,
+    ) -> (Vec<DenyEntry>, Vec<PathBuf>) {
+        let mut lexical = Vec::new();
+        for entry in &mut deny {
+            let location = crate::linkrules::normalize_aliases(&entry.canon, &aliases.prefixes);
+            let value = &canonical[&location];
+            entry.canon = value.canonical.clone();
+            entry.unavailable = value.unavailable;
+            entry.exists = value.exists;
+            lexical.push(DenyEntry {
+                lexical: location,
+                canon: entry.canon.clone(),
+                unavailable: value.unavailable,
+                exists: value.exists,
+            });
+        }
+        deny.extend(lexical);
+        deny.sort();
+        deny.dedup();
+        let mut privacy = Vec::new();
+        for path in &tcc {
+            let location = crate::linkrules::normalize_aliases(path, &aliases.prefixes);
+            privacy.push(canonical[&location].canonical.clone());
+            privacy.push(location);
+        }
+        tcc.extend(privacy);
+        tcc.sort();
+        tcc.dedup();
+        (deny, tcc)
+    }
+
+    async fn link_base_async(&self, aliases: &PathAliases) -> LinkCtx {
+        let (deny, tcc) = self.rule_paths();
+        let locations = self.rule_locations(&deny, &tcc, aliases);
+        let checks = locations.into_iter().map(|location| async move {
+            let path = location.clone();
+            let result = self.gate.run(&location, move || crate::linkrules::canonicalize_rule(&path)).await;
+            let unavailable = matches!(result, Err(DiskError::NotResponding(_)));
+            let value = self.computed_rule(&location, result.ok(), unavailable);
+            (location, value)
+        });
+        let data = self.normalize_disk_path(&self.config.paths().home);
+        let path = data.clone();
+        let data_check = self.gate.run(&data, move || {
+            let canonical = crate::linkrules::canonicalize_rule(&path).path;
+            let identities = Identities::of(&canonical);
+            RuleSnapshot { canonical, identities }
+        });
+        let fallback = self.normalize_disk_path(&self.fallback_scratch());
+        let path = fallback.clone();
+        let fallback_check = self.gate.run(&fallback, move || {
+            let canonical = crate::linkrules::canonicalize_lenient(&path);
+            let identities = Identities::of(&canonical);
+            (canonical, identities)
+        });
+        let (canonical, data_result, fallback_result) =
+            tokio::join!(futures::future::join_all(checks), data_check, fallback_check);
+        let canonical = canonical.into_iter().collect();
+        let (deny, tcc) = self.rule_tables(deny, tcc, aliases, &canonical);
+        let snapshot = self.data_snapshot(&data, data_result.ok());
+        let mut base = make_link_base(&self.config.paths().home, snapshot.canonical, snapshot.identities, deny, tcc);
+        let (canonical, identities) = fallback_result.unwrap_or((fallback.clone(), Identities::default()));
+        base.scratch_roots = vec![fallback, canonical];
+        base.scratch_ids = identities;
+        base
+    }
+
+    fn link_base_sync(&self, aliases: &PathAliases) -> LinkCtx {
+        let (deny, tcc) = self.rule_paths();
+        let canonical = self
+            .rule_locations(&deny, &tcc, aliases)
+            .into_iter()
+            .map(|path| {
+                let unavailable = self.gate.is_down(&path);
+                let current = if unavailable {
+                    None
+                } else {
+                    #[cfg(all(test, unix))]
+                    if let Some(paths) = self.test_rule_lookups.lock().unwrap().as_mut() {
+                        paths.push(path.clone());
+                    }
+                    Some(crate::linkrules::canonicalize_rule(&path))
+                };
+                (path.clone(), self.computed_rule(&path, current, unavailable))
+            })
+            .collect();
+        let (deny, tcc) = self.rule_tables(deny, tcc, aliases, &canonical);
+        let data = self.normalize_disk_path(&self.config.paths().home);
+        let current = (!self.gate.is_down(&data)).then(|| {
+            let canonical = crate::linkrules::canonicalize_rule(&data).path;
+            let identities = Identities::of(&canonical);
+            RuleSnapshot { canonical, identities }
+        });
+        let snapshot = self.data_snapshot(&data, current);
+        let mut base = make_link_base(&self.config.paths().home, snapshot.canonical, snapshot.identities, deny, tcc);
+        let fallback = self.normalize_disk_path(&self.fallback_scratch());
+        let canon = if self.gate.is_down(&fallback) {
+            fallback.clone()
+        } else {
+            crate::linkrules::canonicalize_lenient(&fallback)
+        };
+        if !self.gate.is_down(&fallback) {
+            base.scratch_ids = Identities::of(&canon);
+        }
+        base.scratch_roots = vec![fallback, canon];
+        base
+    }
+
+    fn assemble_link_ctx(&self, roots: LinkRoots, unusable: &[IgnoredRoot], mut ctx: LinkCtx) -> LinkCtx {
+        ctx.roots = roots;
+        ctx.workspace_roots = self.roots.iter().map(|r| r.path.clone()).collect();
+        ctx.root_ids = self
+            .roots
+            .iter()
+            .map(|r| {
+                if r.state() == RootState::Available && !self.gate.affects(&r.path) {
+                    r.runtime.read().unwrap().identities.clone()
+                } else {
+                    Identities::default()
+                }
+            })
+            .collect();
+        ctx.aliases = self.path_aliases();
+        ctx.linked = self.linked.read().unwrap().iter().map(|(n, p)| (n.clone(), p.clone())).collect();
+        ctx.case_insensitive = self.ci();
+        ctx.unresponsive_roots = self
+            .config
+            .get()
+            .workspace
+            .link_roots
+            .iter()
+            .filter_map(|r| self.link_location(r, &ctx.aliases))
+            .filter(|p| self.gate.is_down(p))
+            .collect();
+        ctx.unresponsive_roots.extend(
+            unusable.iter().filter(|r| r.unresponsive).filter_map(|r| self.link_location(&r.entry, &ctx.aliases)),
+        );
+        let aliases: Vec<_> = ctx
+            .unresponsive_roots
+            .iter()
+            .flat_map(|path| {
+                ctx.aliases
+                    .firmlinks
+                    .iter()
+                    .filter_map(move |(data, system)| path.strip_prefix(data).ok().map(|rest| system.join(rest)))
+            })
+            .collect();
+        ctx.unresponsive_roots.extend(aliases);
+        ctx
+    }
+
+    fn require_linking_enabled(&self) -> RpcResult<()> {
         if self.config.get().workspace.link_roots.is_empty() {
             return Err(err(
                 ErrorCode::Forbidden,
                 "linking existing directories is turned off (workspace.link_roots is empty)",
             ));
         }
-        let (ctx, unusable) = self.build_link_ctx();
-        if ctx.roots.canon.is_empty() {
+        Ok(())
+    }
+
+    fn require_link_ctx(&self, roots: LinkRoots, unusable: Vec<IgnoredRoot>, base: LinkCtx) -> RpcResult<LinkCtx> {
+        self.require_linking_enabled()?;
+        if let Some(path) = base.unavailable_deny() {
+            return Err(DiskError::NotResponding(path.to_path_buf()).into());
+        }
+        if roots.canon.is_empty() {
             let list = unusable.iter().map(|r| format!("{} ({})", r.entry, r.brief)).collect::<Vec<_>>().join("; ");
             return Err(err(
                 ErrorCode::Forbidden,
                 format!("none of the directories in workspace.link_roots can be used: {list}"),
             ));
         }
-        Ok(ctx)
+        Ok(self.assemble_link_ctx(roots, &unusable, base))
     }
 
     /// `workspace.link { path, name? }`：把本机已有目录关联为项目。规则见 daemon.md § 10 / ADR-33。审计由 RPC 层记。
-    pub async fn link(&self, path: &str, name: Option<&str>) -> RpcResult<Project> {
-        let _ns = self.ns_lock.lock().await;
-        let ctx = self.link_ctx()?;
+    pub async fn link(self: &Arc<Self>, path: &str, name: Option<&str>) -> RpcResult<Project> {
+        self.require_linking_enabled()?;
         check_path_text(path)?;
         let expanded = self.expand_user_path(path).map_err(|m| err(ErrorCode::Invalid, m))?;
-        let canon = ctx.canonicalize_within(&expanded)?;
-        if !canon.is_dir() {
-            // 和「不存在」同一个错误和消息：不让 link 的结果区分「没有这个路径」和「是个文件」
-            return Err(err(ErrorCode::NotFound, crate::linkrules::NOT_A_DIRECTORY));
-        }
+        let expanded = self.normalize_disk_path(&expanded);
+        self.gate.check(&expanded).map_err(RpcError::from)?;
+        let mut ctx = self.link_ctx_async().await?;
+        // 已有关联由锁内的当前内存状态判定，不能用规则预检时的旧快照抢先拒绝。
+        ctx.linked.clear();
+        let target = expanded.clone();
+        let canon = self
+            .gate
+            .run(&expanded, move || {
+                let canon = ctx.canonicalize_within(&target)?;
+                if !canon.is_dir() {
+                    // 和不存在使用同一个错误，避免泄露范围外路径的类型。
+                    return Err(err(ErrorCode::NotFound, crate::linkrules::NOT_A_DIRECTORY));
+                }
+                ctx.verdict(&canon)?;
+                Ok(canon)
+            })
+            .await
+            .map_err(RpcError::from)??;
+        self.check_link_path_free(&canon)?;
         let Some(canon_str) = canon.to_str() else {
             return Err(err(ErrorCode::Invalid, "the path is not valid UTF-8"));
         };
-        ctx.verdict(&canon)?;
         let name = match name.filter(|n| !n.is_empty()) {
             Some(n) => nfc(n),
             None => {
@@ -1264,19 +2676,46 @@ impl Workspace {
             }
         };
         validate_name(&name)?;
-        self.change_project_owner(None, Some(&name), async {
-            let row = LinkedRow { name: name.clone(), path: canon_str.to_string(), created_ms: now_ms() };
-            self.store.insert_linked(&row).await.map_err(|e| err(ErrorCode::Internal, format!("link: {e}")))
-        })
-        .await?;
-        self.linked.write().unwrap().insert(name.clone(), canon.clone());
-        tracing::info!(project = %name, path = %canon.display(), "linked an existing directory as a project");
-        self.clients.broadcast(
-            methods::WORKSPACE_CHANGED,
-            &WorkspaceChanged { added: vec![name.clone()], ..Default::default() },
-        );
-        let ctx = self.link_ctx_lenient();
+        loop {
+            let version = self.namespace_version.load(std::sync::atomic::Ordering::Acquire);
+            self.check_link_path_free(&canon)?;
+            self.check_link_name_on_disk(&name).await?;
+            #[cfg(all(test, unix))]
+            self.test_link_prechecked.notify_one();
+            let ns = self.ns_lock.lock().await;
+            // 预检期间名字被其它操作改过就放锁重试，锁内不再碰任何根目录。
+            if self.namespace_version.load(std::sync::atomic::Ordering::Acquire) != version {
+                drop(ns);
+                continue;
+            }
+            self.check_link_path_free(&canon)?;
+            if self.is_linked(&name) {
+                return Err(err(ErrorCode::Exists, format!("project {name} already exists (a linked directory)")));
+            }
+            self.change_project_owner_checked(None, Some(&name), async {
+                let row = LinkedRow { name: name.clone(), path: canon_str.to_string(), created_ms: now_ms() };
+                self.store.insert_linked(&row).await.map_err(|e| err(ErrorCode::Internal, format!("link: {e}")))
+            })
+            .await?;
+            self.linked.write().unwrap().insert(name.clone(), canon.clone());
+            tracing::info!(project = %name, path = %canon.display(), "linked an existing directory as a project");
+            self.clients.broadcast(
+                methods::WORKSPACE_CHANGED,
+                &WorkspaceChanged { added: vec![name.clone()], ..Default::default() },
+            );
+            drop(ns);
+            break;
+        }
+        let ctx = Arc::new(self.link_ctx_lenient_async().await);
         Ok(linked_project_state(&ctx, &self.git, name, &canon, 0).await.0)
+    }
+
+    /// 目录重复的提示优先于名字校验；锁内还会用当前登记再查一次。
+    fn check_link_path_free(&self, canon: &Path) -> RpcResult<()> {
+        if let Some((existing, _)) = self.linked.read().unwrap().iter().find(|(_, path)| *path == canon) {
+            return Err(err(ErrorCode::Exists, format!("this directory is already linked as project {existing}")));
+        }
+        Ok(())
     }
 
     /// `workspace.unlink { name }`：从列表去掉，目录和文件不动。返回原来登记的路径（给审计用）。
@@ -1318,28 +2757,43 @@ impl Workspace {
 
     /// `workspace.browse { path?, show_hidden? }`：只列 `link_roots` 之内的子目录（目录名，不读文件内容，不审计）。
     /// 拒绝表里的目录（以及数据目录）不能浏览进去。
-    pub async fn browse(&self, path: Option<&str>, show_hidden: bool) -> RpcResult<WorkspaceBrowseResult> {
-        let ctx = self.link_ctx()?;
-        let target = match path.filter(|p| !p.is_empty()) {
-            None => ctx.roots.canon[0].clone(),
-            Some(p) => {
-                check_path_text(p)?;
-                let expanded = self.expand_user_path(p).map_err(|m| err(ErrorCode::Invalid, m))?;
-                ctx.canonicalize_within(&expanded)?
+    pub async fn browse(self: &Arc<Self>, path: Option<&str>, show_hidden: bool) -> RpcResult<WorkspaceBrowseResult> {
+        self.require_linking_enabled()?;
+        let expanded = match path.filter(|p| !p.is_empty()) {
+            Some(raw) => {
+                check_path_text(raw)?;
+                let expanded = self.expand_user_path(raw).map_err(|m| err(ErrorCode::Invalid, m))?;
+                Some(self.normalize_disk_path(&expanded))
             }
+            None => None,
         };
-        if !target.is_dir() {
-            // 和「不存在」同一个错误和消息：浏览的结果不能区分「没有这个路径」和「是个文件」
-            return Err(err(ErrorCode::NotFound, crate::linkrules::NOT_A_DIRECTORY));
+        if let Some(path) = &expanded {
+            self.gate.check(path).map_err(RpcError::from)?;
         }
-        if let Some(b) = ctx.block_of(&target) {
-            if !b.enterable {
-                return Err(err(ErrorCode::Forbidden, format!("this directory cannot be browsed: {}", b.message)));
-            }
-        }
-        tokio::task::spawn_blocking(move || browse_blocking(&ctx, target, show_hidden))
+        let ctx = self.link_ctx_async().await?;
+        let location = expanded.clone().unwrap_or_else(|| ctx.roots.canon[0].clone());
+        self.gate.check(&location).map_err(RpcError::from)?;
+        self.gate
+            .run_untracked(&location, DISK_OP_TIMEOUT, move || {
+                let target = match expanded {
+                    Some(path) => ctx.canonicalize_within(&path)?,
+                    None => ctx.roots.canon[0].clone(),
+                };
+                if !target.is_dir() {
+                    return Err(err(ErrorCode::NotFound, crate::linkrules::NOT_A_DIRECTORY));
+                }
+                if let Some(blocked) = ctx.block_of(&target) {
+                    if !blocked.enterable {
+                        return Err(err(
+                            ErrorCode::Forbidden,
+                            format!("this directory cannot be browsed: {}", blocked.message),
+                        ));
+                    }
+                }
+                browse_blocking(&ctx, target, show_hidden)
+            })
             .await
-            .map_err(|e| err(ErrorCode::Internal, format!("browse: {e}")))?
+            .map_err(RpcError::from)?
     }
 
     // ---------------- 项目操作 ----------------
@@ -1349,7 +2803,7 @@ impl Workspace {
         let name = nfc(name);
         let name = name.as_str();
         validate_name(name)?;
-        let root_idx = self.resolve_root(root)?;
+        let root_idx = self.resolve_root(root).await?;
         let p = self.roots[root_idx].path.join(name);
         // `create_dir` 本身是原子的：并发的 create / clone 抢同一个名字，只有一个能成功；
         // 关联的项目和根目录下的项目共用命名空间，所以名字不能已被某个关联项目占用
@@ -1380,33 +2834,41 @@ impl Workspace {
     /// `workspace.create` / `clone` 的 `root` 参数：缺省 = 主根；给了就必须是 `node.info.workspace_roots` 里的某个根
     /// （`~` 按固定的 HOME 展开，词法规范化后或 canonicalize 后等于某个根的路径；其他值，包括根下面的子目录，`invalid`）。
     /// 匹配上了但这个根现在不可用（启动时就不存在、或之后目录没了）→ `not_found`。
-    fn resolve_root(&self, requested: Option<&str>) -> RpcResult<usize> {
+    async fn resolve_root(&self, requested: Option<&str>) -> RpcResult<usize> {
         let idx = match requested {
             None => 0,
             Some(raw) => {
                 check_path_text(raw)?;
                 let expanded = self.expand_user_path(raw).map_err(|m| err(ErrorCode::Invalid, m))?;
                 let lexical = lexical_clean(&expanded);
-                let canon = crate::sys::canonicalize(&lexical).ok();
-                self.roots
-                    .iter()
-                    .position(|r| r.path == lexical || canon.as_ref().is_some_and(|c| *c == r.path))
-                    .ok_or_else(|| {
-                        err(
-                            ErrorCode::Invalid,
-                            "root is not one of this node's workspace roots (workspace.root or an entry of workspace.extra_roots; node.info lists them)",
-                        )
-                    })?
+                let found = self.roots.iter().position(|r| r.path == lexical);
+                let found = match found {
+                    Some(idx) => Some(idx),
+                    None => {
+                        let path = lexical.clone();
+                        let canon = self
+                            .gate
+                            .run(&lexical, move || crate::sys::canonicalize(&path))
+                            .await
+                            .map_err(RpcError::from)?
+                            .ok();
+                        self.roots.iter().position(|r| canon.as_ref().is_some_and(|p| *p == r.path))
+                    }
+                };
+                found.ok_or_else(|| {
+                    let message = concat!(
+                        "root is not one of this node's workspace roots ",
+                        "(workspace.root or an entry of workspace.extra_roots; node.info lists them)",
+                    );
+                    err(ErrorCode::Invalid, message)
+                })?
             }
         };
         let root = &self.roots[idx];
-        if !root.active || !root.path.is_dir() {
+        if root.state() != RootState::Available || self.gate.affects(&root.path) {
             return Err(err(
                 ErrorCode::NotFound,
-                format!(
-                    "the workspace root {} is not available (is the disk mounted?); the node reads workspace.extra_roots when it starts",
-                    root.path.display()
-                ),
+                format!("the workspace root {} is not available (is the disk mounted?)", root.path.display()),
             ));
         }
         Ok(idx)
@@ -1434,6 +2896,17 @@ impl Workspace {
         if let Some(to) = to {
             self.check_name_free(to)?;
         }
+        self.change_project_owner_checked(from, to, change).await
+    }
+
+    /// 名字已预检，调用方持锁；改动结束时记录版本，供锁外的预检复核。
+    async fn change_project_owner_checked(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        change: impl std::future::Future<Output = RpcResult<()>>,
+    ) -> RpcResult<()> {
+        let _change = NamespaceChange(&self.namespace_version);
         let removed = self.store.remove_flow_checks(from, to, self.ci()).await.map_err(crate::flows::rpc::internal)?;
         let warn = |e: sqlx::Error| {
             let kind = e.as_database_error().map(|db| db.kind());
@@ -1539,31 +3012,75 @@ impl Workspace {
         .await?;
         drop(ns);
         self.rescan_and_notify().await;
-        let bytes = dir_size(&dst).await;
+        let bytes = self.trash_sizes.try_size(&self.gate, &dst, DISK_OP_TIMEOUT).await;
         Ok(TrashEntry { id, original_name: name.to_string(), trashed_at_ms: ts, bytes, root: Some(path_string(root)) })
     }
 
     /// 所有可用根的回收站（主根在前），按删除时间从新到旧；每项标出来自哪个根。
     pub async fn trash_list(&self) -> Vec<TrashEntry> {
-        let mut entries = Vec::new();
-        for (_, root) in self.active_roots() {
-            let Ok(rd) = std::fs::read_dir(root.path.join(TRASH_DIR)) else { continue };
+        self.trash_entries(true).await.into_iter().map(|row| row.entry).collect()
+    }
+
+    async fn trash_entries(&self, with_sizes: bool) -> Vec<LocatedTrash> {
+        use futures::StreamExt;
+
+        let reads = self.active_roots().map(|(idx, root)| {
+            let path = root.path.join(TRASH_DIR);
             let root_str = path_string(&root.path);
-            for e in rd.flatten() {
-                let id = e.file_name().to_string_lossy().into_owned();
-                let Some((original, ts)) = parse_trash_id(&id) else { continue };
-                let bytes = dir_size(&e.path()).await;
-                entries.push(TrashEntry {
-                    id,
-                    original_name: original,
-                    trashed_at_ms: ts,
-                    bytes,
-                    root: Some(root_str.clone()),
-                });
+            async move {
+                let mut entries = Vec::new();
+                let Ok(Ok(read)) = self
+                    .root_op(idx, move || std::fs::read_dir(path).map(|read| read.flatten().collect::<Vec<_>>()))
+                    .await
+                else {
+                    return entries;
+                };
+                for entry in read {
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    let Some((original, ts)) = parse_trash_id(&id) else { continue };
+                    entries.push(LocatedTrash {
+                        path: entry.path(),
+                        entry: TrashEntry {
+                            id,
+                            original_name: original,
+                            trashed_at_ms: ts,
+                            bytes: 0,
+                            root: Some(root_str.clone()),
+                        },
+                    });
+                }
+                entries
+            }
+        });
+        let mut entries: Vec<_> = futures::future::join_all(reads).await.into_iter().flatten().collect();
+        if with_sizes {
+            let paths: Vec<_> = entries.iter().map(|row| row.path.clone()).collect();
+            let deadline = self.trash_deadline(&paths);
+            // 到期后不再提交排队的条目，最多八个阻塞计算占用线程池。
+            let mut sizes = futures::stream::iter(paths.into_iter().enumerate())
+                .map(|(idx, path)| async move {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let bytes =
+                        if remaining.is_zero() { 0 } else { self.trash_sizes.size(&self.gate, &path, remaining).await };
+                    (idx, bytes)
+                })
+                .buffer_unordered(8);
+            while let Ok(Some((idx, bytes))) = tokio::time::timeout_at(deadline, sizes.next()).await {
+                entries[idx].entry.bytes = bytes;
             }
         }
-        entries.sort_by_key(|e| std::cmp::Reverse(e.trashed_at_ms));
+        entries.sort_by_key(|row| std::cmp::Reverse(row.entry.trashed_at_ms));
         entries
+    }
+
+    /// 大小统计和整轮清理分别共用一个截止时间；仅测试注入位置缩短预算。
+    fn trash_deadline(&self, paths: &[PathBuf]) -> tokio::time::Instant {
+        let budget = paths
+            .iter()
+            .map(|path| self.gate.untracked_timeout(path, DISK_OP_TIMEOUT))
+            .min()
+            .unwrap_or(DISK_OP_TIMEOUT);
+        tokio::time::Instant::now() + budget
     }
 
     /// 回收站条目 `id` 所在的根（下标）和路径：在可用根的 `.trash/` 里按顺序找。
@@ -1600,9 +3117,10 @@ impl Workspace {
     /// 永久删除一个回收站条目。
     pub async fn purge(&self, id: &str) -> RpcResult<()> {
         let (_, p) = self.trash_path(id)?;
-        let md = std::fs::symlink_metadata(&p).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-        let r = if md.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-        r.map_err(|e| err(ErrorCode::Internal, format!("purge: {e}")))
+        self.gate.check(&p).map_err(RpcError::from)?;
+        tokio::task::spawn_blocking(move || purge_blocking(&p))
+            .await
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
     }
 
     /// 回收站超期条目自动删除（所有可用根的回收站）。返回删除数。`trash_retention_days = 0` 表示不自动清理。
@@ -1612,10 +3130,23 @@ impl Workspace {
             return 0;
         }
         let cutoff = now_ms().saturating_sub(days as u64 * 86_400_000);
+        let entries: Vec<_> =
+            self.trash_entries(false).await.into_iter().filter(|row| row.entry.trashed_at_ms < cutoff).collect();
+        let paths: Vec<_> = entries.iter().map(|row| row.path.clone()).collect();
+        let deadline = self.trash_deadline(&paths);
         let mut n = 0;
-        for e in self.trash_list().await {
-            if e.trashed_at_ms < cutoff && self.purge(&e.id).await.is_ok() {
-                n += 1;
+        for row in entries {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let path = row.path;
+            let target = path.clone();
+            let purge = self.gate.run_untracked(&path, remaining, move || purge_blocking(&target));
+            match tokio::time::timeout_at(deadline, purge).await {
+                Ok(Ok(Ok(()))) => n += 1,
+                Err(_) | Ok(Err(DiskError::NotResponding(_))) => break,
+                _ => {}
             }
         }
         n
@@ -1631,7 +3162,7 @@ impl Workspace {
             None => nfc(&name_from_url(url)),
         };
         validate_name(&name)?;
-        let root_idx = self.resolve_root(root)?;
+        let root_idx = self.resolve_root(root).await?;
         let dest = self.roots[root_idx].path.join(&name);
         // 先原子地占住目标目录（空目录），`git clone` 往这个已占好的空目录里克隆；失败时只删这个 job 自己建的目录，
         // 不会误删并发的 create / clone 在同名处建起来的东西
@@ -1702,6 +3233,7 @@ impl Workspace {
         dest: &Path,
         mut cancel: oneshot::Receiver<()>,
     ) -> Result<(), String> {
+        self.gate.check(dest).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(gitops::command_program("git", &self.env));
         cmd.args(GIT_SAFE_CONFIG)
             .args([
@@ -1731,7 +3263,17 @@ impl Workspace {
                 result.map_err(|e| e.to_string())?;
             }
         }
-        let mut child = cmd.spawn().map_err(|e| format!("failed to run git: {e}"))?;
+        anycon_adapters::common::proctree::isolate(&mut cmd);
+        let spawned = tokio::task::spawn_blocking(move || {
+            let child = cmd.spawn()?;
+            let tree = anycon_adapters::common::proctree::Tree::attach(&child);
+            Ok::<_, std::io::Error>((child, tree))
+        });
+        let (mut child, tree) = tokio::time::timeout(DISK_OP_TIMEOUT, spawned)
+            .await
+            .map_err(|_| "git timed out".to_string())?
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("failed to run git: {e}"))?;
         let mut stderr = child.stderr.take().ok_or("no stderr")?;
         let mut buf = [0u8; 4096];
         let mut line = String::new();
@@ -1743,6 +3285,7 @@ impl Workspace {
         loop {
             tokio::select! {
                 _ = &mut cancel => {
+                    tree.kill();
                     let _ = child.start_kill();
                     let _ = child.wait().await;
                     return Err("cancelled".into());
@@ -1756,7 +3299,10 @@ impl Workspace {
                                 let l = std::mem::take(&mut line);
                                 let l = l.trim().to_string();
                                 if let Some(p) = parse_progress_line(&l) {
-                                    self.clients.broadcast(methods::JOB_PROGRESS, JobProgress { job_id: job_id.to_string(), stage: p.0, percent: p.1, log_line: Some(l.chars().take(200).collect()) });
+                                    self.clients.broadcast(methods::JOB_PROGRESS, JobProgress {
+                                        job_id: job_id.to_string(), stage: p.0, percent: p.1,
+                                        log_line: Some(l.chars().take(200).collect()),
+                                    });
                                 }
                                 last_lines.push(l);
                                 if last_lines.len() > 8 { last_lines.remove(0); }
@@ -1811,10 +3357,172 @@ impl Workspace {
         }
     }
 
-    pub fn fs_list(&self, rel: &str) -> RpcResult<FsListResult> {
-        let (dir, boundary) = self.resolve_in(rel)?;
+    async fn fs_scope(self: &Arc<Self>, rel: &str) -> RpcResult<FsScope> {
+        let segments = rel_segments(rel)?;
+        let first = segments.first().and_then(|s| s.to_str());
+        if first == Some(SCRATCH_DIR) {
+            if let Some(id) = segments.get(1).and_then(|id| id.to_str()) {
+                if self.fallback_session(id)?.is_some() {
+                    let location = self.fallback_scratch();
+                    self.check_location(&location)?;
+                    return Ok(FsScope { location, root: None, linked: None, fallback: true });
+                }
+            }
+        }
+        if let Some(name) = first.and_then(|n| self.find_linked(n)) {
+            let location = self.linked_path(&name).unwrap_or_default();
+            self.gate.check(&location).map_err(RpcError::from)?;
+            let ctx = self.link_ctx_lenient_async().await;
+            if let Some(path) = ctx.unresponsive_root_at(&location) {
+                return Err(DiskError::NotResponding(path.to_path_buf()).into());
+            }
+            return Ok(FsScope { location, root: None, linked: Some((name, ctx)), fallback: false });
+        }
+        let mut selected = None;
+        if let Some(name) = first.filter(|n| !n.starts_with('.')) {
+            let key = name_key(name, self.ci());
+            let matches = |r: &&WsRoot| r.runtime.read().unwrap().names.iter().any(|n| name_key(n, self.ci()) == key);
+            selected = self
+                .active_roots()
+                .find(|(_, r)| matches(r))
+                .map(|(idx, _)| idx)
+                .or_else(|| self.roots.iter().enumerate().find(|(_, r)| matches(r)).map(|(idx, _)| idx));
+            if selected.is_none() {
+                let mut fallback = None;
+                let mut unavailable = None;
+                for (idx, root) in self.active_roots() {
+                    let this = self.clone();
+                    let name = name.to_string();
+                    let path = root.path.clone();
+                    let result = self
+                        .root_op(idx, move || {
+                            let entry = this.root_entry_in(&path, &name);
+                            let exists = std::fs::symlink_metadata(&entry).is_ok();
+                            (exists, project_dir_metadata(&path, &entry).is_some())
+                        })
+                        .await;
+                    let result = match result {
+                        Ok(result) => result,
+                        Err(error) => {
+                            unavailable.get_or_insert(error);
+                            continue;
+                        }
+                    };
+                    if result.1 {
+                        selected = Some(idx);
+                        break;
+                    }
+                    if result.0 {
+                        fallback.get_or_insert(idx);
+                    }
+                }
+                if selected.is_none() {
+                    selected = fallback;
+                }
+                if selected.is_none() {
+                    if let Some(error) = unavailable {
+                        return Err(error.into());
+                    }
+                }
+            }
+        }
+        let idx = selected.unwrap_or(0);
+        let location = self.roots[idx].path.clone();
+        self.check_fs_root(idx, first)?;
+        Ok(FsScope { location, root: Some(idx), linked: None, fallback: false })
+    }
+
+    fn check_fs_root(&self, idx: usize, name: Option<&str>) -> RpcResult<()> {
+        let root = &self.roots[idx];
+        if self.gate.affects(&root.path) || root.state() == RootState::NotResponding {
+            return Err(DiskError::NotResponding(root.path.clone()).into());
+        }
+        if root.state() != RootState::Available {
+            if let Some(name) = name {
+                let error = self.lookup_error(name);
+                if error.data.as_ref().is_some_and(|d| d.reason.is_some()) {
+                    return Err(error);
+                }
+            }
+            return Err(err(
+                ErrorCode::NotFound,
+                format!("workspace root {} is not available (is the disk connected?)", root.path.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve_scoped(&self, rel: &str, scope: &FsScope) -> Result<(PathBuf, PathBuf), FsFailure> {
+        let segments = rel_segments(rel)?;
+        let first = segments.first().and_then(|s| s.to_str());
+        let (boundary, rest) = match &scope.linked {
+            Some((name, ctx)) => {
+                let boundary = ctx.resolve_linked(&scope.location).map_err(|problem| {
+                    if matches!(problem, LinkedProblem::Missing) {
+                        if let Some(path) = ctx.unresponsive_at(&scope.location) {
+                            return FsFailure::Rpc(DiskError::NotResponding(path.to_path_buf()).into());
+                        }
+                    }
+                    FsFailure::Linked { name: name.clone(), problem }
+                })?;
+                (boundary, &segments[1..])
+            }
+            None if scope.fallback => {
+                let base =
+                    crate::sys::canonicalize(&scope.location).map_err(|e| err(ErrorCode::NotFound, e.to_string()))?;
+                (base, &segments[1..])
+            }
+            None => {
+                let idx = scope.root.expect("folder scope has a root");
+                self.check_fs_root(idx, first)?;
+                (scope.location.clone(), &segments[..])
+            }
+        };
+        let mut joined = boundary.clone();
+        if !scope.fallback && scope.linked.is_none() && first.is_some_and(|n| !n.starts_with('.')) {
+            joined = self.root_entry_in(&boundary, first.unwrap());
+            joined.extend(&rest[1..]);
+        } else {
+            joined.extend(rest);
+        }
+        let canon =
+            crate::sys::canonicalize(&joined).map_err(|_| err(ErrorCode::NotFound, format!("{rel} not found")))?;
+        if !canon.starts_with(&boundary) {
+            return Err(err(ErrorCode::Forbidden, "path escapes the project directory").into());
+        }
+        Ok((canon, boundary))
+    }
+
+    fn finish_fs<T>(&self, result: Result<T, FsFailure>) -> RpcResult<T> {
+        self.finish_fs_with(result, true)
+    }
+
+    fn finish_fs_with<T>(&self, result: Result<T, FsFailure>, report: bool) -> RpcResult<T> {
+        result.map_err(|error| match error {
+            FsFailure::Rpc(error) => error,
+            FsFailure::Linked { name, problem } => {
+                if report {
+                    self.report_problem(&name, &problem);
+                }
+                err(ErrorCode::NotFound, problem.describe(&name))
+            }
+        })
+    }
+
+    pub async fn fs_list(self: &Arc<Self>, rel: &str) -> RpcResult<FsListResult> {
+        let scope = self.fs_scope(rel).await?;
+        let location = scope.location.clone();
+        let this = self.clone();
+        let rel = rel.to_string();
+        let result =
+            self.gate.run(&location, move || this.fs_list_blocking(&rel, &scope)).await.map_err(RpcError::from)?;
+        self.finish_fs(result)
+    }
+
+    fn fs_list_blocking(&self, rel: &str, scope: &FsScope) -> Result<FsListResult, FsFailure> {
+        let (dir, boundary) = self.resolve_scoped(rel, scope)?;
         if !dir.is_dir() {
-            return Err(err(ErrorCode::Invalid, format!("{rel} is not a directory")));
+            return Err(err(ErrorCode::Invalid, format!("{rel} is not a directory")).into());
         }
         // 按路径打开之后再按句柄的真实路径复核，枚举用打开的 fd（检查之后、打开之前目录被换掉也列不到别处）
         let (real_dir, names) =
@@ -1845,7 +3553,7 @@ impl Workspace {
     }
 
     /// `fs.read` 的文本模式（`encoding` 缺省）。
-    pub async fn fs_read(&self, rel: &str, max_bytes: Option<u64>) -> RpcResult<FsReadResult> {
+    pub async fn fs_read(self: &Arc<Self>, rel: &str, max_bytes: Option<u64>) -> RpcResult<FsReadResult> {
         self.fs_read_as(rel, max_bytes, FsReadEncoding::Text, 0).await
     }
 
@@ -1858,7 +3566,7 @@ impl Workspace {
     ///
     /// 两种模式用同一份路径检查和打开方式。
     pub async fn fs_read_as(
-        &self,
+        self: &Arc<Self>,
         rel: &str,
         max_bytes: Option<u64>,
         encoding: FsReadEncoding,
@@ -1868,24 +3576,357 @@ impl Workspace {
         if !base64 && offset > 0 {
             return Err(err(ErrorCode::Invalid, "offset needs encoding \"base64\""));
         }
-        let (path, boundary) = self.resolve_in(rel)?;
-        crate::fsopen::after_resolve(&path);
-        let md = std::fs::metadata(&path).map_err(|e| err(ErrorCode::NotFound, e.to_string()))?;
-        if !md.is_file() {
-            return Err(err(ErrorCode::Invalid, format!("{rel} is not a regular file")));
-        }
+        let scope = self.fs_scope(rel).await?;
+        let location = scope.location.clone();
+        let this = self.clone();
+        let rel = rel.to_string();
         let max = read_limit(encoding, max_bytes);
-        // 从边界目录开始逐段 `openat`（每段 `O_NOFOLLOW`）：检查之后、打开之前目录被换成符号链接读不到边界外；
-        // 不再拿「打开之前按路径 stat 的身份」去比（那个身份可能是换目录之后才取的）
-        let rel_owned = rel.to_string();
-        let (buf, total) = tokio::task::spawn_blocking(move || -> RpcResult<(Vec<u8>, u64)> {
-            let mut f = crate::fsopen::open_file_in(&path, &boundary).map_err(|e| Self::open_error(&rel_owned, e))?;
-            read_range(&mut f, offset, max)
-        })
-        .await
-        .map_err(|e| err(ErrorCode::Internal, format!("fs.read: {e}")))??;
+        let opened = self
+            .gate
+            .run(&location, move || -> Result<std::fs::File, FsFailure> {
+                let (path, boundary) = this.resolve_scoped(&rel, &scope)?;
+                crate::fsopen::after_resolve(&path);
+                let md = std::fs::metadata(&path).map_err(|e| err(ErrorCode::NotFound, e.to_string()))?;
+                if !md.is_file() {
+                    return Err(err(ErrorCode::Invalid, format!("{rel} is not a regular file")).into());
+                }
+                let file = crate::fsopen::open_file_in(&path, &boundary).map_err(|e| Self::open_error(&rel, e))?;
+                file.metadata().map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+                Ok(file)
+            })
+            .await
+            .map_err(RpcError::from)?;
+        let mut file = self.finish_fs(opened)?;
+        let (buf, total) = self
+            .gate
+            .run_untracked(&location, Duration::from_secs(30), move || read_range(&mut file, offset, max))
+            .await
+            .map_err(RpcError::from)??;
         Ok(read_result(buf, total, offset, encoding))
     }
+}
+
+fn create_scratch_directory(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    let md = std::fs::symlink_metadata(path)?;
+    if !md.is_dir() || md.file_type().is_symlink() {
+        return Err(std::io::Error::other("scratch path is not a real directory"));
+    }
+    Ok(())
+}
+
+/// 不跟随目录链接 / junction；一个条目删失败不能阻止其它条目的保留期清理。
+fn remove_scratch_entry(path: &Path) -> std::io::Result<()> {
+    let md = std::fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // 目录链接和 junction 只删链接；云盘等其它 reparse 目录仍递归清理。
+        if md.file_type().is_symlink() && md.file_attributes() & 0x10 != 0 {
+            return std::fs::remove_dir(path);
+        }
+    }
+    if md.is_dir() && !md.file_type().is_symlink() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+fn validate_scratch_id(id: &str) -> RpcResult<()> {
+    let mut components = Path::new(id).components();
+    let single_name = matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+    if !single_name || id.contains("..") || id.contains(['/', '\\', '\0']) {
+        return Err(err(ErrorCode::Invalid, "invalid scratch session id"));
+    }
+    Ok(())
+}
+
+fn rel_segments(rel: &str) -> RpcResult<Vec<std::ffi::OsString>> {
+    if rel.contains('\0') {
+        return Err(err(ErrorCode::Invalid, "path contains NUL"));
+    }
+    if Path::new(rel).is_absolute() {
+        return Err(err(ErrorCode::Forbidden, "absolute paths are not allowed"));
+    }
+    Path::new(rel)
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .map(|c| match c {
+            Component::Normal(s) => Ok(s.to_os_string()),
+            _ => Err(err(ErrorCode::Forbidden, "path escapes the workspace root")),
+        })
+        .collect()
+}
+
+fn collect_link_roots(judgements: Vec<(String, RootJudgement)>) -> (LinkRoots, Vec<IgnoredRoot>) {
+    let mut roots = LinkRoots::default();
+    let mut unusable = Vec::new();
+    for (entry, judgement) in judgements {
+        match judgement {
+            RootJudgement::Usable(path) => {
+                if !roots.canon.contains(&path) {
+                    roots.raw.push(path.clone());
+                    roots.canon.push(path);
+                }
+            }
+            RootJudgement::Missing => unusable.push(IgnoredRoot {
+                entry,
+                reason: "the directory does not exist (or is not a directory)".into(),
+                brief: "does not exist".into(),
+                missing: true,
+                unresponsive: false,
+            }),
+            RootJudgement::Unresponsive(path) => unusable.push(IgnoredRoot {
+                entry,
+                reason: format!("{} is temporarily not responding", path.display()),
+                brief: "not responding".into(),
+                missing: true,
+                unresponsive: true,
+            }),
+            RootJudgement::Ignored { reason, brief } => {
+                unusable.push(IgnoredRoot { entry, reason, brief: brief.into(), missing: false, unresponsive: false })
+            }
+        }
+    }
+    (roots, unusable)
+}
+
+/// canonical 和身份已在对应位置复核过；这里只组装规则，不访问文件系统。
+fn make_link_base(
+    data_lexical: &Path,
+    data: PathBuf,
+    data_ids: Identities,
+    deny: Vec<DenyEntry>,
+    tcc: Vec<PathBuf>,
+) -> LinkCtx {
+    LinkCtx {
+        unresponsive_roots: Vec::new(),
+        roots: LinkRoots::default(),
+        workspace_roots: Vec::new(),
+        scratch_roots: Vec::new(),
+        scratch_ids: Identities::default(),
+        data_ids,
+        data,
+        data_lexical: lexical_clean(data_lexical),
+        root_ids: Vec::new(),
+        deny,
+        aliases: PathAliases::default(),
+        tcc,
+        linked: Vec::new(),
+        case_insensitive: false,
+    }
+}
+
+/// 只判定路径和身份，不创建目录；所有根通过配置校验后才准备。
+async fn check_startup_root(gate: &DiskGate, primary: PathBuf, idx: usize, entry: String) -> WsRoot {
+    let is_primary = idx == 0;
+    let expanded = if is_primary { primary } else { crate::util::expand_tilde(&entry) };
+    if !is_primary && !expanded.is_absolute() {
+        let reason = "it cannot be expanded (the environment has no usable home directory for `~`)";
+        tracing::warn!(root = %entry, reason, "workspace extra root is unavailable");
+        return WsRoot {
+            path: PathBuf::from(&entry),
+            primary: false,
+            configured: entry,
+            runtime: RwLock::new(RootRuntime {
+                state: RootState::Missing,
+                prepared: false,
+                names: HashSet::new(),
+                identities: Identities::default(),
+                rejection: Some(reason.into()),
+            }),
+        };
+    }
+    let fixed =
+        std::path::absolute(&expanded).map(|path| lexical_clean(&path)).unwrap_or_else(|_| lexical_clean(&expanded));
+    let path = fixed.clone();
+    let configured = entry.clone();
+    let result = gate
+        .run(&fixed, move || {
+            let mut plan = if is_primary {
+                let canon = crate::sys::canonicalize(&path);
+                let unavailable = match &canon {
+                    Ok(path) if path.is_dir() => None,
+                    Ok(_) => Some("it is not a directory".into()),
+                    Err(error) => Some(error.to_string()),
+                };
+                crate::wsroots::PlannedRoot {
+                    configured,
+                    path: canon.unwrap_or_else(|_| path.clone()),
+                    primary: true,
+                    unavailable,
+                }
+            } else {
+                crate::wsroots::plan_extra(&configured)
+            };
+            if plan.unavailable.is_some() {
+                plan.path = crate::linkrules::canonicalize_lenient(&path);
+            }
+            let ids = if plan.unavailable.is_none() { Identities::of(&plan.path) } else { Identities::default() };
+            (plan, ids)
+        })
+        .await;
+    let (path, state, identities, reason) = match result {
+        Ok((plan, ids)) => {
+            let state = if plan.unavailable.is_none() { RootState::Available } else { RootState::Missing };
+            (plan.path, state, ids, plan.unavailable)
+        }
+        Err(error) => (fixed, RootState::NotResponding, Identities::default(), Some(error.to_string())),
+    };
+    if let Some(reason) = reason.filter(|_| !is_primary || state == RootState::NotResponding) {
+        tracing::warn!(root = %path.display(), state = ?state, reason = %reason,
+            "workspace root is unavailable; it will be probed automatically");
+    }
+    let runtime = RootRuntime { state, prepared: false, names: HashSet::new(), identities, rejection: None };
+    WsRoot { path, primary: is_primary, configured: entry, runtime: RwLock::new(runtime) }
+}
+
+/// 保留判断阶段固定的路径；准备和初始扫描共用一次盘闸等待。
+async fn prepare_startup_root(gate: &DiskGate, idx: usize, root: &mut WsRoot) -> StartupPrepared {
+    if root.state() == RootState::NotResponding || (!root.primary && root.state() != RootState::Available) {
+        return StartupPrepared::default();
+    }
+    let path = root.path.clone();
+    let primary = root.primary;
+    let result = gate
+        .run(&root.path, move || -> std::io::Result<_> {
+            if primary {
+                std::fs::create_dir_all(&path)?;
+            }
+            let canon = crate::sys::canonicalize(&path)?;
+            if canon != path {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("canonical directory {} differs from planned root {}", canon.display(), path.display()),
+                ));
+            }
+            let forks = prepare_root(&path, primary)?;
+            let ci = probe_case_insensitive(&path);
+            let ids = Identities::of(&path);
+            let scanned = match scan_root_blocking(idx, &path) {
+                Ok(entries) => Some(entries),
+                Err(error)
+                    if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) =>
+                {
+                    return Err(error);
+                }
+                Err(_) => None,
+            };
+            Ok((ids, StartupPrepared { case_insensitive: ci, forks, scanned }))
+        })
+        .await;
+    match result {
+        Ok(Ok((ids, prepared))) => {
+            let runtime = root.runtime.get_mut().unwrap();
+            runtime.state = RootState::Available;
+            runtime.prepared = true;
+            runtime.identities = ids;
+            prepared
+        }
+        result => {
+            let state = if result.is_err() { RootState::NotResponding } else { RootState::Missing };
+            let reason = match result {
+                Ok(Err(error)) => error.to_string(),
+                Err(error) => error.to_string(),
+                Ok(Ok(_)) => unreachable!(),
+            };
+            root.runtime.get_mut().unwrap().state = state;
+            tracing::warn!(root = %root.path.display(), ?state, %reason, "cannot prepare workspace root");
+            StartupPrepared::default()
+        }
+    }
+}
+
+/// 根的初始化只在盘闸的阻塞线程里执行；额外根的回收站建不了只记录警告。
+fn prepare_root(path: &Path, primary: bool) -> std::io::Result<Vec<std::ffi::OsString>> {
+    if let Err(error) = std::fs::create_dir_all(path.join(TRASH_DIR)) {
+        if primary {
+            return Err(error);
+        }
+        tracing::warn!(root = %path.display(), error = %error, "cannot create .trash in workspace root");
+    }
+    if !primary {
+        return Ok(Vec::new());
+    }
+    let scratch = path.join(SCRATCH_DIR);
+    std::fs::create_dir_all(&scratch)?;
+    // 短操作只拍下残留名字；后台递归删除不能选中启动之后新建的分叉。
+    let Ok((real, names)) = crate::fsopen::list_dir_verified(&scratch, path) else {
+        return Ok(Vec::new());
+    };
+    Ok(if real == scratch {
+        names.into_iter().filter(|name| name.to_str().is_some_and(|s| s.starts_with(SCRATCH_FORK_PREFIX))).collect()
+    } else {
+        Vec::new()
+    })
+}
+
+/// 复用 wsroots 的配置规则，但根的身份来自盘闸里取得的快照，不 stat 其它盘。
+fn validate_roots(
+    roots: &[WsRoot],
+    data: &Path,
+    candidate: Option<(usize, &Identities)>,
+) -> Result<(), crate::wsroots::RootsError> {
+    let planned: Vec<_> = roots
+        .iter()
+        .map(|r| crate::wsroots::PlannedRoot {
+            configured: r.configured.clone(),
+            path: r.path.clone(),
+            primary: r.primary,
+            unavailable: (r.state() != RootState::Available).then(String::new),
+        })
+        .collect();
+    let ids: Vec<_> = roots
+        .iter()
+        .enumerate()
+        .map(|(idx, r)| {
+            if let Some((_, ids)) = candidate.filter(|(i, _)| *i == idx) {
+                ids.clone()
+            } else if r.state() == RootState::Available {
+                r.runtime.read().unwrap().identities.clone()
+            } else {
+                Identities::default()
+            }
+        })
+        .collect();
+    let lexical = lexical_clean(data);
+    let canon = crate::sys::canonicalize(data).unwrap_or_else(|_| lexical.clone());
+    crate::wsroots::check_prepared(&planned, &ids, &lexical, &canon, &Identities::of(&canon))
+}
+
+/// 只在对应根的盘闸阻塞操作里创建监听器。
+fn watcher_for_root(path: PathBuf, tx: tokio::sync::mpsc::UnboundedSender<()>) -> notify::Result<RecommendedWatcher> {
+    let event_root = path.clone();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        if let Ok(event) = result {
+            if event.paths.iter().any(|path| event_is_relevant(std::slice::from_ref(&event_root), path)) {
+                let _ = tx.send(());
+            }
+        }
+    })?;
+    watcher.watch(&path, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+fn scan_root_blocking(idx: usize, root: &Path) -> std::io::Result<Vec<Scanned>> {
+    let rd = std::fs::read_dir(root)?;
+    let mut entries = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Some(md) = project_dir_metadata(root, &e.path()) else { continue };
+        entries.push(Scanned {
+            name,
+            root: idx,
+            id: crate::sys::file_identity(&md, &e.path(), true).unwrap_or((0, 0)),
+            modified_at_ms: mtime_ms(&md),
+            has_git: e.path().join(".git").exists(),
+        });
+    }
+    Ok(entries)
 }
 
 /// 一次读多少原始字节：`base64` 缺省和上限都是一块（[`FS_READ_CHUNK`]）；文本缺省 [`FS_READ_DEFAULT`]、上限 [`FS_READ_MAX`]。
@@ -2055,23 +4096,50 @@ fn mtime_ms(md: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+fn missing_linked_project(name: String, path: &Path, active_sessions: u32) -> Project {
+    Project {
+        name,
+        path: path_string(path),
+        root: None,
+        git: None,
+        modified_at_ms: 0,
+        active_sessions,
+        kind: ProjectKind::Linked,
+        missing: true,
+        git_pending: false,
+    }
+}
+
 /// 关联项目的元数据（现算）。目录不在了 / 不是目录 / 无法访问 / 被换成指向别处的符号链接 / 按当前规则已经不允许：
 /// `missing`，`git` 为空，`modified_at_ms = 0`（规则 5：使用时复核）。
 async fn linked_project_state(
-    ctx: &LinkCtx,
+    ctx: &Arc<LinkCtx>,
     git_svc: &Arc<GitMetaSvc>,
     name: String,
     registered: &Path,
     active_sessions: u32,
 ) -> (Project, Option<LinkedProblem>) {
-    let resolved = ctx.resolve_linked(registered);
+    if ctx.unresponsive_root_at(registered).is_some() || git_svc.gate.is_down(registered) {
+        return (missing_linked_project(name, registered, active_sessions), None);
+    }
+    let worker_ctx = ctx.clone();
+    let path = registered.to_path_buf();
+    let resolved = git_svc
+        .gate
+        .run(registered, move || {
+            worker_ctx.resolve_linked(&path).map(|dir| {
+                let modified = std::fs::metadata(&dir).ok().as_ref().map(mtime_ms).unwrap_or(0);
+                (dir, modified)
+            })
+        })
+        .await;
     let ((git, git_pending), modified_at_ms, missing) = match &resolved {
-        Ok(dir) => {
-            let md = std::fs::metadata(dir).ok();
-            (git_svc.get(&name, dir).await, md.as_ref().map(mtime_ms).unwrap_or(0), false)
-        }
-        Err(_) => ((None, false), 0, true),
+        Ok(Ok((dir, modified))) => (git_svc.get(&name, dir, registered).await, *modified, false),
+        _ => ((None, false), 0, true),
     };
+    if git_svc.gate.is_down(registered) {
+        return (missing_linked_project(name, registered, active_sessions), None);
+    }
     let project = Project {
         name,
         path: registered.to_string_lossy().into_owned(),
@@ -2083,7 +4151,11 @@ async fn linked_project_state(
         missing,
         git_pending,
     };
-    (project, resolved.err())
+    let problem = resolved
+        .ok()
+        .and_then(Result::err)
+        .filter(|problem| !matches!(problem, LinkedProblem::Missing) || ctx.unresponsive_at(registered).is_none());
+    (project, problem)
 }
 
 fn parse_trash_id(id: &str) -> Option<(String, u64)> {
@@ -2098,32 +4170,34 @@ fn parse_trash_id(id: &str) -> Option<(String, u64)> {
     Some((name.to_string(), parse_compact(ts)?))
 }
 
-/// 递归统计目录大小（阻塞 IO 放到 blocking 线程；超过 200k 个条目就停止，避免巨型目录拖住）。
-async fn dir_size(p: &Path) -> u64 {
-    let p = p.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let mut total = 0u64;
-        let mut count = 0usize;
-        let mut stack = vec![p];
-        while let Some(d) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                count += 1;
-                if count > 200_000 {
-                    return total;
-                }
-                let Ok(md) = e.metadata() else { continue };
-                if md.is_dir() {
-                    stack.push(e.path());
-                } else {
-                    total += md.len();
-                }
+/// 删除已经定位的回收站条目；由调用方放在阻塞线程执行。
+fn purge_blocking(path: &Path) -> RpcResult<()> {
+    let md = std::fs::symlink_metadata(path).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    let result = if md.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    result.map_err(|e| err(ErrorCode::Internal, format!("purge: {e}")))
+}
+
+/// 阻塞地递归统计大小，超过 200k 个条目时停止。
+fn dir_size_blocking(p: PathBuf) -> u64 {
+    let mut total = 0u64;
+    let mut count = 0usize;
+    let mut stack = vec![p];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            count += 1;
+            if count > 200_000 {
+                return total;
+            }
+            let Ok(md) = e.metadata() else { continue };
+            if md.is_dir() {
+                stack.push(e.path());
+            } else {
+                total += md.len();
             }
         }
-        total
-    })
-    .await
-    .unwrap_or(0)
+    }
+    total
 }
 
 /// 解析 `git clone --progress` 的 stderr 行，返回 (stage, percent)。
@@ -2182,49 +4256,90 @@ async fn run_git(
     if gitops::git_needs_hook_guard(args) {
         gitops::disable_configured_hooks(&mut cmd, env, cwd, timeout).await.map_err(std::io::Error::other)?;
     }
-    let child = cmd.output();
-    match tokio::time::timeout(timeout, child).await {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    anycon_adapters::common::proctree::isolate(&mut cmd);
+    let spawned = tokio::task::spawn_blocking(move || {
+        let child = cmd.spawn()?;
+        let tree = anycon_adapters::common::proctree::Tree::attach(&child);
+        Ok::<_, std::io::Error>((child, tree))
+    });
+    let (child, tree) = tokio::time::timeout(DISK_OP_TIMEOUT, spawned)
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "git timed out"))?
+        .map_err(std::io::Error::other)??;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(r) => r,
-        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "git timed out")),
+        Err(_) => {
+            tree.kill();
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "git timed out"))
+        }
     }
 }
 
 /// `GitMeta.worktree_ready`（ADR-34）：项目目录（canonical）就是 `git rev-parse --show-toplevel`（canonical）——不是仓库里的
 /// 子目录——并且 `git rev-parse --verify HEAD` 成功（至少有一个提交）。每次现算，不走缓存（建 worktree 前的同步校验用它）。
 pub async fn worktree_ready_fresh(env: &HashMap<String, String>, path: &Path) -> bool {
+    worktree_ready_check(env, path, None).await
+}
+
+async fn run_meta_git(
+    env: &HashMap<String, String>,
+    args: &[&str],
+    path: &Path,
+    disk: Option<(&DiskGate, &Path)>,
+) -> std::io::Result<std::process::Output> {
+    if disk.is_some_and(|(gate, loc)| gate.is_down(loc) || gate.is_down(path)) {
+        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "disk is not responding"));
+    }
+    run_git(env, args, path, GIT_HARD_TIMEOUT).await
+}
+
+async fn worktree_ready_check(env: &HashMap<String, String>, path: &Path, disk: Option<(&DiskGate, &Path)>) -> bool {
     let (top, head) = tokio::join!(
-        run_git(env, &["rev-parse", "--show-toplevel"], path, GIT_HARD_TIMEOUT),
-        run_git(env, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], path, GIT_HARD_TIMEOUT),
+        run_meta_git(env, &["rev-parse", "--show-toplevel"], path, disk),
+        run_meta_git(env, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], path, disk),
     );
-    let head_ok = matches!(&head, Ok(o) if o.status.success());
+    if !matches!(head, Ok(o) if o.status.success()) {
+        return false;
+    }
     let Ok(top) = top else { return false };
-    if !top.status.success() || !head_ok {
+    if !top.status.success() {
         return false;
     }
     let top = String::from_utf8_lossy(&top.stdout).trim().to_string();
-    match (crate::sys::canonicalize(&top), crate::sys::canonicalize(path)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+    let path = path.to_path_buf();
+    let compare =
+        move || matches!((crate::sys::canonicalize(&top), crate::sys::canonicalize(&path)), (Ok(a), Ok(b)) if a == b);
+    match disk {
+        Some((gate, loc)) => gate.run(loc, compare).await.unwrap_or(false),
+        None => tokio::time::timeout(DISK_OP_TIMEOUT, tokio::task::spawn_blocking(compare))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false),
     }
 }
 
-async fn git_meta_fresh(env: &HashMap<String, String>, path: &Path) -> Option<GitMeta> {
-    if !path.join(".git").exists() {
+async fn git_meta_fresh(env: &HashMap<String, String>, path: &Path, gate: &DiskGate, loc: &Path) -> Option<GitMeta> {
+    if gate.is_down(loc) {
         return None;
     }
     let (branch, status, remote, worktree_ready) = tokio::join!(
-        run_git(env, &["symbolic-ref", "--short", "-q", "HEAD"], path, GIT_HARD_TIMEOUT),
-        run_git(env, &["status", "--porcelain"], path, GIT_HARD_TIMEOUT),
-        run_git(env, &["config", "--get", "remote.origin.url"], path, GIT_HARD_TIMEOUT),
-        worktree_ready_fresh(env, path),
+        run_meta_git(env, &["symbolic-ref", "--short", "-q", "HEAD"], path, Some((gate, loc))),
+        run_meta_git(env, &["status", "--porcelain"], path, Some((gate, loc))),
+        run_meta_git(env, &["config", "--get", "remote.origin.url"], path, Some((gate, loc))),
+        worktree_ready_check(env, path, Some((gate, loc))),
     );
+    if gate.is_down(loc) {
+        return None;
+    }
     let branch = match branch {
         Ok(o) if o.status.success() => {
             Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
         }
         _ => {
             // 游离 HEAD：给短 hash
-            match run_git(env, &["rev-parse", "--short", "HEAD"], path, GIT_HARD_TIMEOUT).await {
+            match run_meta_git(env, &["rev-parse", "--short", "HEAD"], path, Some((gate, loc))).await {
                 Ok(o) if o.status.success() => {
                     Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
                 }
@@ -2258,6 +4373,7 @@ struct Inflight {
 ///   以前冷缓存也只等 50 ms，每个项目要 5–6 个 git 子进程，第一次 list 几乎必然拿不到 `git`，Web 因此悄悄把新会话建成
 ///   「当前目录」。
 struct GitMetaSvc {
+    gate: Arc<DiskGate>,
     cache: Mutex<HashMap<PathBuf, (Instant, GitMeta)>>,
     env: Arc<HashMap<String, String>>,
     clients: Arc<Clients>,
@@ -2270,8 +4386,9 @@ struct GitMetaSvc {
 }
 
 impl GitMetaSvc {
-    fn new(env: Arc<HashMap<String, String>>, clients: Arc<Clients>) -> GitMetaSvc {
+    fn new(env: Arc<HashMap<String, String>>, clients: Arc<Clients>, gate: Arc<DiskGate>) -> GitMetaSvc {
         GitMetaSvc {
+            gate,
             cache: Mutex::new(HashMap::new()),
             env,
             clients,
@@ -2312,7 +4429,11 @@ impl GitMetaSvc {
     }
 
     /// 同一个目录正在算就加入它，否则起一次计算。算完后：写缓存 → 摘掉 inflight（同时取走 `late`）→ 放行等待者 → 通知。
-    fn start_or_join(self: &Arc<Self>, path: &Path) -> (Arc<Inflight>, watch::Receiver<Option<Option<GitMeta>>>) {
+    fn start_or_join(
+        self: &Arc<Self>,
+        path: &Path,
+        loc: &Path,
+    ) -> (Arc<Inflight>, watch::Receiver<Option<Option<GitMeta>>>) {
         let mut map = self.inflight.lock().unwrap();
         if let Some(f) = map.get(path) {
             return (f.clone(), f.done.subscribe());
@@ -2322,11 +4443,13 @@ impl GitMetaSvc {
         map.insert(path.to_path_buf(), flight.clone());
         drop(map);
         let (this, path, f) = (self.clone(), path.to_path_buf(), flight.clone());
+        let loc = loc.to_path_buf();
         tokio::spawn(async move {
             // 里面再起一个任务：就算计算 panic，inflight 也一定会被摘掉，等待者不会永远等下去
             let env = this.env.clone();
             let p = path.clone();
-            let meta = tokio::spawn(async move { git_meta_fresh(&env, &p).await }).await.ok().flatten();
+            let gate = this.gate.clone();
+            let meta = tokio::spawn(async move { git_meta_fresh(&env, &p, &gate, &loc).await }).await.ok().flatten();
             if let Some(m) = &meta {
                 this.cache.lock().unwrap().insert(path.clone(), (Instant::now(), m.clone()));
             }
@@ -2358,8 +4481,27 @@ impl GitMetaSvc {
 
     /// (元数据, 还在算)。第二项为真 = 冷缓存、前台等待超时、后台还没算完：`git` 为空**不代表不是 git 项目**（`Project.git_pending`）。
     /// 后台没算完之前再来的请求同样给这个结果（它们加入同一次计算，各自再等一个预算）。
-    async fn get(self: &Arc<Self>, name: &str, path: &Path) -> (Option<GitMeta>, bool) {
-        if !path.join(".git").exists() {
+    async fn get(self: &Arc<Self>, name: &str, path: &Path, loc: &Path) -> (Option<GitMeta>, bool) {
+        let p = path.join(".git");
+        match self.gate.run(loc, move || p.exists()).await {
+            Ok(true) => {}
+            Ok(false) => return (None, false),
+            Err(_) => return (self.cached(path), false),
+        }
+        self.get_scanned(name, path, loc, true).await
+    }
+
+    async fn get_scanned(
+        self: &Arc<Self>,
+        name: &str,
+        path: &Path,
+        loc: &Path,
+        has_git: bool,
+    ) -> (Option<GitMeta>, bool) {
+        if self.gate.affects(loc) || self.gate.is_down(path) {
+            return (self.cached(path), false);
+        }
+        if !has_git {
             return (None, false);
         }
         let stale = {
@@ -2370,7 +4512,10 @@ impl GitMetaSvc {
                 None => None,
             }
         };
-        let (flight, mut rx) = self.start_or_join(path);
+        if self.gate.is_down(loc) {
+            return (self.cached(path), false);
+        }
+        let (flight, mut rx) = self.start_or_join(path, loc);
         let budget = if stale.is_some() {
             GIT_FRONT_BUDGET
         } else {
@@ -2403,6 +4548,8 @@ impl GitMetaSvc {
 
 /// 扫描到的一个根下项目。
 struct Scanned {
+    modified_at_ms: u64,
+    has_git: bool,
     /// 盘上的原样名字。
     name: String,
     /// 所在的根（`Workspace::roots` 的下标）。
@@ -2517,7 +4664,7 @@ mod tests {
         let clients = Clients::new();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         clients.register(crate::clients::Caller::local_cli(), Box::new(crate::clients::testing::ChanSink(tx)));
-        let git = Arc::new(GitMetaSvc::new(Arc::new(HashMap::new()), clients));
+        let git = Arc::new(GitMetaSvc::new(Arc::new(HashMap::new()), clients, Arc::new(DiskGate::default())));
         // 计算完成后的入队和合并窗口都由测试驱动，不依赖 git 进程结束的先后或机器速度。
         for name in ["mergec", "mergea", "mergeb", "mergea"] {
             git.queue_updated(BTreeSet::from([name.to_string()]));
@@ -2686,19 +4833,19 @@ mod tests {
         );
         assert_eq!(ws.fs_read("/etc/passwd", None).await.unwrap_err().stable_code(), Some(ErrorCode::Forbidden));
         assert_eq!(ws.project_path("linked-project").unwrap_err().stable_code(), Some(ErrorCode::Forbidden));
-        assert!(ws.fs_list("proj/link").is_err());
+        assert!(ws.fs_list("proj/link").await.is_err());
         // 符号链接目标在根外：list 不列出，且不当作项目
         let list = ws.list(&HashMap::new()).await;
         assert_eq!(names_of(&list), HashSet::from(["proj".to_string()]));
-        let entries = ws.fs_list("proj").unwrap().entries;
+        let entries = ws.fs_list("proj").await.unwrap().entries;
         assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
 
         // 正常读
         let r = ws.fs_read("proj/a.txt", None).await.unwrap();
         assert_eq!((r.text.as_str(), r.binary, r.truncated, r.bytes), ("x", false, false, 1));
-        let root_list = ws.fs_list("").unwrap();
+        let root_list = ws.fs_list("").await.unwrap();
         assert!(root_list.entries.iter().any(|e| e.name == "proj" && e.is_dir));
-        assert!(ws.fs_list("proj/a.txt").is_err());
+        assert!(ws.fs_list("proj/a.txt").await.is_err());
     }
 
     #[tokio::test]
@@ -2867,21 +5014,21 @@ mod tests {
         std::fs::create_dir_all(wt.join("src")).unwrap();
         std::fs::write(wt.join("src/main.rs"), "fn main() {}").unwrap();
         let names = |l: FsListResult| l.entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names(ws.fs_list("proj/.anycon/worktrees/fix-login").unwrap()), vec!["src"]);
+        assert_eq!(names(ws.fs_list("proj/.anycon/worktrees/fix-login").await.unwrap()), vec!["src"]);
         assert_eq!(
             ws.fs_read("proj/.anycon/worktrees/fix-login/src/main.rs", None).await.unwrap().text,
             "fn main() {}"
         );
         // 项目目录里这些目录是可以列出来的
-        assert_eq!(names(ws.fs_list("proj").unwrap()), vec![".anycon"]);
-        assert_eq!(names(ws.fs_list("proj/.anycon").unwrap()), vec!["worktrees"]);
+        assert_eq!(names(ws.fs_list("proj").await.unwrap()), vec![".anycon"]);
+        assert_eq!(names(ws.fs_list("proj/.anycon").await.unwrap()), vec!["worktrees"]);
 
-        let scratch = ws.scratch_dir("sess_abc").unwrap();
+        let scratch = ws.new_scratch("sess_abc").await.unwrap();
         std::fs::write(scratch.join("notes.md"), "# hi").unwrap();
-        assert_eq!(names(ws.fs_list(".scratch/sess_abc").unwrap()), vec!["notes.md"]);
+        assert_eq!(names(ws.fs_list(".scratch/sess_abc").await.unwrap()), vec!["notes.md"]);
         assert_eq!(ws.fs_read(".scratch/sess_abc/notes.md", None).await.unwrap().text, "# hi");
         // 仍然出不了 workspace 根
-        assert_eq!(code_of(ws.fs_list(".scratch/../../x")), ErrorCode::Forbidden);
+        assert_eq!(code_of(ws.fs_list(".scratch/../../x").await), ErrorCode::Forbidden);
     }
 
     #[tokio::test]
@@ -2973,7 +5120,7 @@ mod tests {
         assert!(ws.store.flow_checks(None).await.unwrap().is_empty());
         removed.restore(&ws.store).await.unwrap();
         assert_eq!(ws.store.flow_checks(None).await.unwrap()[0].project, "CAFE\u{301}");
-        std::fs::create_dir_all(ws.scratch_path("sess_1")).unwrap();
+        std::fs::create_dir_all(ws.scratch_path("sess_1").unwrap()).unwrap();
         ws.promote_scratch("sess_1", "CAFÉ").await.unwrap();
         assert!(ws.store.flow_checks(None).await.unwrap().is_empty());
     }
@@ -3329,7 +5476,7 @@ mod tests {
         let trashed = f.ws.trash("taken").await.unwrap();
         f.ws.link("~/work/proj-b", Some("taken")).await.unwrap(); // 名字腾出来了，关联可以用
         assert_eq!(code_of(f.ws.restore(&trashed.id).await), ErrorCode::Exists);
-        let scratch = f.ws.scratch_dir("sess_1").unwrap();
+        let scratch = f.ws.new_scratch("sess_1").await.unwrap();
         assert!(scratch.is_dir());
         assert_eq!(code_of(f.ws.promote_scratch("sess_1", "proj-a").await), ErrorCode::Exists);
         assert!(scratch.is_dir(), "the scratch directory stays where it was");
@@ -3377,7 +5524,7 @@ mod tests {
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join("x.txt"), "in worktree").unwrap();
         let names = |l: FsListResult| l.entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names(f.ws.fs_list("proj-a/.anycon/worktrees/fix").unwrap()), vec!["x.txt"]);
+        assert_eq!(names(f.ws.fs_list("proj-a/.anycon/worktrees/fix").await.unwrap()), vec!["x.txt"]);
         assert_eq!(f.ws.fs_read("proj-a/.anycon/worktrees/fix/x.txt", None).await.unwrap().text, "in worktree");
     }
 
@@ -3387,12 +5534,12 @@ mod tests {
         f.ws.link("~/work/proj-a", None).await.unwrap();
         // 第一段是关联项目名：其余部分相对关联目录
         let names = |l: FsListResult| l.entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names(f.ws.fs_list("proj-a").unwrap()), vec!["sub", "f.txt"]);
-        assert_eq!(names(f.ws.fs_list("proj-a/sub").unwrap()), vec!["g.txt"]);
-        assert_eq!(names(f.ws.fs_list("./proj-a/./sub").unwrap()), vec!["g.txt"]);
+        assert_eq!(names(f.ws.fs_list("proj-a").await.unwrap()), vec!["sub", "f.txt"]);
+        assert_eq!(names(f.ws.fs_list("proj-a/sub").await.unwrap()), vec!["g.txt"]);
+        assert_eq!(names(f.ws.fs_list("./proj-a/./sub").await.unwrap()), vec!["g.txt"]);
         assert_eq!(f.ws.fs_read("proj-a/sub/g.txt", None).await.unwrap().text, "deep");
         // 根目录的列表不含关联项目
-        assert!(!names(f.ws.fs_list("").unwrap()).contains(&"proj-a".to_string()));
+        assert!(!names(f.ws.fs_list("").await.unwrap()).contains(&"proj-a".to_string()));
         // 走不出去：`..`、绝对路径、符号链接（指向关联目录之外，不论落在 HOME 里还是外面）
         for bad in ["proj-a/..", "proj-a/../proj-b", "proj-a/sub/../../proj-b/x", "/etc/passwd"] {
             assert_eq!(code_of(f.ws.fs_read(bad, None).await), ErrorCode::Forbidden, "{bad}");
@@ -3403,9 +5550,9 @@ mod tests {
         std::os::unix::fs::symlink(f.base.join("outside/secret.txt"), f.home.join("work/proj-a/leak.txt")).unwrap();
         assert_eq!(code_of(f.ws.fs_read("proj-a/out/secret.txt", None).await), ErrorCode::Forbidden);
         assert_eq!(code_of(f.ws.fs_read("proj-a/leak.txt", None).await), ErrorCode::Forbidden);
-        assert_eq!(code_of(f.ws.fs_list("proj-a/sibling")), ErrorCode::Forbidden);
+        assert_eq!(code_of(f.ws.fs_list("proj-a/sibling").await), ErrorCode::Forbidden);
         // 列表里不出现指向边界之外的符号链接，指向里面的还在
-        let listed = names(f.ws.fs_list("proj-a").unwrap());
+        let listed = names(f.ws.fs_list("proj-a").await.unwrap());
         assert!(listed.contains(&"inner".to_string()), "{listed:?}");
         for hidden in ["out", "sibling", "leak.txt"] {
             assert!(!listed.contains(&hidden.to_string()), "{hidden} leaks out of the project: {listed:?}");
@@ -3413,7 +5560,7 @@ mod tests {
         assert_eq!(f.ws.fs_read("proj-a/inner/g.txt", None).await.unwrap().text, "deep");
         // 不是项目名的第一段仍然相对根目录：HOME 里的其它目录不可达
         assert_eq!(code_of(f.ws.fs_read("work/proj-a/f.txt", None).await), ErrorCode::NotFound);
-        assert_eq!(code_of(f.ws.fs_list("proj-b")), ErrorCode::NotFound);
+        assert_eq!(code_of(f.ws.fs_list("proj-b").await), ErrorCode::NotFound);
     }
 
     #[tokio::test]
@@ -3429,7 +5576,7 @@ mod tests {
         let one = f.ws.project("bee", 0).await.unwrap();
         assert!(one.missing);
         assert_eq!(code_of(f.ws.project_path("bee")), ErrorCode::NotFound);
-        assert_eq!(code_of(f.ws.fs_list("bee")), ErrorCode::NotFound);
+        assert_eq!(code_of(f.ws.fs_list("bee").await), ErrorCode::NotFound);
         assert_eq!(code_of(f.ws.fs_read("bee/x", None).await), ErrorCode::NotFound);
         // 路径被换成了文件：同样是 missing
         std::fs::write(f.home.join("work/proj-b"), "now a file").unwrap();
@@ -3649,7 +5796,7 @@ mod tests {
             assert_eq!(r.parent, None, "{given}: it is a root (through a trailing slash or `..`)");
         }
         // 经过符号链接的 root（`~/alias-of-other` -> `~/other`）整项忽略并说明原因，不是被「合并」进别的 root
-        let ignored = f.ws.ignored_link_roots();
+        let ignored = f.ws.ignored_link_roots().await;
         assert_eq!(ignored.len(), 1, "{ignored:?}");
         assert_eq!(ignored[0].0, "~/alias-of-other");
         assert!(ignored[0].1.contains("symbolic link") && ignored[0].1.contains("real path"), "{ignored:?}");
@@ -3690,8 +5837,8 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
             std::os::unix::fs::symlink(&target, &dir).unwrap();
             let t = target.display();
-            assert_eq!(code_of(f.ws.fs_list("proj-a")), ErrorCode::NotFound, "fs.list through a link to {t}");
-            assert_eq!(code_of(f.ws.fs_list("proj-a/keys")), ErrorCode::NotFound, "{t}");
+            assert_eq!(code_of(f.ws.fs_list("proj-a").await), ErrorCode::NotFound, "fs.list through a link to {t}");
+            assert_eq!(code_of(f.ws.fs_list("proj-a/keys").await), ErrorCode::NotFound, "{t}");
             assert_eq!(code_of(f.ws.fs_read("proj-a/keys/node.key", None).await), ErrorCode::NotFound, "{t}");
             assert_eq!(code_of(f.ws.fs_read("proj-a/secret.txt", None).await), ErrorCode::NotFound, "{t}");
             assert_eq!(code_of(f.ws.project_path("proj-a")), ErrorCode::NotFound, "project_path {t}");
@@ -3741,7 +5888,7 @@ mod tests {
         assert!(!missing("proj-a") && missing("old-ssh") && missing("old-hidden"), "{:?}", list.projects);
         assert_eq!(code_of(again.project_path("old-ssh")), ErrorCode::NotFound);
         assert!(again.project_path("old-ssh").unwrap_err().message.contains("not allowed"));
-        assert_eq!(code_of(again.fs_list("old-hidden")), ErrorCode::NotFound);
+        assert_eq!(code_of(again.fs_list("old-hidden").await), ErrorCode::NotFound);
         // 显式放行隐藏目录之后又可以用了
         crate::config::set_value(&f.paths, "workspace.link_roots", "[\"~\", \"~/work/.cache\"]").unwrap();
         f.config.reload().unwrap();
@@ -4028,7 +6175,7 @@ mod tests {
         );
         assert!(f.ws.same_project_name("proj", "PROJ"));
         assert_eq!(f.ws.project_path("PROJ").unwrap(), f.home.join("work/proj-b"), "fs.* and sessions find it too");
-        assert_eq!(f.ws.fs_list("PROJ/.git").unwrap().entries.len(), 0);
+        assert_eq!(f.ws.fs_list("PROJ/.git").await.unwrap().entries.len(), 0);
         // 反过来：根目录里已有的文件夹挡住大小写不同的关联名
         f.ws.create("Folder", false, None).await.unwrap();
         assert_eq!(code_of(f.ws.link("~/work/proj-a", Some("FOLDER")).await), ErrorCode::Exists);
@@ -4207,7 +6354,7 @@ mod tests {
         std::fs::rename(f.home.join(".config/nvim"), f.home.join(".config/nvim.real")).unwrap();
         std::os::unix::fs::symlink(f.home.join(".config/nvim.real"), f.home.join(".config/nvim")).unwrap();
         assert_eq!(code_of(f.ws.link("~/.config/nvim/lua", Some("lua")).await), ErrorCode::Forbidden);
-        assert_eq!(f.ws.ignored_link_roots().len(), 1);
+        assert_eq!(f.ws.ignored_link_roots().await.len(), 1);
         // 配置没变的重载不改变判定
         f.config.reload().unwrap();
         assert_eq!(code_of(f.ws.link("~/.config/nvim/lua", Some("lua")).await), ErrorCode::Forbidden);
@@ -4215,7 +6362,7 @@ mod tests {
         std::fs::remove_file(f.home.join(".config/nvim")).unwrap();
         std::fs::rename(f.home.join(".config/nvim.real"), f.home.join(".config/nvim")).unwrap();
         assert_eq!(f.ws.link("~/.config/nvim/lua", Some("lua")).await.unwrap().name, "lua");
-        assert!(f.ws.ignored_link_roots().is_empty());
+        assert!(f.ws.ignored_link_roots().await.is_empty());
         // 改成写真实路径的另一项也行
         assert_eq!(code_of(f.ws.link("~/.config/other", Some("o")).await), ErrorCode::Forbidden);
     }
@@ -4243,14 +6390,14 @@ mod tests {
         assert_eq!(code_of(f.ws.fs_read("cargo/credentials.toml", None).await), ErrorCode::NotFound);
         // 范围里也没有 `.cargo`，被忽略的项有原因
         assert_eq!(f.ws.browse(None, false).await.unwrap().roots, vec![f.home.to_string_lossy()]);
-        let ignored = f.ws.ignored_link_roots();
+        let ignored = f.ws.ignored_link_roots().await;
         assert_eq!(ignored.len(), 1);
         assert!(ignored[0].1.contains("symbolic link") && ignored[0].1.contains("write the real path"), "{ignored:?}");
         // 要放行就写真实路径
         crate::config::set_value(&f.paths, "workspace.link_roots", "[\"~\", \"~/.cargo\"]").unwrap();
         f.config.reload().unwrap();
         assert_eq!(f.ws.link("~/.cargo", Some("cargo")).await.unwrap().name, "cargo");
-        assert!(f.ws.ignored_link_roots().is_empty());
+        assert!(f.ws.ignored_link_roots().await.is_empty());
     }
 
     /// 范围：`shared` 是指向 `~` 的符号链接，配置热加载成 `["~/work", "~/work/shared"]`：
@@ -4269,7 +6416,7 @@ mod tests {
         assert_eq!(code_of(f.ws.browse(Some("~/Documents"), false).await), ErrorCode::Forbidden);
         assert_eq!(f.ws.browse(None, false).await.unwrap().roots, vec![f.home.join("work").to_string_lossy()]);
         assert_eq!(f.ws.link("~/work/proj-a", None).await.unwrap().name, "proj-a");
-        assert_eq!(f.ws.ignored_link_roots().len(), 1);
+        assert_eq!(f.ws.ignored_link_roots().await.len(), 1);
     }
 
     /// `~/code -> ~/real-code`：root 是指向普通目录的链接 → 整项忽略，原因是「请写真实路径」。
@@ -4280,7 +6427,7 @@ mod tests {
             std::os::unix::fs::symlink(home.join("real-code"), home.join("code")).unwrap();
         })
         .await;
-        let ignored = f.ws.ignored_link_roots();
+        let ignored = f.ws.ignored_link_roots().await;
         assert_eq!(ignored.len(), 1, "{ignored:?}");
         assert!(ignored[0].1.contains("real-code") && ignored[0].1.contains("write the real path"), "{ignored:?}");
         assert_eq!(code_of(f.ws.browse(None, false).await), ErrorCode::Forbidden);
@@ -4289,7 +6436,7 @@ mod tests {
         crate::config::set_value(&f.paths, "workspace.link_roots", "[\"~/real-code\"]").unwrap();
         f.config.reload().unwrap();
         assert_eq!(f.ws.link("~/real-code/app", None).await.unwrap().name, "app");
-        assert!(f.ws.ignored_link_roots().is_empty());
+        assert!(f.ws.ignored_link_roots().await.is_empty());
     }
 
     /// HOME 本身在符号链接后面：`~` 按 canonical 的 HOME 展开，`["~"]` 照常可用，也不 warn；
@@ -4304,7 +6451,7 @@ mod tests {
         env.insert("HOME".into(), via.to_string_lossy().into_owned());
         let ws =
             Workspace::new(&f.root, f.config.clone(), f.store.clone(), Clients::new(), Arc::new(env)).await.unwrap();
-        assert!(ws.ignored_link_roots().is_empty(), "{:?}", ws.ignored_link_roots());
+        assert!(ws.ignored_link_roots().await.is_empty(), "{:?}", ws.ignored_link_roots().await);
         assert_eq!(ws.browse(None, false).await.unwrap().roots, vec![f.home.to_string_lossy()]);
         assert_eq!(ws.link("~/work/proj-a", None).await.unwrap().path, f.home.join("work/proj-a").to_string_lossy());
         assert_eq!(ws.link(&format!("{}/work/proj-b", via.display()), None).await.unwrap().name, "proj-b");
@@ -4336,7 +6483,7 @@ mod tests {
             let roots = serde_json::to_string(&[&written]).unwrap();
             crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
             f.config.reload().unwrap();
-            assert!(f.ws.ignored_link_roots().is_empty(), "{written}: {:?}", f.ws.ignored_link_roots());
+            assert!(f.ws.ignored_link_roots().await.is_empty(), "{written}: {:?}", f.ws.ignored_link_roots().await);
             let r = f.ws.browse(None, false).await.unwrap_or_else(|e| panic!("{written}: {e:?}"));
             assert_eq!(r.roots, vec![real.to_string_lossy().into_owned()], "{written}");
             if real == external {
@@ -4439,7 +6586,7 @@ mod tests {
             std::fs::remove_file(&sub).unwrap();
             std::fs::create_dir_all(&sub).unwrap();
             std::fs::write(&target, "inside").unwrap();
-            let listed = f.ws.fs_list(&format!("{project}/sub"));
+            let listed = f.ws.fs_list(&format!("{project}/sub")).await;
             drop(guard);
             let r = read.map(|r| r.text);
             assert!(
@@ -4456,7 +6603,7 @@ mod tests {
             std::fs::create_dir_all(&sub).unwrap();
             std::fs::write(&target, "inside").unwrap();
             assert_eq!(f.ws.fs_read(&format!("{project}/sub/a.txt"), None).await.unwrap().text, "inside");
-            assert_eq!(f.ws.fs_list(&format!("{project}/sub")).unwrap().entries[0].name, "a.txt");
+            assert_eq!(f.ws.fs_list(&format!("{project}/sub")).await.unwrap().entries[0].name, "a.txt");
         }
     }
 
@@ -4534,7 +6681,7 @@ mod tests {
         drop(guard);
         assert_eq!(r.unwrap().text, "same inode, two names");
         // 列目录不受影响
-        assert!(f.ws.fs_list("proj-a").unwrap().entries.iter().any(|e| e.name == "hl.txt"));
+        assert!(f.ws.fs_list("proj-a").await.unwrap().entries.iter().any(|e| e.name == "hl.txt"));
     }
 
     // ===================================================================== 词法范围与大小写 / NFC、目录身份、firmlink、HOME 固定
@@ -4542,7 +6689,7 @@ mod tests {
     /// `link` 和 `browse` 对同一个路径的回答（错误码 + 消息）。
     type Answers = [(Option<ErrorCode>, String); 2];
 
-    async fn answers(ws: &Workspace, p: &str) -> Answers {
+    async fn answers(ws: &Arc<Workspace>, p: &str) -> Answers {
         let l = ws.link(p, Some("probe")).await.unwrap_err();
         let b = ws.browse(Some(p), true).await.unwrap_err();
         [(l.stable_code(), l.message), (b.stable_code(), b.message)]
@@ -4631,8 +6778,8 @@ mod tests {
         if !volume_is_case_insensitive(&f.home) {
             return; // 区分大小写的卷上 `~/WORK` 就是另一个（不存在的）目录
         }
-        assert!(f.ws.ignored_link_roots().is_empty(), "{:?}", f.ws.ignored_link_roots());
-        assert!(f.ws.link_roots_report().is_empty(), "{:?}", f.ws.link_roots_report());
+        assert!(f.ws.ignored_link_roots().await.is_empty(), "{:?}", f.ws.ignored_link_roots().await);
+        assert!(f.ws.link_roots_report().await.is_empty(), "{:?}", f.ws.link_roots_report().await);
         let r = f.ws.browse(None, false).await.unwrap();
         assert_eq!(r.roots, vec![f.home.join("work").to_string_lossy().into_owned()], "the real spelling on disk");
         // 用户写 `~/WORK/…` 和 `~/work/…` 都行
@@ -4655,7 +6802,7 @@ mod tests {
         if std::fs::symlink_metadata(f.home.join(nfc_name)).is_err() {
             return; // 这个文件系统把 NFC 和 NFD 当作两个名字（Linux）
         }
-        assert!(f.ws.link_roots_report().is_empty(), "{:?}", f.ws.link_roots_report());
+        assert!(f.ws.link_roots_report().await.is_empty(), "{:?}", f.ws.link_roots_report().await);
         let r = f.ws.browse(None, false).await.unwrap();
         assert_eq!(r.roots.len(), 1);
         assert_eq!(nfc(&r.roots[0]), nfc(&f.home.join(nfc_name).to_string_lossy()));
@@ -4678,12 +6825,12 @@ mod tests {
             assert!(!e.message.contains("real-code"), "the link target stays out of the client message: {}", e.message);
         }
         // 完整的原因（本机管理员看）：被忽略的有真实路径，不存在的也在报告里
-        let report = f.ws.link_roots_report();
+        let report = f.ws.link_roots_report().await;
         assert_eq!(report.len(), 2, "{report:?}");
         assert!(!report[0].missing && report[0].reason.contains("real-code"), "{report:?}");
         assert!(report[1].missing && report[1].entry == "~/nope", "{report:?}");
         // `ignored_link_roots` 只含确实被忽略的（warn 用）
-        assert_eq!(f.ws.ignored_link_roots().len(), 1);
+        assert_eq!(f.ws.ignored_link_roots().await.len(), 1);
     }
 
     /// 「在里面 / 包含」按 `(dev, ino)` 沿祖先链判断。用 `<base>/alias -> <base>/sys` 造出同一个目录的另一种写法，
@@ -4700,7 +6847,10 @@ mod tests {
         std::os::unix::fs::symlink(base.join("sys"), base.join("alias")).unwrap();
         let ctx = |root: PathBuf, data: PathBuf| {
             let mut c = LinkCtx {
+                unresponsive_roots: Vec::new(),
                 roots: LinkRoots { raw: vec![base.clone()], canon: vec![base.clone()] },
+                scratch_roots: Vec::new(),
+                scratch_ids: Identities::default(),
                 workspace_roots: vec![root.clone()],
                 data: data.clone(),
                 data_lexical: data,
@@ -4712,7 +6862,8 @@ mod tests {
                 linked: vec![],
                 case_insensitive: false,
             };
-            c.refresh_identities();
+            let ids = c.workspace_roots.iter().map(|p| Identities::of(p)).collect();
+            c.refresh_identities(ids);
             c
         };
         let c = ctx(base.join("sys/home/me/anycon"), base.join("sys/home/me/.anycon"));
@@ -4778,7 +6929,7 @@ mod tests {
         let roots = serde_json::to_string(&[fl_home.join("work").to_string_lossy()]).unwrap();
         crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
         f.config.reload().unwrap();
-        assert!(f.ws.link_roots_report().is_empty(), "{:?}", f.ws.link_roots_report());
+        assert!(f.ws.link_roots_report().await.is_empty(), "{:?}", f.ws.link_roots_report().await);
         assert_eq!(f.ws.browse(None, false).await.unwrap().roots, vec![f.home.join("work").to_string_lossy()]);
         // 两种写法的请求都能关联，登记的是 canonical 路径
         let p = f.ws.link(&format!("{}/work/proj-a", fl_home.display()), None).await.unwrap();
@@ -4842,7 +6993,7 @@ mod tests {
         let ws =
             Workspace::new(&f.root, f.config.clone(), f.store.clone(), Clients::new(), Arc::new(env)).await.unwrap();
         let denied = f.home.join("Library/LaunchAgents");
-        assert!(ws.link_roots_report().is_empty(), "{:?}", ws.link_roots_report());
+        assert!(ws.link_roots_report().await.is_empty(), "{:?}", ws.link_roots_report().await);
         assert_eq!(code_of(ws.link(&denied.to_string_lossy(), Some("la")).await), ErrorCode::Forbidden);
         assert_eq!(code_of(ws.link("~/Library/LaunchAgents", Some("la")).await), ErrorCode::Forbidden);
         // 运行中把 HOME 这个链接改指向上一级（f.base）
@@ -4856,7 +7007,7 @@ mod tests {
             ErrorCode::Forbidden
         );
         // `~` 开头的项被忽略并说明原因；绝对写法的项不受影响
-        let report = ws.link_roots_report();
+        let report = ws.link_roots_report().await;
         assert_eq!(report.len(), 1, "{report:?}");
         assert_eq!(report[0].entry, "~");
         assert!(report[0].reason.contains("HOME") && report[0].reason.contains("restart"), "{report:?}");
@@ -4911,6 +7062,1549 @@ mod tests {
         Some(p.to_string_lossy().into_owned())
     }
 
+    async fn wait_root(ws: &Workspace, idx: usize, state: RootState) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while ws.roots[idx].state() != state {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn wait_change(rx: &mut mpsc::UnboundedReceiver<RpcNotification>, name: &str, added: bool) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let n = rx.recv().await.unwrap();
+                if n.method != methods::WORKSPACE_CHANGED {
+                    continue;
+                }
+                let change: WorkspaceChanged = serde_json::from_value(n.params).unwrap();
+                if (if added { &change.added } else { &change.removed }).iter().any(|n| n == name) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_uncreatable_primary_starts_and_is_picked_up_without_restart() {
+        let mut f = fixture().await;
+        let blocker = f.root.parent().unwrap().join("blocker");
+        std::fs::write(&blocker, "file").unwrap();
+        let root = blocker.join("ws");
+        let ws = Workspace::new(&root, f.ws.config.clone(), f.ws.store.clone(), f.ws.clients.clone(), f.ws.env.clone())
+            .await
+            .unwrap();
+        assert_eq!(ws.roots()[0].state(), RootState::Missing);
+        assert!(!ws.roots_info()[0].available);
+        let doctor = crate::doctor::running_root_check(&ws, &ws.roots()[0]).await;
+        assert!(!doctor.ok && doctor.detail.contains("missing"));
+        assert!(doctor.fix.unwrap().contains("automatically, no restart"));
+        assert!(tokio::time::timeout(Duration::from_secs(1), ws.list(&HashMap::new()))
+            .await
+            .unwrap()
+            .projects
+            .is_empty());
+        ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _guard = ws.spawn_watcher().unwrap();
+        std::fs::remove_file(&blocker).unwrap();
+        std::fs::create_dir_all(root.join("returned")).unwrap();
+        wait_root(&ws, 0, RootState::Available).await;
+        wait_change(&mut f.rx, "returned", true).await;
+        assert!(root.join(TRASH_DIR).is_dir());
+        assert!(root.join(SCRATCH_DIR).is_dir());
+        assert_eq!(names_of(&ws.list(&HashMap::new()).await), HashSet::from(["returned".into()]));
+    }
+
+    #[tokio::test]
+    async fn fallback_scratch_routes_files_and_cannot_be_promoted_or_linked() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let blocker = f.root.parent().unwrap().join("blocked");
+        std::fs::write(&blocker, "file").unwrap();
+        let ws = Workspace::new(&blocker.join("ws"), f.config.clone(), f.store.clone(), Clients::new(), f.env.clone())
+            .await
+            .unwrap();
+        let path = ws.new_scratch("sess_fallback").await.unwrap();
+        assert_eq!(path, f.paths.fallback_scratch().join("sess_fallback"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(ws.fallback_scratch()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        std::fs::write(path.join("file"), "on system disk").unwrap();
+        assert_eq!(ws.fs_read(".scratch/sess_fallback/file", None).await.unwrap().text, "on system disk");
+        assert_eq!(ws.resolve_rel(".scratch/sess_fallback/file").unwrap(), path.join("file"));
+        assert!(ws.fs_list(".scratch/sess_fallback").await.unwrap().entries.iter().any(|entry| entry.name == "file"));
+        assert!(ws.fs_list(".scratch").await.is_err());
+        let error = ws.promote_scratch("sess_fallback", "project").await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("scratch_on_fallback"));
+        let outside = f.home.join("outside");
+        std::fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, path.join("escape")).unwrap();
+        assert_eq!(
+            ws.fs_read(".scratch/sess_fallback/escape", None).await.unwrap_err().stable_code(),
+            Some(ErrorCode::Forbidden)
+        );
+        let base = ws.fallback_scratch();
+        assert!(ws.link(base.to_str().unwrap(), None).await.is_err());
+        assert_eq!(ws.link(path.to_str().unwrap(), None).await.unwrap_err().stable_code(), Some(ErrorCode::Invalid));
+        let ctx = ws.link_ctx_lenient_async().await;
+        assert_eq!(ctx.project_name(&path), None);
+        assert!(ctx.block_of(&base).is_some());
+        ws.remove_scratch("sess_fallback").await;
+        assert!(!path.exists());
+        for id in ["", "..", "../escape", "a/b", "a\\b"] {
+            assert!(ws.scratch_path(id).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn scratch_creation_falls_back_on_timeout_but_resume_keeps_its_side() {
+        let f = fixture().await;
+        let old = f.ws.new_scratch("sess_old").await.unwrap();
+        assert_eq!(old, f.root.join(SCRATCH_DIR).join("sess_old"));
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(100));
+        let hang = f.ws.gate.hang_for_test(&f.root);
+        let fallback = f.ws.new_scratch("sess_new").await.unwrap();
+        assert_eq!(fallback, f.ws.fallback_scratch().join("sess_new"));
+        assert!(f.ws.gate.is_down(&f.root));
+        let calls = hang.entered_for_test();
+        f.ws.new_scratch("sess_another").await.unwrap();
+        assert_eq!(hang.entered_for_test(), calls);
+        let error = f.ws.ensure_scratch("sess_old").await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert!(!f.ws.fallback_scratch().join("sess_old").exists());
+        assert_eq!(f.ws.ensure_scratch("sess_new").await.unwrap(), fallback);
+        drop(hang);
+        let away = f.root.with_file_name("away");
+        std::fs::rename(&f.root, away).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while f.ws.gate.is_down(&f.root) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        f.ws.probe_root(0).await;
+        let error = f.ws.ensure_scratch("sess_old").await.unwrap_err();
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("root_unavailable"));
+        assert!(!f.ws.fallback_scratch().join("sess_old").exists());
+    }
+
+    #[tokio::test]
+    async fn startup_timeouts_do_not_prevent_starting_or_recovery() {
+        let f = fixture().await;
+        let gate = Arc::new(DiskGate::default());
+        gate.set_timeout_for_test(Duration::from_millis(50));
+        let hang = gate.hang_for_test(&f.root);
+        let ws = Workspace::new_with_gate(
+            &f.root,
+            f.ws.config.clone(),
+            f.ws.store.clone(),
+            f.ws.clients.clone(),
+            f.ws.env.clone(),
+            gate,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws.roots()[0].state(), RootState::NotResponding);
+        assert!(!ws.roots_info()[0].available);
+        ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _guard = ws.spawn_watcher().unwrap();
+        drop(hang);
+        wait_root(&ws, 0, RootState::Available).await;
+    }
+
+    #[tokio::test]
+    async fn losing_and_returning_a_root_removes_and_adds_its_projects() {
+        let mut m = multi_fixture().await;
+        std::fs::create_dir_all(m.ext1.join("returning")).unwrap();
+        m.f.ws.rescan_and_notify().await;
+        drain(&mut m.f.rx, methods::WORKSPACE_CHANGED);
+        m.f.ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _guard = m.f.ws.spawn_watcher().unwrap();
+        let away = m.ext1.with_file_name("away");
+        std::fs::rename(&m.ext1, &away).unwrap();
+        // node.info 仅读状态，目录的变化要到扫描时才生效。
+        assert!(m.f.ws.roots_info()[1].available);
+        m.f.ws.rescan_and_notify().await;
+        assert_eq!(m.f.ws.roots()[1].state(), RootState::Missing);
+        wait_change(&mut m.f.rx, "returning", false).await;
+        let error = m.f.ws.project_path("returning").unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::NotFound));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("root_unavailable"));
+        std::fs::rename(&away, &m.ext1).unwrap();
+        wait_root(&m.f.ws, 1, RootState::Available).await;
+        wait_change(&mut m.f.rx, "returning", true).await;
+        assert!(m.f.ws.project_path("returning").is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_root_returning_before_the_monitor_rescans_still_emits_removed_then_added() {
+        let mut f = fixture().await;
+        std::fs::create_dir(f.root.join("quick-return")).unwrap();
+        f.ws.rescan_and_notify().await;
+        drain(&mut f.rx, methods::WORKSPACE_CHANGED);
+        let away = f.root.with_file_name("away");
+        std::fs::rename(&f.root, &away).unwrap();
+        assert!(f.ws.list(&HashMap::new()).await.projects.is_empty());
+        assert_eq!(f.ws.roots()[0].state(), RootState::Missing);
+        std::fs::rename(&away, &f.root).unwrap();
+        f.ws.probe_root(0).await;
+        f.ws.rescan_and_notify().await;
+        let changes = drain(&mut f.rx, methods::WORKSPACE_CHANGED);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].removed, vec!["quick-return"]);
+        assert_eq!(changes[1].added, vec!["quick-return"]);
+        assert!(changes.iter().all(|c| c.updated.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn availability_changes_are_broadcast_even_for_an_empty_root() {
+        let mut f = fixture().await;
+        f.ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _guard = f.ws.spawn_watcher().unwrap();
+        let away = f.root.with_file_name("away");
+        std::fs::rename(&f.root, &away).unwrap();
+        f.ws.rescan_and_notify().await;
+        let change = next_changed(&mut f.rx, methods::WORKSPACE_CHANGED, Duration::from_secs(3)).await.unwrap();
+        let change: WorkspaceChanged = serde_json::from_value(change.params).unwrap();
+        assert!(change.added.is_empty() && change.removed.is_empty());
+        assert_eq!(f.ws.roots()[0].state(), RootState::Missing);
+        std::fs::rename(&away, &f.root).unwrap();
+        wait_root(&f.ws, 0, RootState::Available).await;
+        assert!(next_changed(&mut f.rx, methods::WORKSPACE_CHANGED, Duration::from_secs(3)).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_returning_root_with_a_different_canonical_path_is_rejected_until_restart() {
+        let m = multi_fixture().await;
+        m.f.ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _guard = m.f.ws.spawn_watcher().unwrap();
+        std::os::unix::fs::symlink(&m.ext1, &m.gone).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while m.f.ws.roots()[2].rejection().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(m.f.ws.roots()[2].state(), RootState::Missing);
+        let doctor = crate::doctor::running_root_check(&m.f.ws, &m.f.ws.roots()[2]).await;
+        assert!(!doctor.ok && doctor.detail.contains("differs from fixed root"));
+        assert!(doctor.fix.unwrap().contains("restart"));
+        std::fs::remove_file(&m.gone).unwrap();
+        std::fs::create_dir_all(m.gone.join("fixed")).unwrap();
+        // 拒绝原因固定到重启，不能在配置改变之后悄悄放行。
+        m.f.ws.probe_root(2).await;
+        assert_eq!(m.f.ws.roots()[2].state(), RootState::Missing);
+    }
+
+    #[tokio::test]
+    async fn a_hung_root_is_isolated_until_the_blocking_operation_returns() {
+        let mut m = multi_fixture().await;
+        std::fs::create_dir_all(m.ext1.join("hung")).unwrap();
+        std::fs::create_dir_all(m.ext2.join("healthy")).unwrap();
+        m.f.ws.rescan_and_notify().await;
+        drain(&mut m.f.rx, methods::WORKSPACE_CHANGED);
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(100));
+        m.f.ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _guard = m.f.ws.spawn_watcher().unwrap();
+        let hang = m.f.ws.gate.hang_for_test(&m.ext1);
+        let list = tokio::time::timeout(Duration::from_secs(1), m.f.ws.list(&HashMap::new())).await.unwrap();
+        assert_eq!(names_of(&list), HashSet::from(["healthy".into()]));
+        wait_root(&m.f.ws, 1, RootState::NotResponding).await;
+        wait_change(&mut m.f.rx, "hung", false).await;
+        let count = m.f.ws.gate.stuck_count_for_test(&m.ext1);
+        assert!(count > 0);
+        let ws = m.f.ws.clone();
+        let info = tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking(move || ws.roots_info()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!info[1].available);
+        let doctor = tokio::time::timeout(
+            Duration::from_secs(3),
+            crate::doctor::running_root_check(&m.f.ws, &m.f.ws.roots()[1]),
+        )
+        .await
+        .unwrap();
+        assert!(!doctor.ok && doctor.detail.contains("not responding"));
+        assert!(doctor.fix.unwrap().contains("automatically, no restart"));
+        for _ in 0..3 {
+            let list = tokio::time::timeout(Duration::from_secs(3), m.f.ws.list(&HashMap::new())).await.unwrap();
+            assert!(list.projects.iter().any(|p| p.name == "healthy"));
+        }
+        assert_eq!(m.f.ws.gate.stuck_count_for_test(&m.ext1), count);
+        let ctx = m.f.ws.link_ctx_lenient();
+        assert_eq!(ctx.root_ids[1], Identities::default());
+        assert!(ctx.root_ids[0].me.is_some());
+        for error in [m.f.ws.project_path("hung").unwrap_err(), m.f.ws.fs_list("hung").await.unwrap_err()] {
+            assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+            assert_eq!(error.data.unwrap().reason.as_deref(), Some("disk_not_responding"));
+        }
+        drop(hang);
+        wait_root(&m.f.ws, 1, RootState::Available).await;
+        wait_change(&mut m.f.rx, "hung", true).await;
+        assert!(names_of(&m.f.ws.list(&HashMap::new()).await).contains("hung"));
+    }
+
+    #[tokio::test]
+    async fn project_uses_the_available_root_even_before_its_next_scan() {
+        let m = multi_fixture().await;
+        m.f.ws.create("shared", false, None).await.unwrap();
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = m.f.ws.gate.hang_for_test(&m.f.root);
+        assert!(m.f.ws.list(&HashMap::new()).await.projects.is_empty());
+        assert_eq!(m.f.ws.roots()[0].state(), RootState::NotResponding);
+        // 还没有扫描过的新目录不能被旧根里记住的同名项目挡住。
+        std::fs::create_dir(m.ext1.join("shared")).unwrap();
+        let project = m.f.ws.project("shared", 0).await.unwrap();
+        assert_eq!(project.root, some(&m.ext1));
+        assert_eq!(m.f.ws.gate.stuck_count_for_test(&m.f.root), 1);
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn git_metadata_uses_its_cache_and_starts_no_computation_while_down() {
+        let f = fixture().await;
+        let path = f.root.join("repo");
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+        let meta = GitMeta { branch: Some("cached".into()), dirty: false, remote: None, worktree_ready: false };
+        f.ws.git.cache.lock().unwrap().insert(path.clone(), (Instant::now(), meta));
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = f.ws.gate.hang_for_test(&f.root);
+        assert!(f.ws.gate.run(&f.root, || ()).await.is_err());
+        let (meta, pending) = f.ws.git.get("repo", &path, &f.root).await;
+        assert_eq!(meta.unwrap().branch.as_deref(), Some("cached"));
+        assert!(!pending);
+        let (meta, pending) = f.ws.git.get("other", &f.root.join("other"), &f.root).await;
+        assert!(meta.is_none() && !pending);
+        assert!(f.ws.git.inflight.lock().unwrap().is_empty());
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn a_hung_linked_directory_is_missing_without_reporting_a_problem() {
+        let f = link_fixture(r#"["~"]"#).await;
+        f.ws.link("~/work/proj-a", Some("linked")).await.unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        f.ws.set_problem_hook(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        }));
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(50));
+        let path = f.home.join("work/proj-a");
+        let hang = f.ws.gate.hang_for_test(&path);
+        let list = f.ws.list(&HashMap::new()).await;
+        let project = list.projects.iter().find(|p| p.name == "linked").unwrap();
+        assert!(project.missing && project.git.is_none() && !project.git_pending);
+        assert_eq!(project.modified_at_ms, 0);
+        assert!(f.ws.project("linked", 0).await.unwrap().missing);
+        for error in [
+            f.ws.fs_read("linked/f.txt", None).await.unwrap_err(),
+            f.ws.browse(path.to_str(), false).await.unwrap_err(),
+            f.ws.browse(Some("~/work/other/../proj-a"), false).await.unwrap_err(),
+        ] {
+            assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+            assert_eq!(error.data.unwrap().reason.as_deref(), Some("disk_not_responding"));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        let error = f.ws.project_path("linked").unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn browse_rejects_unexpandable_paths_before_checking_disk_state() {
+        let f = fixture().await;
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let _hang = f.ws.gate.hang_for_test(&f.root);
+        assert!(f.ws.gate.run(&f.root, || ()).await.is_err());
+        for path in ["relative/path", "~another-user/project"] {
+            let error = f.ws.browse(Some(path), false).await.unwrap_err();
+            assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+            assert!(error.data.as_ref().is_none_or(|data| data.reason.is_none()));
+        }
+        assert_eq!(f.ws.gate.stuck_count_for_test(&f.root), 1);
+    }
+
+    #[tokio::test]
+    async fn browse_timeout_does_not_mark_the_selected_link_root_down() {
+        let f = link_fixture("[]").await;
+        let missing = f.home.join("unmounted");
+        let target = f.home.join("work/proj-a");
+        let roots = serde_json::to_string(&[&missing, &target]).unwrap();
+        crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
+        f.config.reload().unwrap();
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = f.ws.gate.hang_untracked_for_test(&target);
+        let error = f.ws.browse(None, false).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert!(error.message.contains(target.to_str().unwrap()));
+        assert_eq!(f.ws.gate.stuck_count_for_test(&target), 0);
+        assert!(f.ws.roots_info()[0].available);
+        assert_eq!(f.ws.gate.stuck_count_for_test(&missing), 0);
+        drop(hang);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "attaches and force-detaches a real macOS disk image"]
+    async fn an_external_disk_image_can_disappear_and_return_at_the_same_mountpoint() {
+        fn hdiutil(args: &[&OsStr]) -> std::io::Result<()> {
+            let mut child =
+                std::process::Command::new("hdiutil").args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return if status.success() { Ok(()) } else { Err(std::io::Error::other("hdiutil failed")) };
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "hdiutil timed out"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        struct Mount(PathBuf);
+        impl Drop for Mount {
+            fn drop(&mut self) {
+                let _ = hdiutil(&[OsStr::new("detach"), OsStr::new("-force"), self.0.as_os_str()]);
+            }
+        }
+        let mut f = fixture().await;
+        let image = f._d.path().join("disk.dmg");
+        let mountpoint = f._d.path().join("mount");
+        std::fs::create_dir(&mountpoint).unwrap();
+        hdiutil(&[
+            OsStr::new("create"),
+            OsStr::new("-size"),
+            OsStr::new("32m"),
+            OsStr::new("-fs"),
+            OsStr::new("HFS+"),
+            OsStr::new("-volname"),
+            OsStr::new("AnyconDiskGate"),
+            image.as_os_str(),
+        ])
+        .unwrap();
+        let _mount = Mount(mountpoint.clone());
+        let attach = || {
+            hdiutil(&[
+                OsStr::new("attach"),
+                OsStr::new("-nobrowse"),
+                OsStr::new("-mountpoint"),
+                mountpoint.as_os_str(),
+                image.as_os_str(),
+            ])
+            .unwrap()
+        };
+        attach();
+        let root = mountpoint.join("ws");
+        let ws = Workspace::new(&root, f.ws.config.clone(), f.ws.store.clone(), f.ws.clients.clone(), f.ws.env.clone())
+            .await
+            .unwrap();
+        ws.set_probe_interval_for_test(Duration::from_millis(100));
+        let _watch = ws.spawn_watcher().unwrap();
+        std::fs::create_dir(root.join("project")).unwrap();
+        ws.rescan_and_notify().await;
+        drain(&mut f.rx, methods::WORKSPACE_CHANGED);
+        hdiutil(&[OsStr::new("detach"), OsStr::new("-force"), mountpoint.as_os_str()]).unwrap();
+        let list = tokio::time::timeout(Duration::from_secs(2), ws.list(&HashMap::new())).await.unwrap();
+        assert!(list.projects.is_empty());
+        assert_eq!(ws.roots()[0].state(), RootState::Missing);
+        attach();
+        wait_root(&ws, 0, RootState::Available).await;
+        wait_change(&mut f.rx, "project", true).await;
+    }
+
+    #[tokio::test]
+    async fn fs_reads_only_the_root_remembered_by_the_scan() {
+        let m = multi_fixture().await;
+        std::fs::create_dir(m.ext1.join("target")).unwrap();
+        std::fs::write(m.ext1.join("target/file"), "healthy").unwrap();
+        m.f.ws.rescan_and_notify().await;
+        *m.f.ws.test_lookups.lock().unwrap() = Some(Vec::new());
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = m.f.ws.gate.hang_for_test(&m.f.root);
+        assert_eq!(m.f.ws.fs_read("target/file", None).await.unwrap().text, "healthy");
+        m.f.ws.fs_list("target").await.unwrap();
+        let lookups = m.f.ws.test_lookups.lock().unwrap().take().unwrap();
+        assert!(!lookups.is_empty());
+        assert!(lookups.iter().all(|path| *path == m.ext1), "{lookups:?}");
+        assert_eq!(m.f.ws.gate.stuck_count_for_test(&m.f.root), 0);
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn fs_unknown_names_search_each_root_under_its_own_gate() {
+        let m = multi_fixture().await;
+        std::fs::create_dir(m.ext1.join("unscanned")).unwrap();
+        std::fs::write(m.ext1.join("unscanned/file"), "healthy").unwrap();
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = m.f.ws.gate.hang_for_test(&m.f.root);
+        assert_eq!(m.f.ws.fs_read("unscanned/file", None).await.unwrap().text, "healthy");
+        assert!(m.f.ws.gate.is_down(&m.f.root));
+        assert!(!m.f.ws.gate.is_down(&m.ext1));
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn fs_read_fast_fails_and_trash_listing_skips_a_stalled_root() {
+        let m = multi_fixture().await;
+        std::fs::create_dir(m.ext1.join("hung")).unwrap();
+        std::fs::write(m.ext1.join("hung/file"), "x").unwrap();
+        m.f.ws.rescan_and_notify().await;
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = m.f.ws.gate.hang_for_test(&m.ext1);
+        let error = m.f.ws.fs_read("hung/file", None).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        let count = m.f.ws.gate.stuck_count_for_test(&m.ext1);
+        let error =
+            tokio::time::timeout(Duration::from_secs(3), m.f.ws.fs_read("hung/file", None)).await.unwrap().unwrap_err();
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("disk_not_responding"));
+        tokio::time::timeout(Duration::from_secs(3), m.f.ws.trash_list()).await.unwrap();
+        assert_eq!(m.f.ws.gate.stuck_count_for_test(&m.ext1), count);
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn file_content_timeout_does_not_mark_the_root_down() {
+        let f = fixture().await;
+        f.ws.create("p", false, None).await.unwrap();
+        std::fs::write(f.root.join("p/file"), "x").unwrap();
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = f.ws.gate.hang_untracked_for_test(&f.root);
+        let error = f.ws.fs_read("p/file", None).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert!(!f.ws.gate.is_down(&f.root));
+        assert_eq!(f.ws.roots()[0].state(), RootState::Available);
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn trash_sizes_are_bounded_and_cleanup_never_computes_them() {
+        let f = fixture().await;
+        let old = now_ms() - 40 * 86_400_000;
+        let id = format!("old-{}", fmt_compact(old));
+        let path = f.root.join(TRASH_DIR).join(&id);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("file"), "x").unwrap();
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = f.ws.gate.hang_untracked_for_test(&path);
+        let entries = tokio::time::timeout(Duration::from_secs(3), f.ws.trash_list()).await.unwrap();
+        assert_eq!(entries[0].bytes, 0);
+        assert!(!f.ws.gate.is_down(&f.root));
+        let entered = hang.entered_for_test();
+        assert_eq!(entered, 1);
+        assert_eq!(f.ws.cleanup_trash().await, 0);
+        // 只有一次大小统计和一次有界 purge；清理没有再做大小统计。
+        assert_eq!(hang.entered_for_test(), entered + 1);
+        drop(hang);
+        assert_eq!(f.ws.cleanup_trash().await, 1);
+    }
+
+    #[tokio::test]
+    async fn stalled_link_roots_do_not_poison_other_locations_or_report_problems() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let nas = f.base.join("NAS");
+        std::fs::create_dir_all(nas.join("project")).unwrap();
+        let roots = serde_json::to_string(&[&f.home, &nas]).unwrap();
+        crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
+        f.config.reload().unwrap();
+        f.ws.link("~/work/proj-a", Some("local")).await.unwrap();
+        f.ws.link(nas.join("project").to_str().unwrap(), Some("nas")).await.unwrap();
+        // 先在无盘闸隔离的状态下检查，防止 is_down 掩盖同步筛选遗漏。
+        *f.ws.test_sync_link_roots.lock().unwrap() = Some(Vec::new());
+        assert!(f.ws.project_path("local").is_ok());
+        let judged = f.ws.test_sync_link_roots.lock().unwrap().take().unwrap();
+        assert_eq!(judged, vec![f.home.to_string_lossy().into_owned()]);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        f.ws.set_problem_hook(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        }));
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = f.ws.gate.hang_for_test(&nas);
+        let list = f.ws.list(&HashMap::new()).await;
+        assert!(!list.projects.iter().find(|p| p.name == "local").unwrap().missing);
+        assert!(list.projects.iter().find(|p| p.name == "nas").unwrap().missing);
+        assert!(f.ws.roots_info()[0].available);
+        assert!(f.ws.gate.is_down(&nas));
+        assert!(!f.ws.gate.is_down(&f.home));
+        assert!(!f.ws.gate.is_down(&f.home.join("work/proj-a")));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        // 未经盘闸的同步复核也不能判定无关范围；记录实际进入判定的配置项。
+        *f.ws.test_sync_link_roots.lock().unwrap() = Some(Vec::new());
+        assert!(f.ws.project_path("local").is_ok());
+        let judged = f.ws.test_sync_link_roots.lock().unwrap().take().unwrap();
+        assert_eq!(judged, vec![f.home.to_string_lossy().into_owned()]);
+        assert_eq!(f.ws.project_path("nas").unwrap_err().stable_code(), Some(ErrorCode::Busy));
+        f.ws.browse(Some("~/work"), false).await.unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn fork_temporary_directories_survive_not_responding_recovery() {
+        let f = fixture().await;
+        let fork = f.root.join(SCRATCH_DIR).join(".fork-active");
+        std::fs::create_dir(&fork).unwrap();
+        std::fs::write(fork.join("copy-in-progress"), "keep").unwrap();
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        f.ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _watch = f.ws.spawn_watcher().unwrap();
+        let hang = f.ws.gate.hang_for_test(&f.root);
+        f.ws.list(&HashMap::new()).await;
+        wait_root(&f.ws, 0, RootState::NotResponding).await;
+        drop(hang);
+        wait_root(&f.ws, 0, RootState::Available).await;
+        assert_eq!(std::fs::read_to_string(fork.join("copy-in-progress")).unwrap(), "keep");
+    }
+
+    #[tokio::test]
+    async fn unavailable_roots_keep_their_last_known_device_for_session_checks() {
+        let f = fixture().await;
+        f.ws.roots[0].runtime.write().unwrap().identities.me = Some((12345, 1));
+        f.ws.set_root_state(0, RootState::NotResponding);
+        assert_eq!(f.ws.check_loc("folder:p#12345:1", "folder:p#67890:2"), LocCheck::Different);
+    }
+
+    #[tokio::test]
+    async fn recovery_while_still_available_rescans_and_notifies() {
+        let mut f = fixture().await;
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        // 等初始扫描完成，再暂停 monitor 对盘闸事件的处理。
+        f.ws.availability_changed.store(true, Ordering::Relaxed);
+        let _watch = f.ws.spawn_watcher().unwrap();
+        next_changed(&mut f.rx, methods::WORKSPACE_CHANGED, Duration::from_secs(3)).await.unwrap();
+        let paused = f.ws.test_monitor_event_lock.lock().await;
+        let mut events = f.ws.gate.subscribe();
+        let hang = f.ws.gate.hang_for_test(&f.root);
+        assert!(f.ws.gate.run(&f.root, || ()).await.is_err());
+        assert_eq!(f.ws.roots[0].state(), RootState::Available);
+        drop(hang);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !matches!(events.recv().await.unwrap(), DiskEvent::Recovered(_)) {}
+        })
+        .await
+        .unwrap();
+        assert!(!f.ws.gate.is_down(&f.root));
+        drain(&mut f.rx, methods::WORKSPACE_CHANGED);
+        drop(paused);
+        // 快照没有变化，只有 Recovered 接线和强制通知都存在时才会收到空的 changed。
+        let change = next_changed(&mut f.rx, methods::WORKSPACE_CHANGED, Duration::from_secs(3)).await.unwrap();
+        let change: WorkspaceChanged = serde_json::from_value(change.params).unwrap();
+        assert!(change.added.is_empty() && change.removed.is_empty() && change.updated.is_empty());
+        assert_eq!(f.ws.roots[0].state(), RootState::Available);
+    }
+
+    #[tokio::test]
+    async fn startup_timeout_recovers_only_after_full_root_preparation() {
+        let f = fixture().await;
+        let root = f.root.with_file_name("unprepared");
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        let gate = Arc::new(DiskGate::default());
+        gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = gate.hang_for_test(&root);
+        let ws = Workspace::new_with_gate(
+            &root,
+            f.ws.config.clone(),
+            f.ws.store.clone(),
+            Clients::new(),
+            f.ws.env.clone(),
+            gate,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws.roots[0].state(), RootState::NotResponding);
+        assert!(!ws.roots[0].runtime.read().unwrap().prepared);
+        assert!(!root.join(TRASH_DIR).exists());
+        ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _watch = ws.spawn_watcher().unwrap();
+        drop(hang);
+        wait_root(&ws, 0, RootState::Available).await;
+        let device = {
+            let runtime = ws.roots[0].runtime.read().unwrap();
+            assert!(runtime.prepared);
+            runtime.identities.me.unwrap().0
+        };
+        assert!(ws.is_root_device(device));
+        assert!(root.join(TRASH_DIR).is_dir() && root.join(SCRATCH_DIR).is_dir());
+        assert_eq!(ws.ci(), f.ws.ci());
+        assert!(names_of(&ws.list(&HashMap::new()).await).contains("project"));
+    }
+
+    #[tokio::test]
+    async fn prepare_timeout_keeps_the_check_phase_canonical_path() {
+        let f = fixture().await;
+        let alias = f.root.with_file_name("alias");
+        std::os::unix::fs::symlink(&f.root, &alias).unwrap();
+        let gate = Arc::new(DiskGate::default());
+        gate.set_timeout_for_test(Duration::from_millis(30));
+        // 判断使用别名，只有已经得到 canonical 之后的准备阶段会命中注入器。
+        let hang = gate.hang_for_test(&f.root);
+        let ws = Workspace::new_with_gate(
+            &alias,
+            f.ws.config.clone(),
+            f.ws.store.clone(),
+            Clients::new(),
+            f.ws.env.clone(),
+            gate,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws.root(), f.root);
+        assert_eq!(ws.roots[0].state(), RootState::NotResponding);
+        let _watch = ws.spawn_watcher().unwrap();
+        drop(hang);
+        wait_root(&ws, 0, RootState::Available).await;
+        assert_eq!(ws.root(), f.root);
+        assert!(ws.roots[0].runtime.read().unwrap().prepared);
+        assert!(ws.roots[0].rejection().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_missing_root_probe_timeout_retries_full_preparation() {
+        let m = multi_fixture().await;
+        assert!(!m.f.ws.roots[2].runtime.read().unwrap().prepared);
+        std::fs::create_dir(&m.gone).unwrap();
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let hang = m.f.ws.gate.hang_for_test(&m.gone);
+        m.f.ws.probe_root(2).await;
+        assert_eq!(m.f.ws.roots[2].state(), RootState::NotResponding);
+        let _watch = m.f.ws.spawn_watcher().unwrap();
+        drop(hang);
+        wait_root(&m.f.ws, 2, RootState::Available).await;
+        assert!(m.gone.join(TRASH_DIR).is_dir());
+        let runtime = m.f.ws.roots[2].runtime.read().unwrap();
+        assert!(runtime.prepared && runtime.identities.me.is_some());
+    }
+
+    #[tokio::test]
+    async fn stalled_fork_cleanup_blocks_neither_startup_nor_other_root_recovery() {
+        let m = multi_fixture().await;
+        std::fs::create_dir(m.ext1.join("returning")).unwrap();
+        let leftover = m.f.root.join(SCRATCH_DIR).join(".fork-leftover");
+        let active = m.f.root.join(SCRATCH_DIR).join(".fork-active");
+        std::fs::create_dir(&leftover).unwrap();
+        std::fs::write(leftover.join("partial"), "old").unwrap();
+        let gate = Arc::new(DiskGate::default());
+        let cleanup = gate.hang_untracked_for_test(&m.f.root.join(SCRATCH_DIR));
+        let ws = tokio::time::timeout(
+            Duration::from_secs(3),
+            Workspace::new_with_gate(
+                &m.f.root,
+                m.f.config.clone(),
+                m.f.store.clone(),
+                m.f.ws.clients.clone(),
+                m.f.env.clone(),
+                gate.clone(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while cleanup.entered_for_test() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::create_dir(&active).unwrap();
+        gate.set_timeout_for_test(Duration::from_millis(30));
+        let _watch = ws.spawn_watcher().unwrap();
+        let hang = gate.hang_for_test(&m.ext1);
+        ws.list(&HashMap::new()).await;
+        wait_root(&ws, 1, RootState::NotResponding).await;
+        drop(hang);
+        wait_root(&ws, 1, RootState::Available).await;
+        assert!(names_of(&ws.list(&HashMap::new()).await).contains("returning"));
+        assert_eq!(cleanup.entered_for_test(), 1);
+        drop(cleanup);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while leftover.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(active.is_dir());
+    }
+
+    #[tokio::test]
+    async fn empty_link_roots_explain_that_linking_is_turned_off() {
+        let f = link_fixture("[]").await;
+        let path = f.home.join("work/proj-a");
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let _hang = f.ws.gate.hang_for_test(&path);
+        assert!(f.ws.gate.run(&path, || ()).await.is_err());
+        for error in [
+            f.ws.link("~/work/proj-a", None).await.unwrap_err(),
+            f.ws.link("", None).await.unwrap_err(),
+            f.ws.link("relative", None).await.unwrap_err(),
+            f.ws.browse(None, false).await.unwrap_err(),
+            f.ws.browse(Some("relative"), false).await.unwrap_err(),
+            f.ws.browse(path.to_str(), false).await.unwrap_err(),
+        ] {
+            assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+            assert_eq!(error.message, "linking existing directories is turned off (workspace.link_roots is empty)");
+        }
+    }
+
+    #[tokio::test]
+    async fn linking_a_down_path_fails_before_taking_the_namespace_lock() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let path = f.home.join("work/proj-a");
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let _hang = f.ws.gate.hang_for_test(&path);
+        assert!(f.ws.gate.run(&path, || ()).await.is_err());
+        let _namespace = f.ws.ns_lock.lock().await;
+        let error = tokio::time::timeout(Duration::from_secs(3), f.ws.link(path.to_str().unwrap(), None))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("disk_not_responding"));
+        assert_eq!(f.ws.gate.stuck_count_for_test(&path), 1);
+    }
+
+    #[tokio::test]
+    async fn linking_a_stalled_path_charges_only_the_target_location() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let path = f.home.join("work/proj-a");
+        let hang = f.ws.gate.hang_for_test(&path);
+        tokio::time::pause();
+        let ws = f.ws.clone();
+        let target = path.clone();
+        let linking = tokio::spawn(async move { ws.link(target.to_str().unwrap(), None).await });
+        let start = Instant::now();
+        while hang.entered_for_test() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            tokio::task::yield_now().await;
+        }
+        assert!(!linking.is_finished());
+        assert!(f.ws.ns_lock.try_lock().is_ok(), "the target gate must not hold ns_lock");
+        tokio::time::advance(DISK_OP_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let error = tokio::time::timeout(Duration::from_secs(3), linking).await.unwrap().unwrap().unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert_eq!(f.ws.gate.stuck_count_for_test(&path), 1);
+        assert!(!f.ws.gate.is_down(&f.home));
+        assert!(f.ws.roots_info()[0].available);
+        assert!(f.store.list_linked().await.unwrap().is_empty());
+        assert!(f.ws.ns_lock.try_lock().is_ok());
+        drop(hang);
+    }
+
+    #[tokio::test]
+    async fn link_roots_configuration_reports_use_each_roots_gate() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let nas = f.base.join("NAS");
+        std::fs::create_dir(&nas).unwrap();
+        let roots = serde_json::to_string(&[&f.home, &nas]).unwrap();
+        crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
+        f.config.reload().unwrap();
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let _hang = f.ws.gate.hang_for_test(&nas);
+        let report = f.ws.link_roots_report().await;
+        assert_eq!(report.len(), 1);
+        assert!(report[0].unresponsive && report[0].missing);
+        assert!(f.ws.gate.is_down(&nas));
+        assert!(!f.ws.gate.is_down(&f.home));
+        assert!(f.ws.roots_info()[0].available);
+    }
+
+    #[tokio::test]
+    async fn link_rules_recompute_canonical_denials_and_privacy_paths_per_request() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let target = f.home.join("ordinary");
+        std::fs::create_dir(&target).unwrap();
+        let before = f.ws.link_ctx_lenient_async().await;
+        assert!(before.verdict(&target).is_ok());
+        std::os::unix::fs::symlink(&target, f.home.join(".ssh")).unwrap();
+        std::os::unix::fs::symlink(&target, f.home.join("Documents")).unwrap();
+        let after = f.ws.link_ctx_lenient_async().await;
+        assert!(after.verdict(&target).is_err());
+        assert!(after.tcc.contains(&target));
+        assert!(f.ws.link(target.to_str().unwrap(), None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn trash_sizes_start_together_and_share_one_deadline() {
+        let f = fixture().await;
+        tokio::time::pause();
+        let mut hangs = Vec::new();
+        for idx in 0..17 {
+            let path = f.root.join(TRASH_DIR).join(format!("entry-{idx}-{}", fmt_compact(now_ms())));
+            std::fs::create_dir(&path).unwrap();
+            hangs.push(f.ws.gate.hang_untracked_for_test(&path));
+        }
+        let ws = f.ws.clone();
+        let listing = tokio::spawn(async move { ws.trash_list().await });
+        let ws = f.ws.clone();
+        let second = tokio::spawn(async move { ws.trash_list().await });
+        let started = Instant::now();
+        while hangs.iter().map(|hang| hang.entered_for_test()).sum::<usize>() < 8 {
+            assert!(started.elapsed() < Duration::from_secs(5), "eight sizes must start concurrently");
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(hangs.iter().map(|hang| hang.entered_for_test()).sum::<usize>(), 8);
+        tokio::time::advance(DISK_OP_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let entries = tokio::time::timeout(Duration::from_secs(3), listing).await.unwrap().unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(3), second).await.unwrap().unwrap();
+        assert_eq!(entries.len(), 17);
+        assert_eq!(second.len(), 17);
+        assert!(second.iter().all(|entry| entry.bytes == 0));
+        assert_eq!(f.ws.trash_sizes.permits.available_permits(), 0);
+        assert!(entries.iter().all(|entry| entry.bytes == 0));
+        assert_eq!(hangs.iter().map(|hang| hang.entered_for_test()).sum::<usize>(), 8);
+        assert!(!f.ws.gate.is_down(&f.root));
+        drop(hangs);
+    }
+
+    #[tokio::test]
+    async fn linking_rechecks_a_name_changed_while_its_disk_precheck_was_running() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, continue_change) = tokio::sync::oneshot::channel();
+        let ws = f.ws.clone();
+        let claimed = f.root.join("racing");
+        let changing = tokio::spawn(async move {
+            let _ns = ws.ns_lock.lock().await;
+            ws.change_project_owner_checked(None, Some("racing"), async move {
+                entered.send(()).unwrap();
+                continue_change.await.unwrap();
+                std::fs::create_dir(claimed).unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+        ready.await.unwrap();
+        let ws = f.ws.clone();
+        let linking = tokio::spawn(async move { ws.link("~/work/proj-a", Some("racing")).await });
+        tokio::time::timeout(Duration::from_secs(5), f.ws.test_link_prechecked.notified()).await.unwrap();
+        release.send(()).unwrap();
+        changing.await.unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(5), linking).await.unwrap().unwrap().unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Exists));
+        assert!(f.root.join("racing").is_dir());
+        assert!(!f.ws.is_linked("racing"));
+    }
+
+    #[tokio::test]
+    async fn invalid_startup_configuration_creates_nothing_in_any_root() {
+        let f = link_fixture("[]").await;
+        let healthy = f.base.join("healthy-extra");
+        let project = f.root.join("project");
+        std::fs::create_dir(&healthy).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::remove_dir_all(f.root.join(TRASH_DIR)).unwrap();
+        std::fs::remove_dir_all(f.root.join(SCRATCH_DIR)).unwrap();
+        for invalid in [&f.paths.home, &project] {
+            let value = serde_json::to_string(&[&healthy, invalid]).unwrap();
+            crate::config::set_value(&f.paths, "workspace.extra_roots", &value).unwrap();
+            f.config.reload().unwrap();
+            let result =
+                Workspace::new(&f.root, f.config.clone(), f.store.clone(), Clients::new(), f.env.clone()).await;
+            assert!(matches!(result, Err(WorkspaceError::Roots(_))));
+            for root in [&f.root, &healthy, &f.paths.home, &project] {
+                assert!(!root.join(TRASH_DIR).exists(), "{} was modified", root.display());
+            }
+            assert!(!f.root.join(SCRATCH_DIR).exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn hung_rule_entries_keep_lexical_and_last_canonical_protection() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let secret = f.home.join("secret-store");
+        let media = f.home.join("media-store");
+        let docker = f.home.join(".docker");
+        let movies = f.home.join("Movies");
+        std::fs::create_dir(&secret).unwrap();
+        std::fs::create_dir(&media).unwrap();
+        std::os::unix::fs::symlink(&secret, &docker).unwrap();
+        std::os::unix::fs::symlink(&media, &movies).unwrap();
+        f.ws.link("~/work/proj-a", Some("healthy")).await.unwrap();
+        let before = f.ws.link_ctx_lenient_async().await;
+        assert!(before.lexical_block(&secret).is_some());
+        assert!(before.skips_git_probe(&media));
+        // 即使另有显式关联范围，无法复核的拒绝项也不能放行。
+        let roots = serde_json::to_string(&[&f.home, &secret]).unwrap();
+        crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
+        f.config.reload().unwrap();
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(80));
+        let _docker_hang = f.ws.gate.hang_for_test(&docker);
+        let _movies_hang = f.ws.gate.hang_for_test(&movies);
+        let list = tokio::time::timeout(Duration::from_secs(5), f.ws.list(&HashMap::new())).await.unwrap();
+        assert!(!list.projects.iter().find(|project| project.name == "healthy").unwrap().missing);
+        assert_eq!(f.ws.project_path("healthy").unwrap(), f.home.join("work/proj-a"));
+        f.ws.fs_list("healthy").await.unwrap();
+        assert!(f.ws.roots_info()[0].available);
+        assert!(f.ws.gate.is_down(&docker) && f.ws.gate.is_down(&movies));
+        assert!(!f.ws.gate.is_down(&f.home));
+        let context = f.ws.link_ctx_lenient_async().await;
+        for path in [&docker, &secret] {
+            assert!(context.lexical_block(path).is_some());
+        }
+        for path in [&movies, &media] {
+            assert!(context.skips_git_probe(path));
+        }
+        *f.ws.test_rule_lookups.lock().unwrap() = Some(Vec::new());
+        let sync = f.ws.link_ctx_lenient();
+        assert!(sync.lexical_block(&docker).is_some() && sync.lexical_block(&secret).is_some());
+        assert!(sync.skips_git_probe(&movies) && sync.skips_git_probe(&media));
+        let touched = f.ws.test_rule_lookups.lock().unwrap().take().unwrap();
+        assert!(!touched.contains(&docker) && !touched.contains(&movies), "{touched:?}");
+    }
+
+    #[tokio::test]
+    async fn link_and_browse_normalize_down_home_and_system_aliases() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let raw_home = f.base.join("home-alias");
+        std::os::unix::fs::symlink(&f.home, &raw_home).unwrap();
+        let mut env = (*f.env).clone();
+        env.insert("HOME".into(), path_string(&raw_home));
+        let ws =
+            Workspace::new(&f.root, f.config.clone(), f.store.clone(), Clients::new(), Arc::new(env)).await.unwrap();
+        let target = f.home.join("work/proj-a");
+        ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let _hang = ws.gate.hang_for_test(&target);
+        assert!(ws.gate.run(&target, || ()).await.is_err());
+        let mut spellings = vec![raw_home.join("work/proj-a")];
+        for (alias, canonical) in &ws.path_aliases().prefixes {
+            if let Ok(rest) = target.strip_prefix(canonical) {
+                spellings.push(alias.join(rest));
+            }
+        }
+        for path in spellings {
+            let text = path.to_str().unwrap();
+            for error in [ws.link(text, None).await.unwrap_err(), ws.browse(Some(text), false).await.unwrap_err()] {
+                assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+                assert_eq!(error.data.unwrap().reason.as_deref(), Some("disk_not_responding"));
+            }
+        }
+        assert_eq!(ws.gate.stuck_count_for_test(&target), 1);
+    }
+
+    #[tokio::test]
+    async fn a_responding_scan_error_recovers_a_prepared_root() {
+        let m = multi_fixture().await;
+        std::fs::create_dir(m.ext1.join("denied")).unwrap();
+        std::fs::create_dir(m.ext2.join("healthy")).unwrap();
+        m.f.ws.rescan_and_notify().await;
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let _watch = m.f.ws.spawn_watcher().unwrap();
+        let hang = m.f.ws.gate.hang_for_test(&m.ext1);
+        m.f.ws.list(&HashMap::new()).await;
+        wait_root(&m.f.ws, 1, RootState::NotResponding).await;
+        m.f.ws.test_scan_errors.lock().unwrap().insert(1, std::io::ErrorKind::PermissionDenied);
+        drop(hang);
+        wait_root(&m.f.ws, 1, RootState::Available).await;
+        let list = m.f.ws.list(&HashMap::new()).await;
+        assert!(names_of(&list).contains("healthy") && !names_of(&list).contains("denied"));
+        assert!(m.f.ws.roots_info()[1].available);
+        assert!(m.f.ws.roots[1].runtime.read().unwrap().names.contains("denied"));
+        assert!(!m.f.ws.gate.is_down(&m.ext1));
+    }
+
+    #[tokio::test]
+    async fn recovery_fork_cleanup_does_not_block_the_monitor() {
+        let m = multi_fixture().await;
+        std::fs::create_dir(m.ext1.join("other")).unwrap();
+        m.f.ws.rescan_and_notify().await;
+        let away = m.f.root.with_file_name("away");
+        std::fs::rename(&m.f.root, &away).unwrap();
+        m.f.ws.rescan_and_notify().await;
+        assert_eq!(m.f.ws.roots[0].state(), RootState::Missing);
+        let leftover = m.f.root.join(SCRATCH_DIR).join(".fork-leftover");
+        std::fs::create_dir_all(&leftover).unwrap();
+        let cleanup = m.f.ws.gate.hang_untracked_for_test(&m.f.root.join(SCRATCH_DIR));
+        m.f.ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _watch = m.f.ws.spawn_watcher().unwrap();
+        wait_root(&m.f.ws, 0, RootState::Available).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while cleanup.entered_for_test() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(leftover.exists());
+        m.f.ws.gate.set_timeout_for_test(Duration::from_millis(30));
+        let other = m.f.ws.gate.hang_for_test(&m.ext1);
+        m.f.ws.list(&HashMap::new()).await;
+        wait_root(&m.f.ws, 1, RootState::NotResponding).await;
+        drop(other);
+        wait_root(&m.f.ws, 1, RootState::Available).await;
+        assert_eq!(cleanup.entered_for_test(), 1);
+        drop(cleanup);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while leftover.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn hourly_trash_purges_share_one_deadline() {
+        let f = fixture().await;
+        let old = now_ms() - 40 * 86_400_000;
+        let mut hangs = Vec::new();
+        let mut paths = Vec::new();
+        for name in ["one", "two", "three"] {
+            let path = f.root.join(TRASH_DIR).join(format!("{name}-{}", fmt_compact(old)));
+            std::fs::create_dir(&path).unwrap();
+            hangs.push(f.ws.gate.hang_untracked_for_test(&path));
+            paths.push(path);
+        }
+        tokio::time::pause();
+        let ws = f.ws.clone();
+        let cleaning = tokio::spawn(async move { ws.cleanup_trash().await });
+        let start = Instant::now();
+        while hangs.iter().all(|hang| hang.entered_for_test() == 0) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(DISK_OP_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(3), cleaning).await.unwrap().unwrap(), 0);
+        assert_eq!(hangs.iter().map(|hang| hang.entered_for_test()).sum::<usize>(), 1);
+        assert!(paths.iter().all(|path| path.exists()));
+        assert!(!f.ws.gate.is_down(&f.root));
+        drop(hangs);
+        assert_eq!(f.ws.cleanup_trash().await, 3);
+    }
+
+    #[tokio::test]
+    async fn unavailable_deny_entries_never_report_existing_links_as_not_allowed() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let docker = f.home.join(".docker");
+        let target = f.base.join("data/docker/proj");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("file"), "keep").unwrap();
+        std::os::unix::fs::symlink(target.parent().unwrap(), &docker).unwrap();
+        let roots = serde_json::to_string(&[&f.home, &target]).unwrap();
+        crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
+        f.config.reload().unwrap();
+        f.ws.link(target.to_str().unwrap(), Some("protected")).await.unwrap();
+        f.ws.link("~/work/proj-a", Some("healthy")).await.unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        f.ws.set_problem_hook(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        }));
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(50));
+        let _hang = f.ws.gate.hang_for_test(&docker);
+        let list = f.ws.list(&HashMap::new()).await;
+        let project = list.projects.iter().find(|project| project.name == "protected").unwrap();
+        assert!(project.missing && project.git.is_none() && !project.git_pending);
+        assert_eq!(project.modified_at_ms, 0);
+        assert!(!list.projects.iter().find(|project| project.name == "healthy").unwrap().missing);
+        assert!(!f.ws.project("healthy", 0).await.unwrap().missing);
+        f.ws.fs_list("healthy").await.unwrap();
+        assert_eq!(f.ws.project_path("healthy").unwrap(), f.home.join("work/proj-a"));
+        assert!(f.ws.project("protected", 0).await.unwrap().missing);
+        for error in [
+            f.ws.project_path("protected").unwrap_err(),
+            f.ws.fs_list("protected").await.unwrap_err(),
+            f.ws.fs_read("protected/file", None).await.unwrap_err(),
+        ] {
+            assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+            assert!(error.message.contains(docker.to_str().unwrap()), "{}", error.message);
+            assert_eq!(error.data.unwrap().reason.as_deref(), Some("disk_not_responding"));
+        }
+        let context = f.ws.link_ctx_lenient_async().await;
+        assert_eq!(context.resolve_linked(&target), Err(LinkedProblem::Missing));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn unavailable_denials_do_not_hide_moved_links_or_computable_violations() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let healthy = f.home.join("work/proj-a");
+        let moved = f.home.join("work/proj-b");
+        let denied = f.home.join("work/denied");
+        std::fs::create_dir(&denied).unwrap();
+        std::fs::write(healthy.join("file"), "healthy").unwrap();
+        for (path, name) in [(&healthy, "healthy"), (&moved, "moved"), (&denied, "denied")] {
+            f.ws.link(path.to_str().unwrap(), Some(name)).await.unwrap();
+        }
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let recorded = reports.clone();
+        f.ws.set_problem_hook(Arc::new(move |name| recorded.lock().unwrap().push(name)));
+        std::fs::rename(&moved, f.home.join("work/away")).unwrap();
+        std::os::unix::fs::symlink(&healthy, &moved).unwrap();
+        std::os::unix::fs::symlink(&denied, f.home.join(".ssh")).unwrap();
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(100));
+        let docker = f.home.join(".docker");
+        let _hang = f.ws.gate.hang_for_test(&docker);
+        let list = f.ws.list(&HashMap::new()).await;
+        assert!(!list.projects.iter().find(|project| project.name == "healthy").unwrap().missing);
+        assert_eq!(
+            reports.lock().unwrap().iter().cloned().collect::<HashSet<_>>(),
+            HashSet::from(["moved".to_string(), "denied".to_string(),])
+        );
+        assert_eq!(f.ws.fs_read("healthy/file", None).await.unwrap().text, "healthy");
+        assert_eq!(f.ws.project_path("healthy").unwrap(), healthy);
+        let ctx = f.ws.link_ctx_lenient_async().await;
+        assert_eq!(ctx.resolve_linked(&moved), Err(LinkedProblem::Moved));
+        assert_eq!(ctx.resolve_linked(&denied), Err(LinkedProblem::NotAllowed(LinkBlock::Sensitive)));
+        for name in ["moved", "denied"] {
+            for error in [
+                f.ws.project_path(name).unwrap_err(),
+                f.ws.fs_list(name).await.unwrap_err(),
+                f.ws.fs_read(&format!("{name}/file"), None).await.unwrap_err(),
+            ] {
+                assert_eq!(error.stable_code(), Some(ErrorCode::NotFound));
+                assert!(!error.message.contains(docker.to_str().unwrap()), "{}", error.message);
+            }
+            assert!(f.ws.project(name, 0).await.unwrap().missing);
+            assert_eq!(reports.lock().unwrap().iter().filter(|reported| reported.as_str() == name).count(), 5);
+        }
+        assert!(!reports.lock().unwrap().iter().any(|name| name == "healthy"));
+    }
+
+    #[tokio::test]
+    async fn an_unlearned_deny_entry_blocks_new_links_and_browsing_until_recovery() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let docker = f.home.join(".docker");
+        assert!(!f.ws.rule_known.lock().unwrap().contains_key(&docker));
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(50));
+        let hang = f.ws.gate.hang_for_test(&docker);
+        for error in [
+            f.ws.link("~/work/proj-a", Some("fresh")).await.unwrap_err(),
+            f.ws.browse(Some("~/work"), false).await.unwrap_err(),
+        ] {
+            assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+            assert_eq!(error.data.unwrap().reason.as_deref(), Some("disk_not_responding"));
+        }
+        assert!(!f.ws.rule_known.lock().unwrap().contains_key(&docker));
+        assert!(f.store.list_linked().await.unwrap().is_empty());
+        drop(hang);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while f.ws.gate.is_down(&docker) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!f.ws.link("~/work/proj-a", Some("fresh")).await.unwrap().missing);
+        f.ws.browse(Some("~/work"), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_rule_lookup_errors_do_not_make_rules_unavailable() {
+        let f = link_fixture(r#"["~"]"#).await;
+        // 让嵌套规则项的 canonicalize 报 NotADirectory，不依赖用户权限或 root 身份。
+        std::fs::write(f.home.join(".config"), "file").unwrap();
+        let context = f.ws.link_ctx_lenient_async().await;
+        assert!(context.unavailable_deny().is_none());
+        assert!(context.deny.iter().any(|entry| entry.lexical == f.home.join(".config/autostart")));
+        f.ws.link("~/work/proj-a", None).await.unwrap();
+        f.ws.browse(Some("~/work"), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn permission_denied_rule_entries_use_the_normal_canonical_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: geteuid 没有前置条件；root 不受 mode 000 的限制。
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        struct RestorePermissions(PathBuf, std::fs::Permissions);
+        impl Drop for RestorePermissions {
+            fn drop(&mut self) {
+                std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
+            }
+        }
+
+        let f = link_fixture(r#"["~"]"#).await;
+        let locked = f.home.join(".config");
+        let entry = locked.join("autostart");
+        std::fs::create_dir_all(&entry).unwrap();
+        let _permissions = RestorePermissions(locked.clone(), std::fs::metadata(&locked).unwrap().permissions());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(crate::sys::canonicalize(&entry).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let context = f.ws.link_ctx_lenient_async().await;
+        assert!(context.unavailable_deny().is_none());
+        let deny = context.deny.iter().find(|deny| deny.lexical == entry).unwrap();
+        assert!(!deny.unavailable && !deny.exists);
+        assert_eq!(deny.canon, entry);
+        assert!(f.ws.link_ctx_lenient().unavailable_deny().is_none());
+        f.ws.link("~/work/proj-a", None).await.unwrap();
+        f.ws.browse(Some("~/work"), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn data_directory_fallback_retains_its_last_identity() {
+        let f = link_fixture(r#"["~"]"#).await;
+        let before = f.ws.link_ctx_lenient_async().await;
+        assert!(before.data_ids.me.is_some());
+        f.ws.gate.set_timeout_for_test(Duration::from_millis(50));
+        let _hang = f.ws.gate.hang_for_test(&f.paths.home);
+        let after = f.ws.link_ctx_lenient_async().await;
+        assert_eq!(after.data, before.data);
+        assert_eq!(after.data_ids, before.data_ids);
+        let sync = f.ws.link_ctx_lenient();
+        assert_eq!(sync.data_ids, before.data_ids);
+    }
+
+    #[tokio::test]
+    async fn startup_missing_roots_resolve_symlinked_ancestors_before_becoming_fixed() {
+        let f = fixture().await;
+        let base = f.root.parent().unwrap();
+        let real = base.join("real-parent");
+        let alias = base.join("parent-alias");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        std::fs::write(real.join("blocked"), "file").unwrap();
+        let primary = alias.join("blocked/primary");
+        let extra = alias.join("extra");
+        let config = f.ws.config.clone();
+        crate::config::set_value(config.paths(), "workspace.extra_roots", &serde_json::to_string(&[&extra]).unwrap())
+            .unwrap();
+        config.reload().unwrap();
+        let ws = Workspace::new(&primary, config, f.ws.store.clone(), Clients::new(), f.ws.env.clone()).await.unwrap();
+        let primary_fixed = real.join("blocked/primary");
+        let extra_fixed = real.join("extra");
+        assert_eq!(ws.root(), primary_fixed.as_path());
+        assert_eq!(ws.roots[1].path, extra_fixed);
+        assert!(ws.roots_info().iter().all(|root| !root.available));
+        std::fs::remove_file(real.join("blocked")).unwrap();
+        std::fs::create_dir_all(primary_fixed.join("primary-project")).unwrap();
+        std::fs::create_dir_all(extra_fixed.join("extra-project")).unwrap();
+        ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _watch = ws.spawn_watcher().unwrap();
+        wait_root(&ws, 0, RootState::Available).await;
+        wait_root(&ws, 1, RootState::Available).await;
+        assert!(primary_fixed.join(TRASH_DIR).is_dir() && primary_fixed.join(SCRATCH_DIR).is_dir());
+        assert!(extra_fixed.join(TRASH_DIR).is_dir());
+        assert_eq!(
+            names_of(&ws.list(&HashMap::new()).await),
+            HashSet::from(["primary-project".into(), "extra-project".into(),])
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_prepare_canonical_path_is_not_adopted_or_written_to() {
+        let f = fixture().await;
+        let planned = f.root.with_file_name("planned");
+        let alias = f.root.with_file_name("planned-alias");
+        let away = f.root.with_file_name("planned-away");
+        std::fs::create_dir(&planned).unwrap();
+        std::os::unix::fs::symlink(&planned, &alias).unwrap();
+        let gate = Arc::new(DiskGate::default());
+        let hang = gate.hang_for_test(&planned);
+        tokio::time::pause();
+        let (root, config, store, env) = (alias, f.ws.config.clone(), f.ws.store.clone(), f.ws.env.clone());
+        let creating =
+            tokio::spawn(
+                async move { Workspace::new_with_gate(&root, config, store, Clients::new(), env, gate).await },
+            );
+        let start = Instant::now();
+        while hang.entered_for_test() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            tokio::task::yield_now().await;
+        }
+        std::fs::rename(&planned, &away).unwrap();
+        std::os::unix::fs::symlink(&f.ws.config.paths().home, &planned).unwrap();
+        drop(hang);
+        tokio::time::resume();
+        let ws = tokio::time::timeout(Duration::from_secs(3), creating).await.unwrap().unwrap().unwrap();
+        assert_eq!(ws.root(), planned.as_path());
+        assert_eq!(ws.roots[0].state(), RootState::Missing);
+        assert!(!f.ws.config.paths().home.join(TRASH_DIR).exists());
+        assert!(!away.join(TRASH_DIR).exists());
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_size_is_not_resubmitted_while_its_thread_is_running() {
+        let f = fixture().await;
+        let path = f.root.join(TRASH_DIR).join(format!("one-{}", fmt_compact(now_ms())));
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("payload"), "payload").unwrap();
+        let hang = f.ws.gate.hang_untracked_for_test(&path);
+        tokio::time::pause();
+        let ws = f.ws.clone();
+        let listing = tokio::spawn(async move { ws.trash_list().await });
+        let started = Instant::now();
+        while hang.entered_for_test() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(DISK_OP_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        assert_eq!(listing.await.unwrap()[0].bytes, 0);
+        assert_eq!(f.ws.trash_sizes.permits.available_permits(), 7);
+        assert_eq!(hang.entered_for_test(), 1);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(3), f.ws.trash_list()).await.unwrap()[0].bytes, 0);
+        assert_eq!(hang.entered_for_test(), 1);
+        drop(hang);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while f.ws.trash_sizes.permits.available_permits() != 8 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(f.ws.trash_list().await[0].bytes >= 7);
+    }
+
+    #[tokio::test]
+    async fn trash_returns_without_waiting_for_a_size_permit() {
+        let f = fixture().await;
+        f.ws.create("project", false, None).await.unwrap();
+        let _permits = f.ws.trash_sizes.permits.clone().acquire_many_owned(8).await.unwrap();
+        let entry = tokio::time::timeout(Duration::from_secs(3), f.ws.trash("project")).await.unwrap().unwrap();
+        assert_eq!(entry.bytes, 0);
+        assert!(f.root.join(TRASH_DIR).join(entry.id).is_dir());
+        assert!(f.ws.trash_sizes.running.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unexpandable_extra_roots_keep_their_raw_paths_without_disk_operations() {
+        let f = fixture().await;
+        let gate = DiskGate::default();
+        // 不改进程 HOME，使用始终无法展开的写法来覆盖同一个分支。
+        let raw = "~unknown/extra";
+        let _hang = gate.hang_for_test(Path::new(raw));
+        let root =
+            tokio::time::timeout(Duration::from_secs(3), check_startup_root(&gate, f.root.clone(), 1, raw.to_string()))
+                .await
+                .unwrap();
+        assert_eq!(root.path, Path::new(raw));
+        assert_eq!(root.state(), RootState::Missing);
+        assert!(root.rejection().unwrap().contains("cannot be expanded"));
+        assert_eq!(gate.stuck_count_for_test(Path::new(raw)), 0);
+        let mut roots = vec![root];
+        roots.insert(0, check_startup_root(&gate, f.root.clone(), 0, path_string(&f.root)).await);
+        roots.push(check_startup_root(&gate, f.root.clone(), 2, raw.to_string()).await);
+        validate_roots(&roots, &f.ws.config.paths().home, None).unwrap();
+        assert_eq!(roots[1].path, Path::new(raw));
+    }
+
+    #[tokio::test]
+    async fn trash_roots_are_read_concurrently() {
+        let m = multi_fixture().await;
+        let first = m.f.ws.gate.hang_for_test(&m.ext1);
+        let second = m.f.ws.gate.hang_for_test(&m.ext2);
+        tokio::time::pause();
+        let ws = m.f.ws.clone();
+        let listing = tokio::spawn(async move { ws.trash_list().await });
+        let start = Instant::now();
+        while first.entered_for_test() == 0 || second.entered_for_test() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "both roots must be submitted together");
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(DISK_OP_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        assert!(tokio::time::timeout(Duration::from_secs(3), listing).await.unwrap().unwrap().is_empty());
+        drop((first, second));
+    }
+
+    #[tokio::test]
+    async fn relinking_checks_the_registered_path_before_the_default_name() {
+        let f = link_fixture(r#"["~"]"#).await;
+        f.ws.link("~/work/proj-a", None).await.unwrap();
+        let error = f.ws.link("~/work/proj-a", None).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Exists));
+        assert_eq!(error.message, "this directory is already linked as project proj-a");
+        let error = f.ws.link("~/work/proj-b", Some("proj-a")).await.unwrap_err();
+        assert_eq!(error.message, "project proj-a already exists (a linked directory)");
+        std::fs::create_dir(f.root.join("occupied")).unwrap();
+        let _hang = f.ws.gate.hang_for_test(&f.root);
+        for name in [None, Some("bad/name"), Some("occupied"), Some("proj-a")] {
+            let error = tokio::time::timeout(Duration::from_secs(3), f.ws.link("~/work/proj-a", name))
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.message, "this directory is already linked as project proj-a");
+        }
+        assert_eq!(f.ws.gate.stuck_count_for_test(&f.root), 0);
+    }
+
+    #[tokio::test]
+    async fn startup_root_checks_are_concurrent() {
+        let m = multi_fixture().await;
+        let gate = Arc::new(DiskGate::default());
+        let hangs: Vec<_> = [&m.f.root, &m.ext1, &m.ext2].into_iter().map(|p| gate.hang_for_test(p)).collect();
+        let (root, config, store, clients, env) =
+            (m.f.root.clone(), m.f.config.clone(), m.f.store.clone(), Clients::new(), m.f.env.clone());
+        let this_gate = gate.clone();
+        let create =
+            tokio::spawn(async move { Workspace::new_with_gate(&root, config, store, clients, env, this_gate).await });
+        // 默认 10 秒的截止时间之前，三个阻塞操作都必须已经开始。
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hangs.iter().any(|hang| hang.entered_for_test() == 0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!gate.is_down(&m.f.root));
+        drop(hangs);
+        let ws = create.await.unwrap().unwrap();
+        assert!(ws.roots_info()[0].available && ws.roots_info()[1].available && ws.roots_info()[3].available);
+    }
+
+    #[tokio::test]
+    async fn doctor_checks_running_configuration_for_overlap() {
+        let m = multi_fixture().await;
+        let mut config = (*m.f.config.get()).clone();
+        config.workspace.root = m.f.root.to_string_lossy().into_owned();
+        config.workspace.extra_roots =
+            vec![m.ext1.to_string_lossy().into_owned(), m.ext1.join("nested").to_string_lossy().into_owned()];
+        let result = crate::doctor::running_roots_configuration_check(&m.f.ws, &config).await.unwrap();
+        assert!(!result.ok && result.detail.contains("must not be nested"));
+    }
+
+    #[tokio::test]
+    async fn recovered_roots_are_watched_for_subsequent_external_changes() {
+        let mut f = fixture().await;
+        let path = f.root.clone();
+        let supported = tokio::task::spawn_blocking(move || {
+            let mut watch = notify::recommended_watcher(|_: notify::Result<notify::Event>| {})?;
+            watch.watch(&path, RecursiveMode::NonRecursive)
+        })
+        .await
+        .unwrap();
+        if supported.is_err() {
+            return;
+        }
+        std::fs::create_dir(f.root.join("before")).unwrap();
+        f.ws.rescan_and_notify().await;
+        drain(&mut f.rx, methods::WORKSPACE_CHANGED);
+        f.ws.set_probe_interval_for_test(Duration::from_millis(20));
+        let _watch = f.ws.spawn_watcher().unwrap();
+        let away = f.root.with_file_name("away");
+        std::fs::rename(&f.root, &away).unwrap();
+        f.ws.rescan_and_notify().await;
+        wait_change(&mut f.rx, "before", false).await;
+        std::fs::rename(&away, &f.root).unwrap();
+        wait_root(&f.ws, 0, RootState::Available).await;
+        wait_change(&mut f.rx, "before", true).await;
+        // 恢复扫描完成后才创建；available 根不会被定时重扫，这次通知只能来自新 watcher。
+        std::fs::create_dir(f.root.join("after-recovery")).unwrap();
+        wait_change(&mut f.rx, "after-recovery", true).await;
+    }
+
     #[tokio::test]
     async fn startup_lists_the_roots_skips_a_missing_one_and_gives_each_available_root_a_trash() {
         let m = multi_fixture().await;
@@ -4930,6 +8624,7 @@ mod tests {
         assert!(!m.gone.exists(), "a missing root is not created");
         // 外接盘中途拔掉：启动时可用的根现在目录没了，`available` 跟着变
         std::fs::remove_dir_all(&m.ext2).unwrap();
+        m.f.ws.rescan_and_notify().await;
         assert!(!m.f.ws.roots_info()[3].available);
     }
 
@@ -4977,14 +8672,14 @@ mod tests {
         // fs.*：第一段是哪个根下的项目，就相对哪个根；空路径列主根
         assert_eq!(m.f.ws.fs_read("b/note.txt", None).await.unwrap().text, "in ext1");
         let names = |l: FsListResult| l.entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names(m.f.ws.fs_list("b").unwrap()), vec!["note.txt"]);
-        let top = names(m.f.ws.fs_list("").unwrap());
+        assert_eq!(names(m.f.ws.fs_list("b").await.unwrap()), vec!["note.txt"]);
+        let top = names(m.f.ws.fs_list("").await.unwrap());
         assert!(top.contains(&"a".to_string()) && !top.contains(&"b".to_string()), "{top:?}");
         // 项目里指向它所在根之外的符号链接照样被拒绝，哪怕指向另一个根
         std::os::unix::fs::symlink(m.f.root.join("a"), m.ext1.join("b/to-primary")).unwrap();
-        assert_eq!(code_of(m.f.ws.fs_list("b/to-primary")), ErrorCode::Forbidden);
+        assert_eq!(code_of(m.f.ws.fs_list("b/to-primary").await), ErrorCode::Forbidden);
         // 没插上的根下没有项目，也解析不到
-        assert_eq!(code_of(m.f.ws.fs_list("nope")), ErrorCode::NotFound);
+        assert_eq!(code_of(m.f.ws.fs_list("nope").await), ErrorCode::NotFound);
     }
 
     #[tokio::test]
@@ -5142,12 +8837,12 @@ mod tests {
         assert!(m.ext1.join("x2/f").is_file() && !m.ext1.join("x").exists() && !m.f.root.join("x2").exists());
         assert_eq!(ws.project("x2", 0).await.unwrap().root, some(&m.ext1));
         // scratch 只在主根，转项目也落在主根
-        let scratch = ws.scratch_dir("sess_7").unwrap();
+        let scratch = ws.new_scratch("sess_7").await.unwrap();
         assert!(scratch.starts_with(&m.f.root));
         assert!(!m.ext1.join(SCRATCH_DIR).exists() && !m.ext2.join(SCRATCH_DIR).exists());
         assert_eq!(ws.promote_scratch("sess_7", "from-scratch").await.unwrap(), m.f.root.join("from-scratch"));
         assert_eq!(code_of(ws.promote_scratch("sess_8", "x2").await), ErrorCode::NotFound);
-        ws.scratch_dir("sess_9").unwrap();
+        ws.new_scratch("sess_9").await.unwrap();
         assert_eq!(code_of(ws.promote_scratch("sess_9", "x2").await), ErrorCode::Exists, "x2 lives in ext1");
     }
 
@@ -5262,7 +8957,7 @@ mod tests {
         let (f, ws) = (&m.f, &m.f.ws);
         ws.create("in-primary", false, None).await.unwrap();
         ws.create("in-ext1", false, Some(&m.ext1.to_string_lossy())).await.unwrap();
-        async fn link_to(ws: &Workspace, p: &Path) -> RpcResult<Project> {
+        async fn link_to(ws: &Arc<Workspace>, p: &Path) -> RpcResult<Project> {
             ws.link(&p.to_string_lossy(), Some("l")).await
         }
         // 额外根里面的目录已经是项目 / 在 .trash 里：invalid；根本身、包含根的目录：forbidden

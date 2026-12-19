@@ -1331,6 +1331,7 @@ pub struct TestDaemon {
     update_check: crate::update::UpdateCheckOptions,
     /// 调度器的测试开关：每次（重新）启动都在 `spawn` 之前套上，所以重启恢复的 pass 也走它（[`TestDaemon::set_flow_boot`]）。
     flow_boot: crate::flows::sched::FlowBoot,
+    root_probe_interval: Option<Duration>,
 }
 
 // adapter 先于 daemon 构造，启动后绑定到该 daemon 的审计。
@@ -1682,6 +1683,7 @@ impl TestDaemon {
             env_extra,
             update_check,
             flow_boot,
+            root_probe_interval: None,
         }
     }
 
@@ -1749,6 +1751,12 @@ impl TestDaemon {
         (daemon, ctx)
     }
 
+    /// 缩短根的探测周期，重启后也保持；不影响正常文件操作的超时。
+    pub fn set_root_probe_interval(&mut self, interval: Duration) {
+        self.root_probe_interval = Some(interval);
+        self.ctx.workspace.set_probe_interval_for_test(interval);
+    }
+
     /// 调度器的测试开关（不跑 pass、换上假 pass）：马上套在现在的 daemon 上，并且保留到之后每次 [`TestDaemon::restart`] /
     /// [`TestDaemon::start_again`]，在调度器 `spawn`（重启恢复）之前生效。真 pass 接上之后，要挡住调度的测试在 `flow.start`
     /// 之前调它。
@@ -1788,6 +1796,9 @@ impl TestDaemon {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         self.daemon = Some(daemon);
+        if let Some(interval) = self.root_probe_interval {
+            ctx.workspace.set_probe_interval_for_test(interval);
+        }
         self.ctx = ctx;
     }
 

@@ -676,13 +676,15 @@ async fn a_turn_on_a_run_worktree_that_was_never_built_fails_instead_of_building
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let s = flow_session(&f, &run, &todo, 1, "plan", &cell).await;
-    // 库里改回 `failed`、目录删掉，重启后再发消息：turn 以 worktree_failed 结束，不会替运行建
+    // 库里改回 `failed`、目录删掉，重启后再发消息：turn 以 worktree_failed 结束，不会替运行建。
+    // 目录等 daemon 停了再删：还在跑的话，每 2 秒的周期检查可能看到目录没了，把记录写成 `missing`
     let mut row = cell.row();
     row.state = WorktreeState::Failed;
     f.td.ctx.store.upsert_worktree(&row).await.unwrap();
-    f.td.git(&f.repo, &["worktree", "remove", "--force", f.repo.join(&row.rel_path).to_str().unwrap()]);
     drop(cell);
-    f.td.restart().await;
+    f.td.stop().await;
+    f.td.git(&f.repo, &["worktree", "remove", "--force", f.repo.join(&row.rel_path).to_str().unwrap()]);
+    f.td.start_again().await;
     f.c = f.td.client("after-restart");
     let cell = f.td.ctx.sessions.wt_cell(row.clone());
     f.fsend(&s.id, "go").await.unwrap();

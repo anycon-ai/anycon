@@ -209,8 +209,16 @@ async fn run_command(
 ) -> Result<GitOut, GitError> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     proctree::isolate(&mut cmd);
-    let mut child = cmd.spawn().map_err(|source| GitError::Spawn { program, source })?;
-    let tree = proctree::Tree::attach(&child);
+    let spawned = tokio::task::spawn_blocking(move || {
+        let child = cmd.spawn()?;
+        let tree = proctree::Tree::attach(&child);
+        Ok::<_, std::io::Error>((child, tree))
+    });
+    let (mut child, tree) = tokio::time::timeout(crate::diskgate::DISK_OP_TIMEOUT, spawned)
+        .await
+        .map_err(|_| GitError::Timeout { program, secs: crate::diskgate::DISK_OP_TIMEOUT.as_secs() })?
+        .map_err(|error| GitError::Spawn { program, source: std::io::Error::other(error) })?
+        .map_err(|source| GitError::Spawn { program, source })?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let work = async {
         let ((out, truncated), (err, _)) =

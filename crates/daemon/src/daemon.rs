@@ -278,7 +278,7 @@ impl Daemon {
             blobs: blobs.clone(),
         })
         .await;
-        // 发现关联项目被换成符号链接 / 不再允许时（workspace.list、fs.*、开 turn 前的复核…），收掉它所有会话的进程
+        // workspace.list / fs.* 发现真实关联问题时回收项目进程；会话开 turn 的锁外复核在核对快照后自行处理
         {
             let sessions = Arc::downgrade(&sessions);
             workspace.set_problem_hook(Arc::new(move |project| {
@@ -478,7 +478,7 @@ impl Daemon {
         tracing::info!(
             home = %paths.home.display(),
             workspace = %workspace.root().display(),
-            extra_roots = workspace.roots().iter().filter(|r| !r.primary && r.active).count(),
+            extra_roots = workspace.roots().iter().filter(|r| !r.primary && r.state() == crate::workspace::RootState::Available).count(),
             version = env!("CARGO_PKG_VERSION"),
             "daemon started"
         );

@@ -486,7 +486,7 @@ create ──► starting ──► running ──► idle ◄──────
 - Codex：v0.1 每个会话一个 `codex app-server` 进程、一个 thread（ADR-26 修订），和 Claude Code 一样 turn 结束后保活到 `idle_timeout` 再退出；下次 `send` 重新拉起 app-server，`initialize` 之后 `thread/resume { threadId: agent_session_id }`
 - ACP：**一个 agent 一个进程，服务该 agent 的所有会话**（进程按「挂着的句柄数」计数）。agent 声明 `sessionCapabilities.resume` 或 `loadSession` 的（`capabilities.resume = true`），和 Claude Code 一样按 `idle_timeout` 回收会话：回收只是让这个会话脱离（agent 有 `session/close` 就关掉它），**该 agent 的会话都回收完，进程才退出**；下次 `send` 用 `session/resume`（不重放）或 `session/load`（重放，adapter 吞掉重放事件、只取最后的选项状态）接上，接不上（会话不在了）就开新会话并发一条可恢复的 `error { agent_context_reset }`。两者都没有的 agent（`capabilities.resume = false`），daemon 不回收它的会话，进程保活到会话被删除 / 归档（规格：保活到所有会话结束）。进程崩溃：每个还挂着句柄的会话各自收到 `Exited`（中途崩溃的先有 `error { agent_exited }`），daemon 把它们标成 `error`，下一条消息走续接；一个会话的 agent 进程 pid 是共享进程的 pid，所以预览的端口归属（§ 19）对同一个 agent 的会话是共用的
 - **后台任务**：Claude Code 的 subagent（默认在后台跑）和 `run_in_background` 的命令在主 turn 结束之后还在同一个进程里干活。adapter 从 stream-json 的 `system/background_tasks_changed`（全量列表；`task_started` / `task_notification` / `task_updated` 兜底）得到还在跑的任务数，变化时发 `AgentEvent::Background { tasks }`。Codex 的子 agent 同理：adapter 数还在跑的子 agent（`task` 快照 `running` 的），变化时发 `Background`——子 agent 可以比主 turn 活得更久（不 `wait` 就结束了主 turn），回收进程会把它们一起杀掉；降回 0 靠子 agent 自己的收尾（`turn/completed`、`subAgentActivity`、`agentsStates`、`thread/closed`），用户取消主 turn 时还在跑的一并算取消。Codex 的主 agent 不会被子 agent 的完成唤醒，所以它们结束后没有 agent 自己开的 turn（§ 7.5），推迟的 `turn_finished` 通知靠兜底补发（§ 14）。daemon 记在会话上（`SessionSummary.background_tasks`、`session.changed` 带出，不进事件流，进程摘掉时清零），大于 0 时：
-  - 不按 `idle_timeout` 回收进程（`idle` 和回合数 / 预算用完的 `ended` 都一样）——回收会关掉整个进程组，连同后台任务一起杀掉。任务都结束时重新开始计 `idle_timeout`，而不是从上一个 turn 结束算起；
+  - 不按 `idle_timeout` 回收进程（`idle`、回合数 / 预算用完的 `ended`、盘不可用时留下进程的 `error`（§ 10.2）都一样）——回收会关掉整个进程组，连同后台任务一起杀掉。任务都结束时重新开始计 `idle_timeout`，而不是从上一个 turn 结束算起；
   - 不发 `session_idle`；
   - 改了需要重启进程才生效的设置（§ 6.4），下一个 turn 沿用当前进程，重启推迟到后台任务都结束之后的 turn。进程里的环境、系统提示追加等在这期间还是旧的；
   - 删除、归档、`session.restart`、目录被换掉、取消宽限超时这些本来就要收进程的操作照旧收，后台任务随之结束。
@@ -883,14 +883,14 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 
 细化 [architecture.md § 6](../architecture.md#6-workspace-模型)。
 
-- **多个 workspace 根**（[ADR-45](../decisions.md#adr-45-多个-workspace-根)）：`workspace.root` 是**主根**（放 `.scratch/`，新项目缺省建在这里）；`workspace.extra_roots` 里的每个额外根下的一级子文件夹同样是项目。根的集合在 daemon 启动时定下来，之后不变（不热加载）。
+- **多个 workspace 根**（[ADR-45](../decisions.md#adr-45-多个-workspace-根)）：`workspace.root` 是**主根**（放 `.scratch/`，新项目缺省建在这里）；`workspace.extra_roots` 里的每个额外根下的一级子文件夹同样是项目。根的集合在 daemon 启动时定下来，之后不变（不热加载）；每个根现在能不能用是运行时状态，盘拔掉 / 卡住 / 挂回来时自动跟着变（§ 10.2）。
   - **配置错误，daemon 拒绝启动**，错误里写明哪一项、为什么：额外根和别的根（含主根）相同或嵌套；额外根在 anycon 数据目录里（含等于）或包含数据目录；额外根是文件系统根。「相同 / 嵌套 / 包含」除了路径前缀，还按目录身份 `(dev, ino)` 沿祖先链判断（同一个目录的另一种写法——符号链接、`..`、大小写变体——绕不过去，和 ADR-33 的绝对拒绝同一个做法），不存在的根只能按路径前缀比。主根不套数据目录 / 文件系统根的检查（沿用 v0.1），只参与「和额外根不能重叠」；内置拒绝表（ADR-33 第 3 条）也不套在额外根上
-  - **暂时用不了，跳过并 warn**：额外根不存在或不是目录（外接盘没插）、`~` 展开不了。daemon 照常启动，这个根不扫描、不监听、不能新建，`node.info.workspace_roots` 里它 `available = false`，`anycon doctor` 里对应的一项失败（提示挂上之后重启）。启动时可用、之后目录没了的根同样 `available = false`，里面的项目从列表里消失
-  - 每个可用的额外根启动时建自己的 `.trash/`（建不了不拦，trash 时才报错）；不建 `.scratch/`
+  - **暂时用不了，跳过并 warn**：额外根不存在或不是目录（外接盘没插）、`~` 展开不了；主根不在而且建不出来（盘没挂上时 `/Volumes` 下建不了目录），或者启动时对它的操作超时。daemon 照常启动，这个根不扫描、不监听、不能新建，`node.info.workspace_roots` 里它 `available = false`，`anycon doctor` 里对应的一项失败。之后目录出现（盘挂上了）时自动接上，不用重启；启动时可用、之后目录没了或卡住的根同样变成 `available = false`，里面的项目从列表里消失，回来之后重新出现（§ 10.2）
+  - 每个额外根在启动时、或之后变为可用时，建自己的 `.trash/`（建不了不拦，trash 时才报错）；不建 `.scratch/`
   - `node.info.workspace_roots` 列出所有根（`{ path, primary, available }`，主根在最前，额外根按配置顺序）；`workspace.list` 的 `root` 仍是主根，每个文件夹项目带 `root`（所在的根），关联项目没有
   - `workspace.create` / `workspace.clone` 的可选 `root`：必须是 `workspace_roots` 里某一项的 `path`（`~` 按固定的 HOME 展开，词法规范化后或 canonicalize 后等于某个根的路径才算；根下面的子目录、别的目录、相对路径、空串、控制字符都是 `invalid`），缺省主根；匹配上但这个根不可用 → `not_found`。克隆的目标目录在那个根里占位，失败只清自己建的目录。审计 `workspace.create` / `workspace.clone` 的 detail 带 `root`
 - **项目名校验**：不含 `/` 和 NUL、不以 `.` 开头、≤ 255 字节、不是 `.trash` / `.scratch`；重名返回 `exists`。所有根下的项目和关联项目**共用一个命名空间**：新建、克隆、改名、恢复、scratch 转项目、关联遇到任何一个根里、或关联项目已占用的名字都返回 `exists`。所以 `fs.*` 的 `<项目名>/<相对路径>` 不需要知道项目在哪个根
-- **路径安全**：所有 `fs.*` 和项目操作先 `canonicalize`，结果必须在所属项目的目录下（根目录下的项目：它所在的那个根；关联项目：关联目录本身）。边界按**路径**判断：项目里指向项目外文件的**硬链接**照常可读（它就是项目里的一个文件名），硬链接不是边界；根目录里指向所在根之外的符号链接仍然拒绝（哪怕指向另一个根）。`fs.*` 的第一段不是任何项目名（空路径、`.trash`、`.scratch`、不存在的名字）时相对主根解析，所以 `fs.list ""` 列的是主根，额外根的 `.trash` 读不到。`fs.*` 不按隐藏文件过滤：路径里有以 `.` 开头的段不影响读取（隐藏目录的限制只用于**关联**目录），所以会话的工作目录都能打开——worktree 会话是 `<项目名>/.anycon/worktrees/<目录名>`（关联项目也一样，第一段仍是项目名），scratch 会话是 `.scratch/<session-id>`（相对主根）；`.git` 之类也能读（和项目里的其他文件一样，已配对设备本来就能读）
+- **路径安全**：所有 `fs.*` 和项目操作先 `canonicalize`，结果必须在所属项目的目录下（根目录下的项目：它所在的那个根；关联项目：关联目录本身）。边界按**路径**判断：项目里指向项目外文件的**硬链接**照常可读（它就是项目里的一个文件名），硬链接不是边界；根目录里指向所在根之外的符号链接仍然拒绝（哪怕指向另一个根）。`fs.*` 的第一段不是任何项目名（空路径、`.trash`、`.scratch`、不存在的名字）时相对主根解析，所以 `fs.list ""` 列的是主根，额外根的 `.trash` 读不到。`fs.*` 不按隐藏文件过滤：路径里有以 `.` 开头的段不影响读取（隐藏目录的限制只用于**关联**目录），所以会话的工作目录都能打开——worktree 会话是 `<项目名>/.anycon/worktrees/<目录名>`（关联项目也一样，第一段仍是项目名），scratch 会话是 `.scratch/<session-id>`（相对主根；会话目录在备用目录里时相对备用目录，§ 10.2）；`.git` 之类也能读（和项目里的其他文件一样，已配对设备本来就能读）
 - **能关联哪些目录**（ADR-33 修订）：范围、隐藏目录、内置拒绝表、绝对拒绝、使用时复核这五条规则以 [ADR-33](../decisions.md#adr-33-关联本机已有目录为项目) 为准。拒绝时返回 `forbidden`（在 workspace 根里是 `invalid`），消息说明原因；`workspace.browse` 的条目用 `linkable = false` + `blocked`（`hidden` / `sensitive` / `workspace` / `data_dir` / `filesystem_root`）标出来，已经是项目的看 `project`。同时命中几条时只报一个原因，优先级 `filesystem_root` → `workspace` → `data_dir` → `sensitive` → `hidden`（所以 `~/.ssh` 报 `sensitive`）。拒绝表里的目录和数据目录（以及它们里面）不能 browse 进去（`forbidden`）；包含它们的上级目录（如 `~`）和普通隐藏目录可以进。**不泄露存在性**：`browse` / `link` 先把请求的路径做词法规范化（展开 `~`、去掉 `.` / `..`、套系统别名），**不在任何 root 之内就一律回「不在 `link_roots` 之内」**，不管它解析到哪里、存不存在（经范围外的链接或 `/Volumes/<启动盘>` 拼进来的路径本来也不接受）；再按词法路径判断是否落在拒绝表 / 数据目录里（不区分大小写的卷上按 NFC + 大小写折叠比较），命中就 `forbidden`，不管那个路径存不存在、是不是目录；在拒绝表之外，`browse` 和 `link` 对「不存在」和「不是目录」也给同一个错误（`not_found`）和消息。**已知缺口**：① 范围之内的符号链接（`~/work/lnk -> ~/.ssh`，或指向范围外的链接）后面的路径仍能区分存在与否；② 大小写折叠用的是 Unicode 小写，不等于 APFS 的折叠规则（`ß` ↔ `ss`、`ſ` ↔ `s` 这类写法不在其中），这类变体也能区分拒绝表目录里子目录的存在与否。两种都只泄露存在性，读不到内容。`sensitive` 用于「包含拒绝项」时，消息点名一个确实存在的拒绝项。**root 不能经过符号链接**（ADR-33 第 1 条），每次请求都重判。判定顺序：规范化（固定的 canonical HOME、系统别名、firmlink）→ 逐段 `lstat`（任何一段是链接就忽略这一项）→ canonical 路径和写法只差大小写 / NFC 时以 canonical 路径生效。也就是说判断「经过符号链接」是逐段 `lstat`，大小写或 NFC / NFD 写法和盘上不一致（`~/Work` vs `~/work`）**不算**，这样的项以 canonical 路径生效；没有可用的 root 时，错误消息列出每一项的简短原因（不说链接指向哪里），完整原因在 daemon 日志和 `anycon config set workspace.link_roots …` 的输出里（`--json` 是 `link_roots_unusable`）。想关联的目录路径里有符号链接（`~/code -> ~/real-code`）时，`link_roots` 要写真实路径；启动、`config set` / 热加载时对被忽略的项 warn 一次（只对确实被忽略的项 warn，`/var/folders/…` 这类经系统别名的正常写法不 warn）。拒绝表本身同样按 `/var` / `/tmp` / `/etc` 这组别名匹配。firmlink（`/System/Volumes/Data/X` ↔ `/X`）的归一化**只作用于按原样大小写写出的词法路径**：canonical 结果、启动时固定的 HOME、拒绝表都不按它归一化，所以运维在 `link_roots` 里用 firmlink 写法的大小写变体、或 HOME 本身是数据卷写法时，拒绝表里 HOME 下的项可能匹配不上（已知限制；workspace 根和数据目录按 `(dev, ino)` 判，不受影响）
 - **Windows 上的路径规则**（ADR-42）：`link_roots` 的项可以写 `C:\…` 这样带盘符的绝对路径，或 `~` / `~/…` / `~\…`（`~` 是 `USERPROFILE`）；没有盘符的 `\work` 不算绝对路径。「符号链接」包括 junction；文件系统根是每个盘符的根和 UNC 共享的根；卷默认不区分大小写。拒绝表换成 Windows 的系统目录（`SystemRoot`、`ProgramFiles`、`ProgramFiles(x86)`、`ProgramData`、`<系统盘>\Users\Public`、`Users\Default`、`$Recycle.Bin`、`System Volume Information`、`Recovery`，按环境变量定位）加上 home 下的项：上面那组（`.ssh`、`.aws`、`.config` 等）和 `AppData`、`AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup`（放行 `AppData` 仍不放行自启动目录）、`Documents\PowerShell`、`Documents\WindowsPowerShell`（PowerShell 每次启动都执行里面的配置脚本）、`scoop`。没有 `/var` 这类系统别名，也没有 firmlink。`fs.read` / `fs.list` 的「检查之后被换掉」防护见 `crates/daemon/src/fsopen.rs`：按路径打开、最后一段不跟随重解析点，再按句柄的真实路径复核
 - **关联已有目录**（ADR-33）：`workspace.link { path, name? }`。`path` 可以是绝对路径或 `~` / `~/…`（按 daemon **启动时固定的 canonical HOME** 展开），NUL / 控制字符、超过 4096 字节返回 `invalid`。判断顺序：① 词法规范化之后不在任何可用的 root 之内 → `forbidden`（不管存不存在；没有可用的 root、列表为空也是 `forbidden`）；② 按词法路径落在拒绝表 / 数据目录里 → `forbidden`；③ canonicalize 后不存在或不是目录 → `not_found`（两种同一条消息）；④ 按 canonical 路径重跑 ADR-33 第 2–4 条。以下也拒绝：在任何一个 workspace 根目录（主根或额外根，含这次启动时不可用的额外根，那种只剩路径前缀可比）里面（`invalid`，它已经是项目或在 `.trash` / `.scratch` 里）；是文件系统根、包含任何一个 workspace 根目录或 anycon 数据目录（`ANYCON_HOME`）、在 anycon 数据目录里面（`forbidden`）；同一个 canonical 路径已经关联过（`exists`，消息里带已有的名字）。名字缺省取目录名（不合法时让客户端给）。存进 SQLite `linked_projects (name PRIMARY KEY, path UNIQUE, created_ms)`；发 `workspace.changed { added }`；审计 `workspace.link`（记路径）
@@ -901,9 +901,9 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 - **克隆**：`git clone --progress`，解析 stderr 的百分比发 `job.progress`；凭证走机器上的 ssh agent / credential helper，daemon 不碰；`job.cancel` 杀 git 进程并删半成品目录；URL 只允许 `https://`、`ssh://`、`git@host:` 三种形式。克隆预检读取目标目录当时可见的配置。只有在目标仓库建立后才匹配的本机 `includeIf` 配置不在这次列表里
 - **回收站**：每个根有自己的 `.trash/<name>-<timestamp>/`（`rename` 不跨文件系统）。`workspace.trash` 移进项目所在根的回收站；`workspace.trash_list` 汇总所有可用根、按删除时间从新到旧，每项带 `root`；`restore` 回到原来的根（回收站在哪个根就还原到哪个根），原名被任何一个根里的项目或关联项目占着 → `exists`；`purge` 和超过 `trash_retention_days` 的自动清理覆盖所有可用根。回收站 id 在所有根之间唯一（`trash` 发现别的根的回收站里已经有同一秒的同名条目 → `exists`，稍后重试），所以 `restore` / `purge` 仍只带 id
 - **改名**：`workspace.rename` 只在同一个根内：新名字落在项目原来所在的根里；重名检查是全局的
-- **scratch**：只在主根，`.scratch/<session-id>/`；转成项目（`session.promote`）也落在主根；会话删除即删目录；`ended` 超过 `scratch_retention_days` 的自动清理（每小时扫一次）。「清理前 7 天在会话里发提示」v0.1 没做（`status` 事件没有承载文字的字段），留到 v0.1.x
+- **scratch**：在主根，`.scratch/<session-id>/`；主根不可用时新建的临时会话在数据目录旁边的备用目录里（§ 10.2），之后不搬；转成项目（`session.promote`）落在主根，备用目录里的会话不能直接转；会话删除即删目录；`ended` 超过 `scratch_retention_days` 的自动清理（每小时扫一次）。「清理前 7 天在会话里发提示」v0.1 没做（`status` 事件没有承载文字的字段），留到 v0.1.x
 - **元数据**：git 分支、是否 dirty、remote、`worktree_ready`、最近修改时间，每次 `workspace.list` 现算（`git` 子进程），5 秒缓存。有缓存时前台最多等 50 ms，超了先返回旧值、后台刷新；**没有缓存（冷启动）时等算完，每个项目最多 3 秒**（各项目并行），超时的先不带 `git`、带 `git_pending: true` 返回（在后台还没算完之前，之后的 `workspace.list` 对它同样给 `git_pending`），后台算完、写进缓存之后发 `workspace.changed { updated: [名字] }`（200 ms 防抖合并；`updated` 只是「重新 `workspace.list`」的信号，计算期间项目被改名 / 进回收站 / 解除关联时名字可能已经不存在；同一目录的并发请求共用一次计算；有缓存时的过期刷新不通知），之后的 `workspace.list` 一定带 `git`。`git` 一律带 `-c core.fsmonitor=false -c core.hooksPath=/dev/null`，关闭 fsmonitor 和目录里的 hook。写操作还会禁用预检读到的配置式 hook（见 § 10.1）。clean filter 无法通配关闭
-- **fs watch**：只 watch 每个可用根的一层（额外根 watch 不上只 warn，主根不行才报错），防抖 500 ms，`workspace.changed { added, removed, renamed, updated }`；识别改名按目录身份 `(dev, ino)`，不同根的 inode 不会互相当成改名；根的 `.trash` / `.scratch` 里的变化不算项目增删
+- **fs watch**：只 watch 每个可用根的一层（watch 不上的根只 warn；根的可用性变化时整个重建，§ 10.2），防抖 500 ms，`workspace.changed { added, removed, renamed, updated }`；识别改名按目录身份 `(dev, ino)`，不同根的 inode 不会互相当成改名；根的 `.trash` / `.scratch` 里的变化不算项目增删
 
 ### 10.1 每会话 worktree
 
@@ -1014,6 +1014,114 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 - agent 能改 cwd 里 worktree 的 `.git` 指针文件（「当前目录」模式下是整个 `.git/`）。daemon 在 worktree 里跑 git 或动手前都核对指针（按词法规范化比较：`..` 跟在符号链接后、值两端有空白这类写法，daemon 和 git 的解析可能不同，所以这层核对比逐字比较宽松，是纵深防御），但用户之后在这个目录里自己跑 git 时读到的配置仍可能是 agent 写的——worktree 模式没有扩大这条面，也没有消除它
 - 同一个 worktree 只属于一个会话；「在已有 worktree 里新开会话」不做。唯一的例外是流程运行的 worktree（§ 30.8）：它属于运行，运行里的会话先后使用它。
 - worktree 的状态（`active` / `missing` …）和 git 忙标记属于 worktree，不属于会话：daemon 内存里每个 worktree 一份，用它的会话共用。只有一个会话的 worktree（上面这条之外的全部）因此和以前一样。忙标记一次只能被一处拿到，只由拿到它的那一处放下，放下和对应的状态写入在同一步完成
+
+### 10.2 盘掉线和无响应
+
+[ADR-86](../decisions.md#adr-86-外接盘掉线根可以中途不可用daemon-不被它拖住)。workspace 根和关联目录可以在外接盘上，盘可能中途消失（卸载了，路径报不存在），也可能卡住（链路断了，文件调用在内核里一直等）。这一节的规则让 daemon 两种情况下都照常运行：别的根、关联项目、远程访问和 agent 不受影响，盘回来之后不用重启。
+
+**根的状态**。每个根（主根和额外根）有一个运行时状态，`node.info.workspace_roots[].available` 表示它现在是不是 `available`：
+
+- `available`：目录在、是目录，经盘闸的操作在超时内返回。
+- `missing`：目录不在或不是目录，或者主根建不出来。
+- `not_responding`：这个根下面有经盘闸的操作超时了，还没返回。
+
+**状态转换**：
+
+- **启动**：所有根的判断都经盘闸，所以盘卡住时 daemon 也能起来。
+  - 主根不在时，照旧 `create_dir_all`（`anycon init` 之后它一般已经在了）：失败 → `missing`，超时 → `not_responding`。可用的主根照旧依次做：canonicalize，建 `.trash/` 和 `.scratch/`，探测是否区分大小写，其中任何一步超时 → `not_responding`；然后清理残留的分叉临时目录（`.scratch/.fork-*`）。清理是递归删除，属于长操作，只先看 `is_down`，不按超时判，并且在后台做，启动不等它。
+  - 启动时不可用的根（主根或额外根）也要有一个固定的路径，盘回来时拿它比较：配置的路径展开 `~`、变成绝对路径、词法规范化之后，把其中已经存在的最深一级祖先换成它的 canonical 路径（经盘闸），再接上剩下的部分。这样经过符号链接或系统别名写的根（`/tmp/…`、链接过去的 HOME）也能在盘回来之后接上；这一步超时就用词法路径。启动时判断阶段已经得到的 canonical 路径，准备阶段出错时也不丢。
+  - 额外根照旧按 `wsroots` 判，其中的 canonicalize 经盘闸，超时 → `not_responding`。`~` 展开不了的额外根照旧只跳过，路径保持原样，不参与重叠检查。配置错误照旧拒绝启动。先判完所有根（含配置检查），通过之后才在根里建 `.trash/` 等目录：配置错误时不在任何根里留下东西。例外：主根是在准备阶段才新建出来的，拿到身份之后的第二次重叠检查（只有按目录身份才看得出来的重叠）失败时，daemon 照样拒绝启动，已经建出来的空目录留着。
+  - 各个根的判断同时进行，准备也同时进行：几个根都卡住时，启动最多多等两个超时（判断和准备各一次）。新建出来的主根，在准备阶段拿到身份之后，再做一次和别的根的重叠检查。
+  - 初始的项目快照只扫可用的根。
+  - 启动时对 `link_roots` 的 warn 在后台做（见下面的「关联范围」），不拖住启动。
+- **`available` → `missing`**：扫描时，根本身的 `read_dir` 报不存在或不是目录。其它错误不改状态，这次扫描里这个根照旧没有项目。
+- **`available` → `not_responding`**：这个根下面任何一次经盘闸的操作超时。
+- **离开 `not_responding`**：卡住的操作全部返回之后，马上经盘闸扫一次这个根。扫描成功，或者返回了别的错误（比如没有权限：盘在响应） → `available`；根不在 → `missing`；又超时 → 仍是 `not_responding`。这时不重做启动时的准备，尤其不清理分叉临时目录：盘只是卡了一阵，可能有分叉正在复制。例外：这个根自启动以来（或自上次 `missing` 以来）还没有完整判定、准备过（启动时就卡住了，或者刚挂上、第一次探测就超时了，比如机械盘正在转起来），就走下面 `missing` → `available` 的完整流程。
+- **恢复通知到来时根仍是 `available`**（卡住数在 monitor 处理「无响应」之前就清零了）：照样重扫一次并发 `workspace.changed`，让中间发出去的 `removed` 有对应的 `added`。
+- **`missing` → `available`**：每 5 秒经盘闸探测一次（`metadata`）。目录出现之后，按启动时的规则再判一次，要求：
+  - canonical 路径等于这个根固定下来的路径；
+  - 不和其它根重叠；
+  - 不在数据目录里，也不包含数据目录。
+
+  主根和启动时一样，不套「不在数据目录里、不包含数据目录」这条（§ 10）。判出问题就保持 `missing`，原因记一次 error 日志，`anycon doctor` 里也看得到；要等重启才会重新判。判过之后，补建 `.trash/`（主根还补建 `.scratch/`，并按长操作清理残留的分叉临时目录：根刚才不在，不会有分叉正在进行），然后变成 `available`。
+- **进入或离开 `available` 时**：
+  - 用当前所有 `available` 的根重建目录监听。重建经盘闸，失败只 warn。
+  - 重扫并发 `workspace.changed`：不可用的根里的项目进 `removed`，回来时进 `added`。
+  - 记一次日志：离开是 warn，回来是 info，带根的路径和新状态。
+  - 区分大小写的判断只会从「区分」变成「不区分」（新回来的根所在的卷不区分大小写时），不会反过来。
+
+**盘闸**（`crates/daemon/src/diskgate.rs`）。「位置」是一个根，或一个关联项目的目录。
+
+- **执行**：经盘闸的操作在阻塞线程里跑，最多等 10 秒（`DISK_OP_TIMEOUT`），从提交时开始计时。阻塞线程开始执行时，如果调用方已经超时放弃，或者位置已经无响应，就不做这次操作，直接返回（卡住数随之减回去），免得线程池排满之后排队的操作再去碰那块盘。
+- **调用方中途放弃**（请求被取消、外层超时）不影响计时和记账：超时照样记卡住，由盘闸自己的后台任务完成，不依赖调用方还在等。
+- **超时**：这次调用失败（错误见下），这个位置的「卡住数」加一；那个阻塞线程最终返回时减一。卡住数大于 0 的位置就是无响应的。操作本身 panic 不算卡住，返回 `internal`。
+- **快速失败**：路径落在一个无响应的位置下面（按路径前缀判断）时，盘闸操作不起线程，立刻失败；同步的检查 `is_down(path)` 用同一条规则。
+- **只给短操作判超时**：`stat` / `lstat` / `metadata`、一层 `read_dir`、`canonicalize`、建一个目录、打开文件、目录预览解析一个请求、拉起子进程。长操作只在开始前看 `is_down`，不按超时判无响应，包括递归统计大小、递归删除（含清理分叉临时目录）、复制目录、读文件内容、`git clone`、`git status` 本身的运行（`git` 照旧有自己的超时）。
+- **共享的循环不等长操作**：启动、根的 monitor、每小时的清理这类共用的流程，不能无限期地等一个长操作（清理分叉临时目录、回收站的 `purge`、统计大小）。要么放到后台不等，要么给一个等待上限，超时就放下、下次再做。否则一块卡住的盘会让整个流程停住，比如每小时的清理里还有会话保留期、审计、blob 回收。
+- **位置要和真正碰到的盘一致**：一次盘闸操作只碰它的位置下面的路径，否则卡住会记到别的位置上。要查几个根的操作（按名字在各个根里找），每个根各自经一次盘闸。
+- **拉起子进程**（`gitops` 和 workspace 的 `run_git`）：`spawn` 放到阻塞线程里，最多等 10 秒，超时按 `git` 超时报错。这一层不知道位置，所以不改任何位置的状态。
+- **恢复通知**：卡住数降到 0 时通知 workspace。workspace 按上面「离开 `not_responding`」的规则处理；关联目录不用额外处理，下一次用到时自然按新状态复核。
+
+**经盘闸的路径**。下面这些路径经盘闸；其余同步调用照旧。所有按项目名找目录的同步函数（`project_path`、`resolve_rel`、`project_loc` 等）只在 `available` 的根里找，关联目录先查 `is_down`：
+
+- **扫描根**（`workspace.list`、监听触发的重扫、启动时的快照、状态转换后的重扫）：每个根各自经一次盘闸（`read_dir`，加上每一项的 `metadata`），一个根卡住不影响别的根。
+- **`workspace.list` / 单个项目的元数据**：每个项目的 `metadata` 和 `.git` 检查；关联项目的复核（`resolve_linked`）和 `metadata`。
+  - 关联目录无响应时，这个项目给 `missing: true`、`git` 为空。这**不**当作「目录被换掉」，不收这个项目会话的进程。
+  - 关联规则快照（`LinkCtx`）只取 `available` 的根的身份；不可用的根只按路径前缀比较，和启动时不在的根一样。
+- **git 元数据**：位置无响应时，有缓存就返回缓存，否则不带 `git`；不起新的计算。一次计算里每拉起一个 `git` 之前都先看 `is_down`。
+- **关联范围（`link_roots`）的判定**：每一项各自经盘闸，位置是那一项词法规范化之后的路径。超时或已经无响应的项，这次判定里按「暂时用不了」处理，和不存在的项一样忽略，不当成配置问题 warn。落在这样一项里的关联项目按无响应处理（`missing: true`），**不**当作「按当前规则不再允许」，不收会话的进程。`workspace.list` 每次只判一次，所有关联项目共用。同步的调用方（按名字找关联项目时的复核）照旧每次重判，但只判词法上包含这个关联目录的那几项（按同一套规范化和系统别名比较；判断不了是否包含的照判），并跳过 `is_down` 的项：别的项和这个关联目录无关，判它们只会碰到不相干的盘。拒绝表的 canonical 形式、隐私授权表、数据目录的身份照旧每次请求现算，不缓存（拒绝表里的目录事后可能被换成链接）。但它们也会碰到外接盘（`~/Movies`、`~/Downloads` 可能是指向外接盘的链接）：异步的路径里每一项的 canonicalize 各自经盘闸，位置是那一项的词法路径，各项同时做；同步的调用方照旧现算，跳过 `is_down` 的项。算不出来的项指超时或无响应的项。别的错误（比如没有权限）照旧按 canonicalize 失败处理，和这次改动之前一样。对算不出来的项：
+  - **新的关联和浏览**（`workspace.link`、`workspace.browse`）：只要还有拒绝表的项算不出来，就返回 `busy` / `disk_not_responding`。这时判断不了一个路径是不是落在拒绝表里，宁可不让关联：拒绝表的项可能已经被换到别处，或者 daemon 启动以来就没算出来过。
+  - **已有关联的复核**：照常先 canonicalize 关联目录、核对它没有被换掉，再按能算出来的规则（能算的拒绝表项、数据目录、workspace 根）判断。这些判出的问题照常报告、收会话的进程。算不出来的拒绝表项只影响和它有包含关系的关联项目：按它的词法路径或上一次算出的 canonical 路径，它在关联目录里面，或关联目录在它里面。这样的项目按无响应处理（`missing: true`，不报问题，不收进程）；和它没有关系的关联项目照常可用。从没算出过 canonical 路径的项只按词法路径判断。
+  - 拒绝表里的项记下最近一次算出的 canonical 路径，数据目录记下 canonical 路径和身份，供上面这些判断用。
+  - 隐私授权表里算不出来的项，词法和上一次的 canonical 两种写法都不去探测。`config set` 回复里的 `link_roots` 报告同样经盘闸。启动和配置变化时的 warn 在后台任务里做。
+- **文件浏览**：
+  - `fs.list`，以及 `fs.read` 的解析和打开，经盘闸。按名字定位时，只在扫描快照里记着这个名字的那个根里找；快照里没有，才逐个根各自经盘闸找。
+  - `fs.read` 读内容是长操作：先看 `is_down`，最多等 30 秒，超时返回 `busy` / `disk_not_responding`，但不改位置的状态。
+  - `workspace.browse` 要列的目录可能是 `~` 或 `/Volumes`，里面一个子目录（指向卡住的共享盘的链接、云盘目录）卡住，不该连累整个 HOME。所以它先看 `is_down`，在阻塞线程里最多等 10 秒，超时返回 `busy` / `disk_not_responding`，但不改任何位置的状态。
+- **目录预览**：位置无响应时直接回 `404`，不起线程。
+- **会话的周期复核**（每 2 秒一次）：
+  - 复核在清扫循环之外的后台任务里跑（上一轮没跑完就跳过这一轮），不拖住同一个循环里的权限超时、启动超时、取消宽限、空闲回收。
+  - 复核什么照旧：关联项目的目录有没有被换掉（ADR-33 第 5 条，只对关联项目；根目录下的项目不这样复核），worktree 目录还是不是创建时的那个。根目录下的项目有 worktree 时，有进程就按进程拉起时的项目目录核对 worktree；没有进程就按扫描快照里的名字 stat 一下。两种都不按名字重新在根里找（不读整个根目录）。
+  - 工作目录落在无响应的位置上，或者在不可用的根里的会话跳过：不复核，不把 worktree 标成 `missing`，不收进程。关联目录只看无响应；关联目录不在了（干净地卸载）照旧按 ADR-33 处理。
+  - 解析和 `verify_full` 经盘闸，都在会话锁之外做；拿锁照旧最多等 50 ms，拿到之后只核对状态有没有变、再落结果。盘闸报错就跳过这个会话。
+- **开 turn**：`send`、`create` 带的第一条消息，包括复用已有进程的 turn。工作目录的位置无响应或不可用时，不拉起 agent、不派发消息，按现有的「工作目录解析失败」路径收尾，错误见下。目录解析本身经盘闸。复核期间收到的取消照常生效：复核完发现已经取消，就不派发。发现关联目录真的被换掉了，照旧收掉这个项目所有会话的进程（ADR-33 第 5 条），新拉起进程时也一样。只是排进队列、不会马上交给 agent 的消息不做这次复核。复用已有进程时，位置无响应或不可用只让这个 turn 以错误结束，进程留着（卡住不是目录被换掉的证据）：会话进入 `error`，进程照常按 `idle_timeout` 回收（有后台任务时同 § 7.3）。复核期间：
+    - 不按启动超时算（复核本身最多等两个盘闸超时：解析项目目录、核对 worktree）；
+    - agent 自己开始了一轮（后台任务结束后）：这一轮按 agent 的 turn 跟踪，它的权限请求照常等待、不被拒绝；用户这时取消，取消的是 agent 这一轮（照常发取消、按取消宽限收尾），用户这一轮随之结束、消息不发；agent 这一轮先结束，只结束它那一部分，用户这一轮接着等复核；
+    - 开 turn 因为位置无响应或不可用失败之后，留在队列里的消息等用户下一次发送，不在 agent 自己的那一轮结束时自动发出（和拉起失败时一样，不立即重试）。这期间 agent 自己的一轮结束后，会话回到 `error`（不是 `idle`），直到用户下一次发送：消息还没交出去，流程按状态判断一步时也不会当成已完成。
+- **放行权限请求之前、插话之前的复核**（关联项目）：经盘闸，在会话锁之外做，拿锁之后核对会话状态没变。位置无响应或不可用时当作没有问题（放行 / 插话照常，不收进程）：卡住不是目录被换掉的证据。状态连续 3 次在复核期间变了，返回 `busy`。
+- **回收站**：只看 `available` 的根，每个根的 `read_dir` 经盘闸。各个根的 `.trash` 同时读。`workspace.trash_list` 里各项的大小、`workspace.trash` 返回的大小都是长操作，整个 daemon 最多 8 项同时算（所有请求共用这 8 个名额；上一次还没算完的目录这次不再算）。`workspace.trash` 拿不到名额就不等，大小记 `0`。`trash_list` 整个列表一共最多等 10 秒，到时还没算完的大小记 `0`，不改位置的状态。每小时的清理不统计大小；它删过期条目时，整轮一共最多等 10 秒，到时还没删完的留到下一小时。按 id 找回收站条目时，只在可用、没有无响应的根里找。
+- **每小时的清理**：临时目录的保留期清理跳过所在位置不可用的会话。
+- **`node.info.workspace_roots`** 读状态，不碰盘。**`anycon doctor`**（daemon 在跑时）：不可用的根直接按状态报失败，不碰它；可用的根的检查经盘闸。根之间的配置检查（`workspace_roots` 那一项，配置被手改成重叠等）照旧做，在阻塞线程里最多等 10 秒，超时时这一项报「有根没有响应，现在检查不了」。CLI 在 daemon 没跑时自己做的检查照旧。
+- **`workspace.link`**：`link_roots` 为空时先返回「关联已关闭」。然后把要关联的路径做词法规范化（含系统别名）再看 `is_down`。规则判定（关联范围、拒绝表、这个路径的 canonicalize、是不是目录、身份），以及在每个可用的根里查这个名字是否已被占用（每个根各自经盘闸；有根卡住时返回 `busy` / `disk_not_responding`），都在拿 `ns_lock` 之前做，路径本身的检查在一次以它为位置的盘闸操作里。命名空间带版本号：拿锁之前的检查之后、拿到锁之前名字有变化，就重做一遍。拿到 `ns_lock` 之后只复核名字和已有关联（读内存）、写库、广播，然后放锁；新项目的元数据（git 等）在放锁之后算。`workspace.browse` 同样先看 `link_roots` 是否为空，再规范化、看 `is_down`。
+- **`workspace.create` / `workspace.clone` 的 `root`**：按词法匹配所有根（含不可用的）；匹配上但不可用 → `not_found`（§ 10）。需要 canonicalize 才认得出来的写法，canonicalize 经盘闸，位置是写的那个路径。
+
+**错误**：
+
+- **位置无响应**：`busy`，`data.reason = "disk_not_responding"`，消息说明是哪个目录，并提示检查那块盘。
+- **按名字找项目，名字只在一个不可用的根里**（以那个根最近一次成功扫描的结果为准）：
+  - 根是 `missing` → `not_found`，`data.reason = "root_unavailable"`，消息说明项目在哪个根、那个根现在不可用，并问盘是否已挂上；
+  - 根是 `not_responding` → `busy`，`data.reason = "disk_not_responding"`。
+- **新建或克隆到不可用的根**（指定的或缺省的主根）：沿用 § 10 的 `not_found`。
+
+**临时会话的备用目录**：
+
+- **位置**：备用目录是数据目录旁边的 `<数据目录>-scratch/`，数据目录是 `~/.anycon` 时就是 `~/.anycon-scratch/`。第一次用到时创建，权限同数据目录：0700，Windows 上是受保护的 DACL。它不在数据目录里。一般也不在任何 workspace 根里；主根是 HOME 这类包含数据目录的目录时（§ 10 允许），备用目录也落在主根里（以 `.` 开头，不算项目），这种配置下主根不可用时备用目录多半也不可用，帮不上忙。
+- **新建临时会话**（`session.create` 不带 `project`）：主根 `available` 时照旧建 `<主根>/.scratch/<id>`，这一步经盘闸。主根不可用，或者这次建目录超时、失败（已存在除外）时，改建 `<备用目录>/<id>`。
+- **找会话的目录**（续接、git、预览、`fs.*`、删除）：`<备用目录>/<id>` 存在就用它，否则用 `<主根>/.scratch/<id>`。备用目录和数据目录在同一块盘上，查它不经盘闸。所以目录在创建时定下来，之后不搬。
+  - 续接时目录不在：在原来的地方重建；两边都没有时按主根处理。备用目录这边的保留期清理只清空目录里的内容，留下空的 `<备用目录>/<id>`，所以续接时仍然在备用目录里（Claude Code 按 cwd 找对话）。
+  - 原来的地方是主根而主根不可用时，按上面的错误规则失败，**不**在备用目录里另建一个：Claude Code 按 cwd 存会话，换了目录就续接不上。
+- **分叉**：新目录建在来源目录所在的那一边。复制先建在来源的同级目录里再改名，不跨盘。来源不在备用目录里、而主根不可用时，分叉失败（按上面的错误规则）：来源多半还在那块盘上，不能当作空目录分叉。主根可用、来源两边都不在（被保留期清理过）时，按新建的规则选。
+- **`fs.*` 和目录预览**：`.scratch/<id>/…` 里的 `<id>` 在备用目录里时，路径相对备用目录解析，边界是备用目录，符号链接逃出备用目录同样拒绝。`fs.list ".scratch"` 和预览目录 `.scratch` 的根，仍然只是主根的 `.scratch`，不合并备用目录。
+- **清理**：删除会话时两边都删；保留期清理只清会话所在的那一边（见下）。保留期清理删目录时拿着会话的复制锁，期间这个会话的发送、分叉、转项目、重启、删除、回退、归档、取消归档返回 `busy`（消息说明目录正在清理）。保留期清理不碰另一边；正在转项目的会话不清理。主根不可用时删除会话，主根那边的目录留着，之后不会自动清掉。启动时（以及主根回来时）清理残留的分叉临时目录，也覆盖备用目录。
+- **转项目**：来源在备用目录里 → `invalid`，`data.reason = "scratch_on_fallback"`。消息说明它在系统盘上、不能直接转成项目，可以让 agent 把文件挪进一个项目。
+- **关联**：备用目录按 workspace 根对待：在它里面 → `invalid`，包含它 → `forbidden`，和根一样按路径和目录身份判断。额外根不能是备用目录、在它里面或包含它（配置错误，拒绝启动）。
+- **权限**：只在这次调用新建了备用目录本身时设一次权限，不在每次新建会话时重设（Windows 上重设会传播到整棵树）。
+
+**不在这一期**：
+
+- Web 上把不可用根里的项目显示成「盘未连接 / 无响应」。
+- Web 的本机路径映射认识备用目录。
+- adapter 拉起 agent 进程的那一步仍是同步的；开 turn 之前先查状态。
 
 ## 11. 存储
 

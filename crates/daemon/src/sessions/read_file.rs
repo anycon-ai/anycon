@@ -48,6 +48,7 @@ impl Sessions {
             return Err(err_reason(ErrorCode::Invalid, "this tool call has no file path", "no_path"));
         };
         let path = absolute(&raw, cwd.as_deref())?;
+        self.d.workspace.check_location(&path)?;
         let shown = path.to_string_lossy().into_owned();
         let encoding = p.encoding;
         let (max_bytes, offset) = (p.max_bytes, p.offset);

@@ -62,6 +62,8 @@ pub enum RootsError {
         if *.inside { "is, or is inside," } else { "contains" }
     )]
     DataDir { entry: String, inside: bool, data: String },
+    #[error("workspace.extra_roots: {entry} {relation} the scratch fallback directory ({fallback}); extra roots must not overlap it")]
+    ScratchFallback { entry: String, relation: Relation, fallback: String },
     #[error("workspace.extra_roots: {entry} is a filesystem root; list a directory on that filesystem instead")]
     FilesystemRoot { entry: String },
 }
@@ -91,7 +93,7 @@ pub fn plan_with(
 }
 
 /// 一个额外根：展开 `~`，canonicalize，必须是目录。
-fn plan_extra(entry: &str) -> PlannedRoot {
+pub(crate) fn plan_extra(entry: &str) -> PlannedRoot {
     let unavailable = |path: PathBuf, why: String| PlannedRoot {
         configured: entry.to_string(),
         path,
@@ -138,13 +140,31 @@ fn check(roots: &[PlannedRoot], data_dir: &Path) -> Result<(), RootsError> {
     let data = crate::sys::canonicalize(data_dir).unwrap_or_else(|_| data_lexical.clone());
     let data_ids = Identities::of(&data);
 
+    check_prepared(roots, &ids, &data_lexical, &data, &data_ids)
+}
+
+/// 已经在盘闸里取得的身份参与校验；不可用根只比较固定路径，不重新访问它。
+pub(crate) fn check_prepared(
+    roots: &[PlannedRoot],
+    ids: &[Identities],
+    data_lexical: &Path,
+    data: &Path,
+    data_ids: &Identities,
+) -> Result<(), RootsError> {
+    let fallback_lexical = crate::config::Paths::new(data_lexical.to_path_buf()).fallback_scratch();
+    let fallback = crate::linkrules::canonicalize_lenient(&fallback_lexical);
+    let fallback_ids = Identities::of(&fallback);
     for (i, r) in roots.iter().enumerate().skip(1) {
+        // 展开不了的额外根保持原样，不参与配置关系检查（§ 10.2）。
+        if !r.path.is_absolute() {
+            continue;
+        }
         if r.path.parent().is_none() {
             return Err(RootsError::FilesystemRoot { entry: describe(r) });
         }
         // 数据目录：在里面（含等于）或包含它。路径前缀 + 目录身份
-        let inside = r.path.starts_with(&data)
-            || r.path.starts_with(&data_lexical)
+        let inside = r.path.starts_with(data)
+            || r.path.starts_with(data_lexical)
             || data_ids.me.is_some_and(|m| ids[i].chain.contains(&m));
         let contains = data.starts_with(&r.path)
             || data_lexical.starts_with(&r.path)
@@ -152,10 +172,25 @@ fn check(roots: &[PlannedRoot], data_dir: &Path) -> Result<(), RootsError> {
         if inside || contains {
             return Err(RootsError::DataDir { entry: describe(r), inside, data: data.display().to_string() });
         }
+        if let Some(relation) = relation(&r.path, &ids[i], &fallback, &fallback_ids)
+            .or_else(|| relation(&r.path, &ids[i], &fallback_lexical, &fallback_ids))
+        {
+            return Err(RootsError::ScratchFallback {
+                entry: describe(r),
+                relation,
+                fallback: fallback.display().to_string(),
+            });
+        }
     }
     // 两两之间（主根也算）：后面的那一项是出问题的那个
     for j in 1..roots.len() {
+        if !roots[j].path.is_absolute() {
+            continue;
+        }
         for i in 0..j {
+            if !roots[i].path.is_absolute() {
+                continue;
+            }
             if let Some(relation) = relation(&roots[j].path, &ids[j], &roots[i].path, &ids[i]) {
                 return Err(RootsError::Overlap { entry: describe(&roots[j]), relation, other: describe(&roots[i]) });
             }
@@ -197,6 +232,28 @@ mod tests {
         Env { _d: d, base, home }
     }
 
+    #[test]
+    fn extra_roots_cannot_overlap_the_scratch_fallback() {
+        let e = env();
+        let primary = e.dir("ws");
+        let fallback = e.dir("home-scratch");
+        let inner = e.dir("home-scratch/inner");
+        for root in [&fallback, &inner] {
+            assert!(matches!(e.plan(&primary, &[root]), Err(RootsError::ScratchFallback { .. })));
+        }
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(&fallback).unwrap();
+            let container = e.dir("container");
+            let target = e.dir("container/fallback");
+            std::os::unix::fs::symlink(target, &fallback).unwrap();
+            assert!(matches!(
+                e.plan(&primary, &[&container]),
+                Err(RootsError::ScratchFallback { relation: Relation::Contains, .. })
+            ));
+        }
+    }
+
     impl Env {
         fn dir(&self, rel: &str) -> PathBuf {
             let p = self.base.join(rel);
@@ -217,6 +274,21 @@ mod tests {
         assert_eq!(roots.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), vec![primary, b, a]);
         assert_eq!(roots.iter().map(|r| r.primary).collect::<Vec<_>>(), vec![true, false, false]);
         assert!(roots.iter().all(|r| r.unavailable.is_none()));
+    }
+
+    #[test]
+    fn unexpandable_roots_do_not_participate_in_configuration_validation() {
+        let e = env();
+        let mut roots = e.plan(&e.dir("ws"), &[]).unwrap();
+        let root = PlannedRoot {
+            configured: "~/extra".into(),
+            path: PathBuf::from("~/extra"),
+            primary: false,
+            unavailable: Some("cannot be expanded".into()),
+        };
+        roots.extend([root.clone(), root]);
+        check(&roots, &e.home).unwrap();
+        assert_eq!(roots[1].path, Path::new("~/extra"));
     }
 
     #[test]

@@ -4,9 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- If the workspace root is not available (for example its external disk is unplugged or not responding), new sessions without a project use a folder next to the anycon data directory (`~/.anycon-scratch/`) instead of the workspace root. You can still open a session and let an agent help while the disk is away. Such a session cannot be turned into a project directly.
+
 ### Changed
 
 - New sessions and manually dispatched to-dos now preselect the last-used or default permission mode, including Full Access when the node allows it. The Web UI shows a warning for dangerous modes without asking you to confirm again. Switching to a dangerous mode manually still requires confirmation.
+
+### Fixed
+
+- A workspace root on an external disk that is unplugged or stops responding no longer stops the node. The node starts without that root, only requests for projects on that disk fail (with "the disk is not responding" or "the workspace root is not available"), and everything else keeps working. When the disk is back, its projects reappear within a few seconds, without restarting the node.
 
 ## [0.6.2] - 2026-12-18
 

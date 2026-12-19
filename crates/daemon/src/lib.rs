@@ -29,6 +29,7 @@ pub mod clients;
 pub mod config;
 pub mod daemon;
 mod direct;
+pub mod diskgate;
 pub mod doctor;
 pub mod enroll;
 pub mod enroll_initiator;

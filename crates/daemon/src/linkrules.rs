@@ -17,6 +17,7 @@
 //!    所以「root 在 D 里面」只需要看它的 canonical 路径；
 //! 4. 隐藏目录（`Hidden`）：从包含它的、最深的 link root 往下，路径里有以 `.` 开头的一段就拒绝；
 //! 5. 使用时复核（[`LinkCtx::resolve_linked`]）：canonicalize 之后必须**等于登记的路径**，并重跑 2–4。
+//!    无响应的拒绝项只让有包含关系的关联暂时不可用；能算的规则仍照常报告违规（§ 10.2）。
 //!
 //! Windows 上：「符号链接」包括 junction（标准库的 `is_symlink` 两者都认）；文件系统根是每个盘符的根和 UNC 共享的根；
 //! 拒绝表换成 Windows 的系统目录（按 `SystemRoot`、`ProgramFiles` 等环境变量定位）和 home 下的 `AppData`、PowerShell 配置等；
@@ -209,6 +210,21 @@ pub fn canonicalize_lenient(p: &Path) -> PathBuf {
     }
 }
 
+/// 规则项复核的路径和存在性，后续判断只需读这份快照。
+pub(crate) struct RuleCanonical {
+    pub path: PathBuf,
+    pub exists: bool,
+}
+
+/// 普通 canonicalize 错误沿用原来的祖先回退；只有盘闸超时才表示无法计算。
+pub(crate) fn canonicalize_rule(path: &Path) -> RuleCanonical {
+    let (path, exists) = match crate::sys::canonicalize(path) {
+        Ok(canon) => (canon, true),
+        Err(_) => (canonicalize_lenient(path), false),
+    };
+    RuleCanonical { path, exists }
+}
+
 /// 词法比较用的键：每一段按 NFC 规范化，`case_insensitive` 时再转小写。只用来决定「是不是在某个前缀之下」，
 /// 不用来授权——真正的判断仍然是 canonical 路径。
 pub fn fold_path(p: &Path, case_insensitive: bool) -> PathBuf {
@@ -239,7 +255,7 @@ pub fn identity_of(p: &Path) -> Option<(u64, u64)> {
 }
 
 /// 一个目录自己和它所有祖先的身份：绝对拒绝的「在里面 / 包含」沿这条链判断，不看路径是哪种写法。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Identities {
     /// 目录自己。
     pub me: Option<(u64, u64)>,
@@ -274,14 +290,10 @@ pub fn name_key(name: &str, case_insensitive: bool) -> String {
 pub struct DenyEntry {
     pub lexical: PathBuf,
     pub canon: PathBuf,
-}
-
-impl DenyEntry {
-    fn new(lexical: PathBuf) -> DenyEntry {
-        let lexical = lexical_clean(&lexical);
-        let canon = canonicalize_lenient(&lexical);
-        DenyEntry { lexical, canon }
-    }
+    /// 本次无法复核时保留旧 canonical，并禁用显式放行。
+    pub unavailable: bool,
+    /// 对应规则项复核时是否存在；选择提示文案时不再额外 stat。
+    pub exists: bool,
 }
 
 /// 内置拒绝表（`$HOME` 之下的项只有 `home` 有效时才有）。
@@ -292,11 +304,32 @@ pub fn deny_table(home: Option<&Path>) -> Vec<DenyEntry> {
 /// [`deny_table`]，`$HOME` 的词法路径（daemon 环境里的原样）和 canonical 路径分开给：canonical 的那个由调用方在启动时固定下来，
 /// 之后 HOME 这个链接被改指向别处，拒绝表仍然指着原来的目录。
 pub fn deny_table_with(home: Option<&Path>, home_canon: Option<&Path>) -> Vec<DenyEntry> {
-    let mut out: Vec<DenyEntry> = deny_absolute().into_iter().map(DenyEntry::new).collect();
+    let mut out = deny_paths_with(home, home_canon);
+    for entry in &mut out {
+        let current = canonicalize_rule(&entry.canon);
+        entry.canon = current.path;
+        entry.exists = current.exists;
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 只展开拒绝项，不访问文件系统；调用方逐项决定如何复核 canonical 路径。
+pub(crate) fn deny_paths_with(home: Option<&Path>, home_canon: Option<&Path>) -> Vec<DenyEntry> {
+    let mut out: Vec<_> = deny_absolute()
+        .into_iter()
+        .map(|path| DenyEntry {
+            lexical: lexical_clean(&path),
+            canon: lexical_clean(&path),
+            unavailable: false,
+            exists: false,
+        })
+        .collect();
     if let (Some(h), Some(c)) = (home, home_canon) {
         out.extend(deny_under_home().into_iter().map(|rel| {
             let lexical = lexical_clean(&h.join(rel));
-            DenyEntry { lexical, canon: canonicalize_lenient(&c.join(rel)) }
+            DenyEntry { lexical, canon: lexical_clean(&c.join(rel)), unavailable: false, exists: false }
         }));
     }
     out.sort();
@@ -385,10 +418,12 @@ impl PathAliases {
 
 /// 列目录时不探测 `.git` 的目录（canonical）。
 pub fn tcc_table(home: Option<&Path>) -> Vec<PathBuf> {
-    match home {
-        Some(h) => TCC_UNDER_HOME.iter().map(|rel| canonicalize_lenient(&h.join(rel))).collect(),
-        None => Vec::new(),
-    }
+    tcc_paths(home).iter().map(|path| canonicalize_lenient(path)).collect()
+}
+
+/// 隐私目录的词法写法，不解析链接。
+pub(crate) fn tcc_paths(home: Option<&Path>) -> Vec<PathBuf> {
+    home.map(|h| TCC_UNDER_HOME.iter().map(|rel| h.join(rel)).collect()).unwrap_or_default()
 }
 
 /// 一个目录不能关联的原因。
@@ -455,7 +490,11 @@ impl LinkedProblem {
         match self {
             LinkedProblem::Missing => format!("the directory of linked project {name} is missing"),
             LinkedProblem::Moved => format!(
-                "the directory of linked project {name} no longer resolves to the path it was linked at (it was moved or replaced by a symbolic link); unlink it and link it again"
+                concat!(
+                    "the directory of linked project {} no longer resolves to the path it was linked at ",
+                    "(it was moved or replaced by a symbolic link); unlink it and link it again",
+                ),
+                name
             ),
             LinkedProblem::NotAllowed(b) => format!(
                 "linked project {name} is not allowed any more under the current rules ({}); unlink it",
@@ -478,10 +517,16 @@ pub fn block_name(b: LinkBlock) -> &'static str {
 /// 一次关联 / 浏览 / 使用要用到的全部判断依据（取一份快照，浏览时可以搬进阻塞线程）。
 #[derive(Debug, Clone)]
 pub struct LinkCtx {
+    /// 本次判定里无响应的关联范围；已有项目不能因此被当成规则违规。
+    pub unresponsive_roots: Vec<PathBuf>,
     pub roots: LinkRoots,
     /// 所有 workspace 根目录（ADR-45）：主根和额外根；可用的是 canonical 路径，暂时不可用的（外接盘没插）是展开后的路径。
     /// 里面的目录已经是项目，包含它们的目录不能关联。
     pub workspace_roots: Vec<PathBuf>,
+    /// 只参与关联拒绝，不把里面的目录识别为项目（临时会话备用目录）。
+    pub scratch_roots: Vec<PathBuf>,
+    /// 备用目录的身份只参与拒绝判断，不把它的子目录当成项目。
+    pub scratch_ids: Identities,
     /// anycon 数据目录（canonical；不存在就是配置里的原样）。
     pub data: PathBuf,
     /// anycon 数据目录的词法路径（配置里的原样，只用于不存在性无关的词法判断）。
@@ -503,6 +548,46 @@ pub struct LinkCtx {
 }
 
 impl LinkCtx {
+    /// 新关联和浏览必须等所有拒绝项可计算；返回本次无法复核的一项。
+    pub fn unavailable_deny(&self) -> Option<&Path> {
+        self.deny.iter().find(|entry| entry.unavailable).map(|entry| entry.lexical.as_path())
+    }
+
+    /// 已有关联与无响应拒绝项存在包含关系，或在无响应关联范围内时，返回实际原因的位置。
+    pub fn unresponsive_at(&self, path: &Path) -> Option<&Path> {
+        // 这里只比较写法，不能通过身份复核去碰无响应的拒绝项。
+        let normalize = |path: &Path| {
+            let path = normalize_aliases(path, &self.aliases.prefixes);
+            for (data, system) in &self.aliases.firmlinks {
+                if let Ok(rest) = path.strip_prefix(data) {
+                    return normalize_aliases(&system.join(rest), &self.aliases.prefixes);
+                }
+            }
+            path
+        };
+        let normalized = normalize(path);
+        self.deny
+            .iter()
+            .find(|entry| {
+                entry.unavailable
+                    && [&entry.lexical, &entry.canon].into_iter().any(|entry_path| {
+                        let entry_path = normalize(entry_path);
+                        starts_with_folded(&normalized, &entry_path, self.case_insensitive)
+                            || starts_with_folded(&entry_path, &normalized, self.case_insensitive)
+                    })
+            })
+            .map(|entry| entry.lexical.as_path())
+            .or_else(|| self.unresponsive_root_at(path))
+    }
+
+    /// 关联范围无响应时不能再碰它下面的目录；拒绝项的影响则要等复核完目录后再判断。
+    pub fn unresponsive_root_at(&self, path: &Path) -> Option<&Path> {
+        self.unresponsive_roots
+            .iter()
+            .find(|root| starts_with_folded(path, root, self.case_insensitive))
+            .map(PathBuf::as_path)
+    }
+
     /// 这个 canonical 目录现在已经是哪个项目（根目录下的一级文件夹，或已关联的）。
     pub fn project_name(&self, canon: &Path) -> Option<String> {
         if let Some((name, _)) = self.linked.iter().find(|(_, p)| p == canon) {
@@ -522,6 +607,9 @@ impl LinkCtx {
     /// 经过的整项被忽略，到不了这里），所以「在 D 里面」只看 canonical 路径。`under_is_canonical` 说明 `under` 是 canonical
     /// 路径（和 root 的 canonical 路径比）还是（已经规范化的）词法路径（和 root 的路径按 [`fold_path`] 比）。
     fn exempts(&self, d: &DenyEntry, under: &Path, under_is_canonical: bool) -> bool {
+        if d.unavailable {
+            return false;
+        }
         self.roots.raw.iter().zip(self.roots.canon.iter()).any(|(raw, canon)| {
             canon.starts_with(&d.canon)
                 && if under_is_canonical {
@@ -534,6 +622,10 @@ impl LinkCtx {
 
     /// 规则 2–4：这个 canonical 目录按当前配置能不能被关联（不含范围和「已关联」）。
     pub fn block_of(&self, canon: &Path) -> Option<Blocked> {
+        self.block_with(canon, true)
+    }
+
+    fn block_with(&self, canon: &Path, include_unavailable: bool) -> Option<Blocked> {
         let blocked = |block, code, enterable, message: String| Some(Blocked { block, code, message, enterable });
         // ---- 绝对拒绝
         if canon.parent().is_none() {
@@ -546,7 +638,10 @@ impl LinkCtx {
         }
         // 绝对拒绝按路径前缀**和**目录身份 (dev, ino) 沿祖先链判断：同一个目录的另一种写法（firmlink、大小写变体、
         // 别的 canonical 写法）也绕不过去。身份取不到（路径不存在）时只剩路径前缀。
-        let cand = if self.root_ids.iter().any(|ids| ids.me.is_some()) || self.data_ids.me.is_some() {
+        let cand = if self.root_ids.iter().any(|ids| ids.me.is_some())
+            || self.data_ids.me.is_some()
+            || self.scratch_ids.me.is_some()
+        {
             Identities::of(canon)
         } else {
             Identities::default()
@@ -570,8 +665,11 @@ impl LinkCtx {
                 LinkBlock::Workspace,
                 ErrorCode::Invalid,
                 true,
-                "the directory is inside a workspace root: it is already a project there (or lives in .trash / .scratch)"
-                    .into(),
+                concat!(
+                    "the directory is inside a workspace root: ",
+                    "it is already a project there (or lives in .trash / .scratch)",
+                )
+                .into(),
             );
         }
         if canon.starts_with(&self.data) || is_or_inside(&self.data_ids) {
@@ -590,9 +688,26 @@ impl LinkCtx {
                 "the directory contains the anycon data directory".into(),
             );
         }
+        // 备用目录只参与拒绝；包含数据目录的错误仍沿用原来的优先级。
+        if self.scratch_roots.iter().any(|root| root.starts_with(canon)) || is_or_contains(&self.scratch_ids) {
+            return blocked(
+                LinkBlock::Workspace,
+                ErrorCode::Forbidden,
+                true,
+                "the directory is, or contains, the scratch fallback directory".into(),
+            );
+        }
+        if self.scratch_roots.iter().any(|root| canon.starts_with(root)) || is_or_inside(&self.scratch_ids) {
+            return blocked(
+                LinkBlock::Workspace,
+                ErrorCode::Invalid,
+                true,
+                "the directory is inside the scratch fallback directory".into(),
+            );
+        }
         // ---- 内置拒绝表（启发式）
-        for d in &self.deny {
-            if canon.starts_with(&d.canon) {
+        for d in self.deny.iter().filter(|d| include_unavailable || !d.unavailable) {
+            if canon.starts_with(&d.canon) || (d.unavailable && canon.starts_with(&d.lexical)) {
                 // 例外：link_roots 的某一项本身在 D 里面（词法路径和 canonical 路径都在），并且 canon 在那一项之下
                 if !self.exempts(d, canon, true) {
                     return blocked(
@@ -600,7 +715,10 @@ impl LinkCtx {
                         ErrorCode::Forbidden,
                         false,
                         format!(
-                            "the directory is inside a protected system or credential location ({}); to allow a directory in there, list it explicitly in workspace.link_roots",
+                            concat!(
+                                "the directory is inside a protected system or credential location ({}); ",
+                                "to allow a directory in there, list it explicitly in workspace.link_roots",
+                            ),
                             d.canon.display()
                         ),
                     );
@@ -608,9 +726,12 @@ impl LinkCtx {
             }
         }
         // 包含拒绝项（`~`、`/Users` 这类上级目录）：点名一个**确实存在**的（没有存在的就点名第一个）
-        let contained: Vec<&DenyEntry> =
-            self.deny.iter().filter(|d| d.canon.starts_with(canon) && d.canon != canon).collect();
-        if let Some(d) = contained.iter().find(|d| d.canon.exists()).or(contained.first()) {
+        let contained: Vec<&DenyEntry> = self
+            .deny
+            .iter()
+            .filter(|d| (include_unavailable || !d.unavailable) && d.canon.starts_with(canon) && d.canon != canon)
+            .collect();
+        if let Some(d) = contained.iter().find(|entry| entry.exists).or(contained.first()) {
             return blocked(
                 LinkBlock::Sensitive,
                 ErrorCode::Forbidden,
@@ -636,7 +757,11 @@ impl LinkCtx {
                         ErrorCode::Forbidden,
                         true,
                         format!(
-                            "the path has a hidden segment ({seg}); a hidden directory can be linked only if it (or a hidden directory above it) is listed explicitly in workspace.link_roots"
+                            concat!(
+                                "the path has a hidden segment ({}); a hidden directory can be linked only if it ",
+                                "(or a hidden directory above it) is listed explicitly in workspace.link_roots",
+                            ),
+                            seg
                         ),
                     );
                 }
@@ -650,9 +775,9 @@ impl LinkCtx {
         self.aliases.normalize(p)
     }
 
-    /// 按当前的 `workspace_roots` / `data` 重新取它们和祖先的身份。
-    pub fn refresh_identities(&mut self) {
-        self.root_ids = self.workspace_roots.iter().map(|r| Identities::of(r)).collect();
+    /// 根的身份由 workspace 在可用时取得；不可用根传空身份，只按固定路径比较，不能在这里访问掉线的盘。
+    pub fn refresh_identities(&mut self, root_ids: Vec<Identities>) {
+        self.root_ids = root_ids;
         self.data_ids = Identities::of(&self.data);
     }
 
@@ -679,7 +804,10 @@ impl LinkCtx {
                     block: LinkBlock::Sensitive,
                     code: ErrorCode::Forbidden,
                     message: format!(
-                        "the directory is inside a protected system or credential location ({}); to allow a directory in there, list it explicitly in workspace.link_roots",
+                        concat!(
+                            "the directory is inside a protected system or credential location ({}); ",
+                            "to allow a directory in there, list it explicitly in workspace.link_roots",
+                        ),
                         d.canon.display()
                     ),
                     enterable: false,
@@ -735,10 +863,13 @@ impl LinkCtx {
         if canon != registered {
             return Err(LinkedProblem::Moved);
         }
-        match self.block_of(&canon) {
-            Some(b) => Err(LinkedProblem::NotAllowed(b.block)),
-            None => Ok(canon),
+        if let Some(blocked) = self.block_with(&canon, false) {
+            return Err(LinkedProblem::NotAllowed(blocked.block));
         }
+        if self.unresponsive_at(&canon).is_some() {
+            return Err(LinkedProblem::Missing);
+        }
+        Ok(canon)
     }
 
     /// 列目录时要不要跳过这个条目的 `.git` 探测（macOS 隐私授权目录和外接卷）。
@@ -752,7 +883,11 @@ pub const NOT_A_DIRECTORY: &str = "no such directory";
 
 /// 权限被拒（EACCES / EPERM）时的说明：macOS 的隐私授权要在那台机器上点一下。
 pub fn permission_message() -> &'static str {
-    "permission denied; on macOS this is usually a privacy restriction: allow anycon in System Settings > Privacy & Security (Files and Folders, or Full Disk Access) on that machine"
+    concat!(
+        "permission denied; on macOS this is usually a privacy restriction: ",
+        "allow anycon in System Settings > Privacy & Security ",
+        "(Files and Folders, or Full Disk Access) on that machine",
+    )
 }
 
 // 下面的测试用的是 unix 路径（`/h/.ssh`、`/etc`）；Windows 的规则在 `windows_tests`
@@ -763,7 +898,10 @@ mod windows_tests {
     fn ctx(roots: &[&str]) -> LinkCtx {
         let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
         LinkCtx {
+            unresponsive_roots: Vec::new(),
             roots: LinkRoots { raw: roots.clone(), canon: roots },
+            scratch_roots: Vec::new(),
+            scratch_ids: Identities::default(),
             workspace_roots: vec![PathBuf::from(r"C:\h\anycon")],
             data: PathBuf::from(r"C:\h\.anycon"),
             data_lexical: PathBuf::from(r"C:\h\.anycon"),
@@ -835,7 +973,10 @@ mod tests {
     fn ctx(roots: &[&str], linked: &[(&str, &str)]) -> LinkCtx {
         let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
         LinkCtx {
+            unresponsive_roots: Vec::new(),
             roots: LinkRoots { raw: roots.clone(), canon: roots },
+            scratch_roots: Vec::new(),
+            scratch_ids: Identities::default(),
             workspace_roots: vec![PathBuf::from("/h/anycon")],
             data: PathBuf::from("/h/.anycon"),
             data_lexical: PathBuf::from("/h/.anycon"),
@@ -846,6 +987,25 @@ mod tests {
             tcc: tcc_table(Some(Path::new("/h"))),
             linked: linked.iter().map(|(n, p)| (n.to_string(), PathBuf::from(p))).collect(),
             case_insensitive: false,
+        }
+    }
+
+    #[test]
+    fn fallback_refusal_uses_identity_even_when_its_path_spelling_differs() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = crate::sys::canonicalize(temp.path()).unwrap();
+        let fallback = base.join("fallback");
+        let child = fallback.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let mut c = ctx(&[base.to_str().unwrap()], &[]);
+        c.scratch_roots = vec![PathBuf::from("/another-spelling-of-the-fallback")];
+        c.scratch_ids = Identities::of(&fallback);
+        for (path, code) in
+            [(&fallback, ErrorCode::Forbidden), (&child, ErrorCode::Invalid), (&base, ErrorCode::Forbidden)]
+        {
+            let refusal = c.block_of(path).unwrap();
+            assert_eq!(refusal.block, LinkBlock::Workspace);
+            assert_eq!(refusal.code, code);
         }
     }
 
@@ -1047,10 +1207,54 @@ mod tests {
         assert_eq!(c.resolve_linked(&proj), Err(LinkedProblem::Missing));
         std::fs::write(&proj, "x").unwrap();
         assert_eq!(c.resolve_linked(&proj), Err(LinkedProblem::Missing));
+        let file_alias = base.join("file-alias");
+        std::os::unix::fs::symlink(&proj, &file_alias).unwrap();
+        assert_eq!(c.resolve_linked(&file_alias), Err(LinkedProblem::Missing));
         // 登记的路径本身就是数据目录（比如数据目录后来被移到这里）：规则 4 复核不过
         assert_eq!(c.resolve_linked(&base.join("data/keys")), Err(LinkedProblem::NotAllowed(LinkBlock::DataDir)));
         let m = LinkedProblem::Moved.describe("p");
         assert!(m.contains("symbolic link") && !m.contains(base.to_str().unwrap()), "{m}");
+    }
+
+    #[test]
+    fn unavailable_denials_only_affect_related_links_after_computable_rules() {
+        let d = tempfile::tempdir().unwrap();
+        let base = crate::sys::canonicalize(d.path()).unwrap();
+        let project = base.join("project");
+        let unrelated = base.join("project2");
+        let child = project.join("child");
+        for path in [&child, &unrelated] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let mut c = ctx(&[base.to_str().unwrap()], &[]);
+        c.deny =
+            vec![DenyEntry { lexical: base.join(".docker"), canon: child.clone(), unavailable: true, exists: false }];
+        assert_eq!(c.resolve_linked(&project), Err(LinkedProblem::Missing));
+        assert_eq!(c.resolve_linked(&child), Err(LinkedProblem::Missing));
+        assert_eq!(c.resolve_linked(&unrelated), Ok(unrelated.clone()));
+        assert_eq!(c.unresponsive_at(&project), Some(base.join(".docker").as_path()));
+        assert!(c.unresponsive_at(&unrelated).is_none());
+        // 从未算出 canonical 的项，只用词法位置判断包含关系。
+        c.deny.push(DenyEntry {
+            lexical: unrelated.join("unknown"),
+            canon: unrelated.join("unknown"),
+            unavailable: true,
+            exists: false,
+        });
+        assert_eq!(c.resolve_linked(&unrelated), Err(LinkedProblem::Missing));
+        // 能算的拒绝项仍然优先于有关联的无响应项。
+        c.deny.push(DenyEntry { lexical: project.clone(), canon: project.clone(), unavailable: false, exists: true });
+        assert_eq!(c.resolve_linked(&project), Err(LinkedProblem::NotAllowed(LinkBlock::Sensitive)));
+        c.deny.pop();
+        c.data = project.clone();
+        assert_eq!(c.resolve_linked(&project), Err(LinkedProblem::NotAllowed(LinkBlock::DataDir)));
+        c.data = base.join("data");
+        c.workspace_roots = vec![project.clone()];
+        assert_eq!(c.resolve_linked(&project), Err(LinkedProblem::NotAllowed(LinkBlock::Workspace)));
+        c.workspace_roots.clear();
+        std::fs::rename(&project, base.join("away")).unwrap();
+        std::os::unix::fs::symlink(&unrelated, &project).unwrap();
+        assert_eq!(c.resolve_linked(&project), Err(LinkedProblem::Moved));
     }
 
     #[test]

@@ -107,7 +107,7 @@ async fn text_mode_reads_text_and_relative_paths_use_the_session_directory() {
     let td = TestDaemon::start().await;
     let mut c = td.local_cli_client();
     let sid = session(&td, &mut c).await;
-    let dir = td.ctx.workspace.scratch_path(&sid);
+    let dir = td.ctx.workspace.scratch_path(&sid).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "hello\n").unwrap();
     append(&td, &sid, call("t1", ToolCategory::FileRead, json!({"file_path": "notes.txt"}))).await;

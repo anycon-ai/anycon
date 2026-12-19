@@ -192,7 +192,17 @@ export interface SegmentedOption<T extends string> {
  * 深色下 surface 和轨道几乎一样，选中块改用更亮的一层。强制颜色模式下阴影和底色都没了，改成系统的高亮色。
  * 焦点环画在项目里面（负的 outline-offset）：不撑满一行时外框会横向滚动，往外画会被裁掉。
  */
-export function Segmented<T extends string>({ value, onChange, options, ariaLabel, disabled, testId, fill }: { value: T | null; onChange: (v: T) => void; options: SegmentedOption<T>[]; ariaLabel: string; disabled?: boolean; testId?: string; fill?: boolean }) {
+export function Segmented<T extends string>({ value, onChange, options, ariaLabel, disabled, testId, fill, className, itemClassName }: {
+  value: T | null
+  onChange: (v: T) => void
+  options: SegmentedOption<T>[]
+  ariaLabel: string
+  disabled?: boolean
+  testId?: string
+  fill?: boolean
+  className?: string
+  itemClassName?: string
+}) {
   return (
     <ToggleGroup.Root
       type="single"
@@ -203,7 +213,7 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
       onValueChange={(v) => {
         if (v) onChange(v as T)
       }}
-      className={cn('max-w-full rounded-md bg-fg/7 p-0.5 forced-colors:border forced-colors:border-[ButtonText]', fill ? 'flex' : 'inline-flex overflow-x-auto')}
+      className={cn('max-w-full rounded-md bg-fg/7 p-0.5 forced-colors:border forced-colors:border-[ButtonText]', fill ? 'flex' : 'inline-flex overflow-x-auto', className)}
     >
       {options.map((o) => (
         <ToggleGroup.Item
@@ -218,6 +228,7 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
             // fill：撑满一行、各项等宽，窄屏上文字换行而不是横向滚动
             // 整个控件是一个常规控件高（--control-h：细指针 32px、粗指针 36px）
             fill ? 'min-w-0 flex-1 px-2 py-0.5 text-center leading-tight' : 'px-3 py-0.5 whitespace-nowrap',
+            itemClassName,
           )}
         >
           {o.label}

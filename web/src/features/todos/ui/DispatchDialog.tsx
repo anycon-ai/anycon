@@ -4,8 +4,9 @@ import { AlertTriangle } from 'lucide-react'
 import type { AgentInfo, PromptSegment, SessionWorkspace } from '@/protocol'
 import { AgentPicker, MirrorAgentLocation } from '@/components/AgentPicker'
 import { mirrorAgentProblem, sessionAgentChoices } from '@/features/mirror/agent'
-import { SettingsControls } from '@/components/SettingsControls'
-import { resolveDefaultsDetailed, selectionKey, toSessionSettings, type DefaultsResolution, type Selection } from '@/features/settings/resolve'
+import { DangerousDefaultHint, SettingsControls } from '@/components/SettingsControls'
+import { selectionKey, toSessionSettings } from '@/features/settings/resolve'
+import { useNewSessionSelection } from '@/features/settings/useNewSessionSelection'
 import { FlowStartForm } from '@/features/flows/FlowStartForm'
 import { FlowPicker } from '@/features/flows/FlowPicker'
 import { useLibraries } from '@/features/flows/library/store'
@@ -41,7 +42,6 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const { t } = useTranslation()
   const nodeId = item.node_id
   const entry = useNodes((s) => s.byId[nodeId])
-  const lastUsed = usePrefs((s) => s.lastUsed)
   const setLastUsed = usePrefs((s) => s.setLastUsed)
   const agents = readyAgents(entry)
   const choices = sessionAgentChoices(entry)
@@ -61,14 +61,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
 
   // 控件里不出现「不 push」这一格：它是下面单独的勾选框
   const controlAgent = useMemo<AgentInfo | undefined>(() => (agent ? { ...agent, options: (agent.options ?? []).filter((o) => o.id !== 'no_push') } : undefined), [agent])
-  const resolved = useMemo<DefaultsResolution | null>(
-    () => (agent ? resolveDefaultsDetailed(agent, [lastUsed[selectionKey(nodeId, agent.id)], entry?.agentDefaults[agent.id]]) : null),
-    // 只在换 agent / 节点默认变化时重算：用户自己改的选择不被覆盖（和新建会话页一样）
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [agent?.id, entry?.agentDefaults, agent?.probed_at_ms],
-  )
-  const [selection, setSelection] = useState<Selection | null>(resolved?.selection ?? null)
-  useEffect(() => setSelection(resolved?.selection ?? null), [resolved])
+  const { selection, setSelection, dangerousDefault } = useNewSessionSelection(entry, agent)
 
   const projects = (entry?.projects ?? []).filter((p) => p.missing !== true)
   const [project, setProject] = useState(item.project ?? '')
@@ -270,6 +263,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
         {agent ? <MirrorAgentLocation agent={agent} /> : null}
         {controlAgent && selection ? (
           <div data-testid="dispatch-settings">
+            {dangerousDefault ? <DangerousDefaultHint agent={controlAgent} mode={dangerousDefault} /> : null}
             <SettingsControls agent={controlAgent} value={selection} onChange={setSelection} dangerousForbidden={entry?.dangerousForbidden} customKey={`${nodeId}:${controlAgent.id}`} idPrefix="dispatch" layout="stacked" />
           </div>
         ) : null}

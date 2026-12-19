@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { ChevronDown, FolderGit2, FolderPlus, MessageSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -12,7 +12,8 @@ import { useGitPending } from '@/features/workspace/gitProbe'
 import { branchNameProblem } from '@/features/worktree/branch'
 import { describeCreateError } from '@/features/worktree/errors'
 import { useBranches } from '@/features/worktree/useBranches'
-import { resolveDefaultsDetailed, selectionKey, toSessionSettings, type DefaultsResolution, type Selection } from '@/features/settings/resolve'
+import { isDangerousMode, selectionKey, toSessionSettings } from '@/features/settings/resolve'
+import { useNewSessionSelection } from '@/features/settings/useNewSessionSelection'
 import { isDangerousModeRejection } from '@/lib/errors'
 import { useNodeParam } from '@/lib/nav'
 import { PendingBubble } from '@/features/session/ui/Messages'
@@ -26,7 +27,7 @@ import { Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparat
 import { AgentPicker, MirrorAgentLocation } from './AgentPicker'
 import { Composer } from './Composer'
 import { NoAgentsNotice } from './AgentIssueCards'
-import { optionTrigger, SettingsControls, TRUNCATE_LABEL } from './SettingsControls'
+import { DangerousDefaultHint, optionTrigger, SettingsControls, TRUNCATE_LABEL } from './SettingsControls'
 import { effectiveBase, WorkspaceButton, WorkspacePending, type WorkspacePickerProps } from './WorkspacePicker'
 
 /**
@@ -39,7 +40,6 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   const navigate = useNavigate()
   const nodeParam = useNodeParam(nodeId)
   const entry = useNodes((s) => s.byId[nodeId])
-  const lastUsed = usePrefs((s) => s.lastUsed)
   const setLastUsed = usePrefs((s) => s.setLastUsed)
   const agents = readyAgents(entry)
   const choices = sessionAgentChoices(entry)
@@ -47,20 +47,10 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   const agent = choices.find((a) => a.id === chosen) ?? choices.find((a) => a.id === agentId) ?? agents[0]
   const offline = entry?.conn !== 'ready'
 
-  // 优先级（spec § 5.4）：本浏览器上次用的 → 节点默认 → agent 自己的默认
-  // 危险模式不会被自动选中（任何来源）；`skippedDangerousMode` 用来提示用户为什么没选
-  const resolved = useMemo<DefaultsResolution | null>(
-    () => (agent ? resolveDefaultsDetailed(agent, [lastUsed[selectionKey(nodeId, agent.id)], entry?.agentDefaults[agent.id]]) : null),
-    // 只在换 agent / 节点默认变化时重算；lastUsed 变化（来自用户自己的选择）不应覆盖正在编辑的值
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [agent?.id, entry?.agentDefaults, agent?.probed_at_ms],
-  )
-  const initial: Selection | null = resolved?.selection ?? null
-  const [selection, setSelection] = useState<Selection | null>(initial)
+  const { selection, setSelection, dangerousDefault } = useNewSessionSelection(entry, agent)
   const [busy, setBusy] = useState(false)
   // 正在建会话时，刚发出的第一条消息先以「发送中」气泡显示在输入框上方（输入框已经清空），建好之后跳到会话页
   const [creating, setCreating] = useState<PendingMessage | null>(null)
-  useEffect(() => setSelection(initial), [initial])
 
   // 工作位置（ADR-34）：节点支持 worktree 且项目是 git 仓库时多一行。仓库根目录 + 至少一个提交（`worktree_ready`）才能选「新 worktree」
   const lastWorkspace = usePrefs((s) => s.lastWorkspace)
@@ -140,11 +130,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   const notice = (
     <>
       <MirrorAgentLocation agent={agent} />
-      {resolved?.skippedDangerousMode && !(agent.modes ?? []).some((m) => m.id === selection.mode && m.risk === 'dangerous') ? (
-        <p className="mb-1 px-1 text-xs text-warning" data-testid="dangerous-default-hint">
-          {t('options.dangerousDefaultSkipped', { mode: resolved.skippedDangerousMode.label })}
-        </p>
-      ) : null}
+      {dangerousDefault ? <DangerousDefaultHint agent={agent} mode={dangerousDefault} /> : null}
       {(!support && pendingCount > 0) || someUnsupported ? (
         <p className="mb-1 px-1 text-xs text-warning" role="status" data-testid="composer-attachments-unsupported">
           {support ? t('composer.attachmentsPartlyUnsupported') : t('composer.attachmentsUnsupported')}
@@ -163,6 +149,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
       <Composer
         draftKey={draftKey}
         autoFocus={focus}
+        minRows={2}
         sending={busy}
         blockedReason={blockedReason}
         notice={notice}
@@ -204,7 +191,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
             if (workspace) setLastWorkspace(workspaceKey, workspace.mode)
             await navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: id } })
           } catch (e) {
-            if (isDangerousModeRejection(e, (agent.modes ?? []).some((m) => m.id === selection.mode && m.risk === 'dangerous'))) useNodes.getState().patch(nodeId, { dangerousForbidden: true })
+            if (isDangerousModeRejection(e, isDangerousMode(agent, selection.mode))) useNodes.getState().patch(nodeId, { dangerousForbidden: true })
             // 附件的问题（过期 / 已被别的会话占了 / 合计太大）有专门的说明；前两种从本地缓存重传一份就能再发
             const failure = attachmentFailure(e)
             const expired = needsReupload(failure)

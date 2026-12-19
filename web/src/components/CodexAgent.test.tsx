@@ -7,7 +7,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockRouter } from '@/test/routerMock'
-import { resolveDefaults, toSessionSettings, type Selection } from '@/features/settings/resolve'
+import { resolveDefaults, selectionKey, toSessionSettings, type Selection } from '@/features/settings/resolve'
 import { buildView } from '@/features/session/reducer'
 import { formatResetTime } from '@/features/session/notice'
 import { exportMarkdown } from '@/features/session/export'
@@ -238,11 +238,40 @@ describe('Codex: new-session form', () => {
     expect(screen.getByTestId('option-thinking-thumb')).toHaveAttribute('aria-valuemax', '3')
   })
 
-  it('never preselects full_access, even when the node default points at it, and says why', () => {
+  it('preselects the node’s full_access default and sends it without another confirmation', async () => {
+    rpc.handlers['session.create'] = () => summary({ id: 's1', agent: 'codex' })
+    const user = userEvent.setup()
     mountForm([codexAgent()], { codex: { model: 'codex-large', thinking: 'high', mode: 'full_access', options: {} } })
-    expect(screen.getByTestId('option-mode')).toHaveAttribute('data-value', 'workspace')
-    expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'high') // 其余默认照用
+    expect(screen.getByTestId('option-mode')).toHaveAttribute('data-value', 'full_access')
+    expect(screen.getByTestId('option-mode')).toHaveAttribute('data-risk', 'dangerous')
     expect(screen.getByTestId('dangerous-default-hint')).toHaveTextContent('Full access')
+    expect(screen.queryByTestId('danger-confirm')).toBeNull()
+    await user.type(screen.getByTestId('composer-input'), 'fix the bug')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(rpc.calls.find((c) => c.method === 'session.create')?.params).toMatchObject({
+      settings: { mode: 'full_access', thinking: 'high' },
+    }))
+  })
+
+  it('restores last-used full_access and hides the warning when a safer mode is picked', async () => {
+    const user = userEvent.setup()
+    usePrefs.getState().setLastUsed(selectionKey(NODE, 'codex'), { mode: 'full_access' })
+    mountForm()
+    expect(screen.getByTestId('dangerous-default-hint')).toHaveTextContent('Full access')
+    await user.click(screen.getByTestId('option-mode'))
+    await user.click(await screen.findByTestId('option-mode-workspace'))
+    expect(screen.queryByTestId('dangerous-default-hint')).toBeNull()
+    // 后台重新探测 agent 时保留用户刚改的权限。
+    act(() => useNodes.getState().patch(NODE, { agents: [codexAgent({ probed_at_ms: 2 })] }))
+    expect(screen.getByTestId('option-mode')).toHaveAttribute('data-value', 'workspace')
+    expect(screen.queryByTestId('dangerous-default-hint')).toBeNull()
+  })
+
+  it('drops a saved full_access mode if the node disallows it', () => {
+    mountForm([codexAgent()], { codex: { mode: 'full_access' } })
+    act(() => useNodes.getState().patch(NODE, { dangerousForbidden: true }))
+    expect(screen.getByTestId('option-mode')).toHaveAttribute('data-value', 'workspace')
+    expect(screen.queryByTestId('dangerous-default-hint')).toBeNull()
   })
 
   it('shows the sign-in card with the `codex login` command, and no composer, when Codex is the only agent and is not signed in', async () => {

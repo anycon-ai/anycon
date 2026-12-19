@@ -502,10 +502,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             title: t('session.view.preview'),
             testId: 'main-view-preview',
             label: (
-              <span className="inline-flex items-center gap-1.5">
+              <>
                 <Globe className="size-4" aria-hidden />
                 <span className="sr-only sm:not-sr-only">{t('session.view.preview')}</span>
-              </span>
+              </>
             ),
           },
         ]
@@ -530,7 +530,15 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           meta={
             <>
               {viewOptions.length > 1 && !phone ? (
-                <Segmented ariaLabel={t('session.view.label')} value={mainView} onChange={(v) => setMainChoice({ sessionId, view: v })} testId="main-view" options={viewOptions} />
+                <Segmented
+                  ariaLabel={t('session.view.label')}
+                  value={mainView}
+                  onChange={(v) => setMainChoice({ sessionId, view: v })}
+                  testId="main-view"
+                  options={viewOptions}
+                  className="gap-0.5 rounded-sm bg-border/90 dark:bg-fg/7"
+                  itemClassName="min-h-[calc(var(--control-h)-0.375rem)] rounded px-2.5 font-normal data-[state=on]:font-medium data-[state=on]:inset-ring-0 data-[state=on]:shadow-[0_1px_2px_rgb(0_0_0/0.08)]"
+                />
               ) : null}
               {summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} className="inline-flex min-w-0 max-w-40 shrink items-center gap-1 rounded-full bg-bg-muted px-2 py-0.5 text-xs font-medium text-fg-muted hover:text-fg max-sm:hidden" /> : null}
               {dangerousMode ? (

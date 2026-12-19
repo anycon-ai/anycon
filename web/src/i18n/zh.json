@@ -2190,7 +2190,7 @@
     "dangerForbidden": "这个节点的设置不允许",
     "offlineLocked": "节点离线。",
     "queuedChange": "改动会在本轮结束后生效。",
-    "dangerousDefaultSkipped": "默认权限模式“{{mode}}”是危险模式，没有自动选中。确实需要的话请自己选择。",
+    "dangerousDefaultSelected": "已自动选中危险模式“{{mode}}”。agent 可能会直接执行命令或修改文件，无需你确认。",
     "risk": {
       "dangerous": "危险",
       "safe": "安全"

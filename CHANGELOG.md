@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Fixed
+
+- The three-dot menu now appears below your message beside the rewind button. It could previously be cut off at the left edge of the conversation.
+
 ## [0.6.3] - 2026-12-19
 
 ### Added

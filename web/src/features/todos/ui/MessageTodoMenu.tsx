@@ -26,12 +26,11 @@ export function openCaptureFromMessage(text: string, node: string | undefined, s
   useCapture.getState().openCapture({ text: captureFromQuote(text, link) })
 }
 
-/**
- * 消息的「⋯」菜单里的「记到清单」。节点不支持清单时不显示。
- * 视口窄于 48rem 时也不显示，避免常驻按钮盖住 assistant 正文，或在用户消息旁被挤出屏幕。
- * 手机上没有从消息记一项的入口，复制文字后用清单的「＋」记。
- */
-export function MessageTodoMenu({ text, seq, className }: { text: string; seq: number; className?: string }) {
+// 助手消息的菜单浮在复制按钮旁，用户消息的菜单由气泡下方的操作栏统一控制样式和显隐。
+const floatingTriggerClass = 'absolute -top-1 right-9 rounded-md border border-border bg-surface p-1.5 text-fg-subtle opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100'
+
+/** 消息的「⋯」菜单里的「记到清单」。节点不支持清单或视口窄于 48rem 时不显示。 */
+export function MessageTodoMenu({ text, seq, triggerClassName = floatingTriggerClass }: { text: string; seq: number; triggerClassName?: string }) {
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
   const wide = useIsWide()
@@ -41,7 +40,7 @@ export function MessageTodoMenu({ text, seq, className }: { text: string; seq: n
   return (
     <Menu>
       <MenuTrigger asChild>
-        <button type="button" aria-label={t('todos.messageActions')} className={cn('rounded-md border border-border bg-surface p-1.5 text-fg-subtle opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:grid [@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:place-items-center', className)} data-testid="message-menu">
+        <button type="button" aria-label={t('todos.messageActions')} className={cn(triggerClassName, '[@media(pointer:coarse)]:grid [@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:place-items-center')} data-testid="message-menu">
           <MoreHorizontal className="size-3.5" aria-hidden />
         </button>
       </MenuTrigger>

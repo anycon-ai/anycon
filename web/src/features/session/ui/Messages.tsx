@@ -35,6 +35,8 @@ const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffV
 
 // ---- 用户消息 ----
 
+const messageActionClass = 'inline-flex items-center rounded-md p-1.5 text-fg-muted hover:bg-bg-hover hover:text-fg'
+
 /**
  * 消息被标了「可能没有送达」（`block.deliveryUncertain`）时，气泡下面显示提示和重发入口。`onResend` 不给（离线、已归档）就只显示提示；
  * `resent` 为 true 表示用户已经重发过一次，按钮换成「已重发」。重发是用户的决定，daemon 不会自动重发（可能重复）。
@@ -52,19 +54,17 @@ export function UserBubble({ block, nodeId, onResend, resent, rewind, readOnly }
 }) {
   const { t } = useTranslation()
   return (
-    <div className="group relative flex flex-col items-end gap-1.5" data-seq={block.seq} data-testid="message-user" data-delivery={block.deliveryUncertain ? 'uncertain' : undefined}>
+    <div className="group flex flex-col items-end gap-1.5" data-seq={block.seq} data-testid="message-user" data-delivery={block.deliveryUncertain ? 'uncertain' : undefined}>
       <MessageAttachments nodeId={nodeId} attachments={block.attachments} />
       {block.content || block.attachments.length === 0 ? (
         <div className={cn('max-w-[min(85%,56rem)] rounded-2xl px-4 py-2.5 text-fg-strong', block.deliveryUncertain ? 'border border-dashed border-warning bg-warning-subtle' : 'bg-bg-muted')}>
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{block.content}</p>
         </div>
       ) : null}
-      {rewind ? (
-        <div className="-mr-1.5 -mt-1 flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-          <IconAction action={rewind} label={t('rewind.action')} icon={<Undo2 className="size-3.5" aria-hidden />} testId="message-rewind" />
-        </div>
-      ) : null}
-      {block.content && !readOnly ? <MessageTodoMenu text={block.content} seq={block.seq} className="absolute -left-9 top-1" /> : null}
+      <div className="-mr-1.5 -mt-1 flex opacity-0 transition-opacity empty:hidden group-hover:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100 [@media(hover:none)]:opacity-100">
+        {block.content && !readOnly ? <MessageTodoMenu text={block.content} seq={block.seq} triggerClassName={messageActionClass} /> : null}
+        {rewind ? <IconAction action={rewind} label={t('rewind.action')} icon={<Undo2 className="size-3.5" aria-hidden />} testId="message-rewind" /> : null}
+      </div>
       {block.deliveryUncertain ? (
         <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-fg-subtle" data-testid="message-delivery-uncertain">
           <Chip tone="warning">{t('message.deliveryUncertain')}</Chip>
@@ -149,7 +149,7 @@ export function AssistantMessage({ block, readOnly }: { block: AssistantBlock; r
   return (
     <div className="group relative" data-seq={block.seq} data-testid="message-assistant" data-done={block.done}>
       <Markdown text={block.text} streaming={!block.done} local={local} />
-      {!readOnly ? <MessageTodoMenu text={block.text} seq={block.seq} className="absolute -top-1 right-9" /> : null}
+      {!readOnly ? <MessageTodoMenu text={block.text} seq={block.seq} /> : null}
       {/* 手机上省去会遮住正文的常驻按钮。宽屏无悬停时一直显示；有悬停时在悬停或聚焦时显示。复制成功的对勾始终可见。 */}
       {!isPhone ? (
         <button
@@ -638,7 +638,7 @@ function IconAction({ action, label, icon, testId }: { action: MessageAction; la
       title={action.disabledReason ?? label}
       aria-disabled={disabled || undefined}
       data-testid={testId}
-      className="inline-flex items-center rounded-md p-1.5 text-fg-muted hover:bg-bg-hover hover:text-fg aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg-muted"
+      className={cn(messageActionClass, 'aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg-muted')}
       onClick={() => {
         if (action.disabledReason) toast.info(action.disabledReason)
         else action.onClick()

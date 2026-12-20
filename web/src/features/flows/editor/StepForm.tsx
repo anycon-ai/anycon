@@ -198,7 +198,9 @@ const inline = 'inline-block h-control-sm rounded-md border border-border-strong
 function InlineCount({ label, path, value, max, change }: { label: string; path: string; value: number; max: number; change: (value: number) => void }) {
   const problem = useProblems(path)
   const valid = Number.isInteger(value) && 1 <= value && value <= max
-  return <input type="number" aria-label={label} min={1} max={max} value={value} aria-invalid={!valid || !!problem.error} className={cn(inline, 'w-14 px-2')}
+  // 数字按整个框居中，不继承外层句子的行高，也不给右侧的原生步进按钮分走文字宽度。
+  return <input type="number" aria-label={label} min={1} max={max} value={value} aria-invalid={!valid || !!problem.error}
+    className={cn(inline, 'w-14 px-4 text-center leading-normal tabular-nums [&::-webkit-inner-spin-button]:-me-3')}
     onChange={e => change(Number(e.target.value))} />
 }
 

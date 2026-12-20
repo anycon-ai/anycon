@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - On iOS, the message box stays just above the onscreen keyboard. Opening the keyboard in Safari could leave a large gap below the box.
+- In the flow editor, the limits for loop rounds and list items are centered in their number fields.
 - If an external workspace disk is unplugged or stops responding, the node can still start and serve projects on other disks. Requests for projects on the affected disk report "the disk is not responding" or "the workspace root is not available". When the disk comes back, its projects reappear within a few seconds without a restart.
 
 ## [0.6.2] - 2026-12-18

@@ -83,7 +83,7 @@ export function ComposerAttachments({ nodeId, items, unsupported, onRemove, onRe
   const failed = items.find((i) => i.state === 'error')
   return (
     <div className="px-3 pt-3" data-testid="composer-attachments">
-      <ul className="flex flex-wrap gap-2" aria-label={t('composer.attachments')}>
+      <ul className="flex flex-wrap gap-2 keyboard:flex-nowrap keyboard:overflow-x-auto" aria-label={t('composer.attachments')}>
         {items.map((item) => {
           const props: ChipProps = { nodeId, item, unsupported: unsupported?.(item), onRemove: () => onRemove(item.id), onRetry: () => onRetry(item.id) }
           return <li key={item.id}>{item.kind === 'file' ? <FileChip {...props} /> : <ImageThumb {...props} />}</li>

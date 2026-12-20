@@ -753,7 +753,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             ) : (
               // relative：收起时输入框绝对定位在这一块的底部（横幅在下面时就是横幅的上沿）
               <>
-                <div className="relative shrink-0">
+                {/* 键盘上方空间不够时允许这一栏缩小，从底部起滚，给下面的待审批横幅留出位置。 */}
+                <div className={composerCollapsed ? 'relative shrink-0' : 'relative shrink-0 keyboard:flex keyboard:shrink keyboard:flex-col-reverse keyboard:overflow-y-auto'}>
                   <Composer
                     key={sessionId}
                     draftKey={sessionId}

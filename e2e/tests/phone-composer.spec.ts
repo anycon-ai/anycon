@@ -4,15 +4,23 @@
  *   a. 有待审批时横幅贴着屏幕底边，收起的浮动按钮在横幅上沿之上，不盖住横幅里的「查看」
  *   b. 展开后的两行输入框占满文字宽度，右下角就是浮动按钮原来的位置，也在横幅之上
  *   c. 360px 手机的项目和工作位置在卡片上方托盘里选择，长标签截断、不横向溢出
+ *   d. 模拟软键盘缩小、平移可视区域，在新建页和会话页带图输入多行并发送
  *
  * daemon 是所有用例共用的：量完要答复掉这里发起的权限请求。留着它，后面的用例（rules、inbox……）在「待处理」里
  * 答复自己的请求之后，选中会落到这一条上。会话可以留着。
  */
-import { expect, test, type Page } from '@playwright/test'
+import { devices, expect, test, type Page } from '@playwright/test'
 
+import { repoRoot } from '../helpers/env.js'
 import { makeRepoProject } from '../helpers/git.js'
 import { readState } from '../helpers/state.js'
-import { CONNECT_TIMEOUT, TURN_TIMEOUT, pairNewBrowser, pendingCard } from '../helpers/ui.js'
+import {
+  CONNECT_TIMEOUT,
+  TURN_TIMEOUT,
+  nodeBase,
+  pairNewBrowser,
+  pendingCard,
+} from '../helpers/ui.js'
 
 /** 在会话页上答复这个会话的请求（允许一次），等到它不再等答复。 */
 async function answerPending(page: Page, timeout?: number): Promise<void> {
@@ -22,6 +30,72 @@ async function answerPending(page: Page, timeout?: number): Promise<void> {
     .click({ timeout })
   await expect(pendingCard(page)).toHaveCount(0, { timeout: timeout ?? 15_000 })
 }
+
+test('手机键盘弹起后，新建和已有会话带图写多行仍能点发送', async ({ browser }) => {
+  const viewport = { width: 402, height: 714 }
+  const { context, page } = await pairNewBrowser(browser, readState(), {
+    deviceName: 'Phone keyboard',
+    contextOptions: {
+      viewport,
+      hasTouch: true,
+      isMobile: true,
+      userAgent: devices['iPhone 15 Pro']!.userAgent,
+    },
+  })
+  try {
+    await page.goto(`${nodeBase(page)}/new`)
+    const input = page.getByTestId('composer-input')
+    const send = page.getByTestId('composer-send')
+    await expect(input).toBeVisible({ timeout: CONNECT_TIMEOUT })
+    // tap 会自动滚动，先验证输入框和按钮完整可见，卡片下沿离可视区域底部 12px。
+    const checkSend = async (bottom: number) => {
+      await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open')
+      await expect(page.getByTestId('composer-attachment')).toHaveCount(2)
+      await expect(send).toBeEnabled()
+      await expect(input).toBeInViewport({ ratio: 1 })
+      await expect(send).toBeInViewport({ ratio: 1 })
+      const card = (await page.getByTestId('composer-box').boundingBox())!
+      expect(Math.abs(card.y + card.height - (bottom - 12))).toBeLessThanOrEqual(1)
+    }
+    const photos = ['icon-192.png', 'icon-512.png'].map((name) => `${repoRoot}web/public/${name}`)
+    await page.getByTestId('composer-file-input').setInputFiles(photos)
+    await input.fill('第一行\n第二行\n第三行')
+    // 新建页：两个视口一起缩小，Safari 为露出光标又滚动了文档。
+    await page.setViewportSize({ width: viewport.width, height: 383 })
+    await page.evaluate(() => {
+      document.getElementById('root')!.style.height = 'calc(100% + 98px)'
+      window.scrollTo(0, 98)
+    })
+    await expect(page.getByTestId('menu-button')).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => window.scrollY)).toBe(98)
+    await checkSend(383)
+    await input.fill('多行输入\n'.repeat(15))
+    await checkSend(383)
+    await send.tap()
+    await expect(page).toHaveURL(/\/s\/sess_[0-9A-Za-z]+$/, { timeout: TURN_TIMEOUT })
+    await page.evaluate(() => document.getElementById('root')!.style.removeProperty('height'))
+    await page.setViewportSize(viewport)
+    await expect(page.locator('html')).not.toHaveAttribute('data-keyboard', 'open')
+    await page.getByTestId('composer-fab').tap()
+    // 已有会话：布局视口不变，只有可视区域缩短并向下平移。
+    await page.evaluate(() => {
+      const vv = window.visualViewport!
+      Object.defineProperties(vv, {
+        height: { value: 384 },
+        offsetTop: { value: 180 },
+        pageTop: { value: 180 },
+      })
+      vv.dispatchEvent(new Event('resize'))
+    })
+    await page.getByTestId('composer-file-input').setInputFiles(photos)
+    await input.fill('继续写\n'.repeat(15))
+    await checkSend(180 + 384)
+    await send.tap()
+    await expect(page.getByTestId('composer-fab')).toBeVisible()
+  } finally {
+    await context.close()
+  }
+})
 
 test('手机：浮动按钮在待审批横幅之上，不盖住「查看」；展开后卡片的右下角就是按钮的位置', async ({
   browser,

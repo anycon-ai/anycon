@@ -31,8 +31,8 @@ describe('index.css', () => {
     expect(css).toMatch(/@media \(prefers-contrast: more\)\s*\{\s*:root\s*\{\s*--fg-subtle:\s*var\(--fg-muted\)/)
   })
 
-  it('with the soft keyboard up the shell is pinned to the visual viewport (iOS ignores interactive-widget)', () => {
-    expect(css).toMatch(/:root\[data-keyboard\] \.h-screen-dvh\s*\{[^}]*position:\s*fixed;[^}]*height:\s*var\(--vv-height[^}]*transform:\s*translateY\(var\(--vv-top/)
+  it('keeps the shell inside the visual viewport while the soft keyboard is open', () => {
+    expect(css).toMatch(/:root\[data-keyboard\] \.h-screen-dvh\s*\{[^}]*position:\s*absolute;[^}]*top:\s*var\(--vv-top[^}]*height:\s*var\(--vv-height[^}]*overflow:\s*clip;/)
     expect(css).toMatch(/@custom-variant keyboard \(&:where\(\[data-keyboard\] \*\)\);/)
   })
 })

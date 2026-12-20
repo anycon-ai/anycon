@@ -1,8 +1,8 @@
 <h1 align="center">
-  <a href="https://anycon.ai/"><img src="docs/assets/readme/en/banner.webp" width="100%" alt="Anycon — Stop babysitting your coding agents. Run Claude Code and Codex on your machine and review their work from your phone."></a>
+  <a href="https://anycon.ai/"><img src="docs/assets/readme/en/banner.webp" width="100%" alt="Anycon — Leave your dev machine at home. Use Claude Code or Codex from a laptop or phone without a VPN."></a>
 </h1>
 
-**Run Claude Code, Codex, and [other coding agents](#supported-agents) on your own machines.** Approve commands from your phone, give recurring tasks to Twin, or have one agent build a feature and another review it.
+**Leave your dev machine at home. Take any laptop.** Run Claude Code, Codex, or [another coding agent](#supported-agents) on your Mac mini, workstation, or server. Open a browser to start a task, review the diff, and preview the running app. Switch to your phone to approve a command. No VPN required.
 
 Open source · Self-hostable · End-to-end encrypted [session traffic](#privacy-model)
 
@@ -22,17 +22,20 @@ Open source · Self-hostable · End-to-end encrypted [session traffic](#privacy-
 
 ## See Anycon in action
 
-You leave your desk while Claude Code investigates a failing test. It needs permission to run a command. Open **Inbox** on your phone, check the command, and tap **Allow**. The tests run on your computer, and you can read the result on the train.
+From your laptop, ask Claude Code to fix a failing test on your home machine. Close the lid and catch your train. When Claude Code asks to run a command, open **Inbox** on your phone, read the command, and tap **Allow** to approve it once. The test runs at home.
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" width="72%" alt="A command request arrives on the phone. The developer approves the steps and Claude Code fixes the failing test on the paired computer.">
+  <img src="docs/assets/readme/en/hero.webp" width="72%" alt="A command request arrives on the phone. The developer approves the steps and Claude Code fixes the failing test on the paired computer."><br>
+  <sub>Anycon v0.6.3 · Example session in the Web UI</sub>
 </p>
 
 ## Why Anycon
 
 - **Keep your setup.** Keep using your existing agent subscriptions, local databases, and tools. Closing the browser leaves sessions running.
-- **Work from a phone browser.** Your machine connects out to the hub. No mobile app, VPN, public IP, or port forwarding required.
+- **Connect from a browser.** Your machine connects out to the hub. No mobile app, VPN, public IP, or port forwarding required.
 - **Check one inbox.** Answer questions, approve plans, and review changes across your projects without checking every session.
+
+**Before you head out**, [try it over a hotspot](https://anycon.ai/docs/#before-you-leave-home). Keep your home machine awake and online. Anycon handles agent requests. Have a fallback for OS dialogs, login after a restart, or apps that need the full desktop.
 
 ## Quick start
 
@@ -62,7 +65,13 @@ anycon init
 
 Press Enter to accept the public hub, workspace (`~/anycon`), and machine name, or enter your own values. Choose to start the daemon now and at login, then pair a browser. Run `anycon pair` for a fresh code or `anycon agents` to check which agents the daemon found.
 
-**3. Open [hub.anycon.ai](https://hub.anycon.ai)** on your phone, sign in by email, and enter the 16-character code. Pick a project under your workspace, clone a repo, or link an existing folder. Try asking **“Which tests cover this project’s main feature? Show me how to run them.”**
+**3. Open [hub.anycon.ai](https://hub.anycon.ai)** on your laptop or phone, sign in by email, and enter the 16-character code. Pick a project under your workspace, clone a repo, or link an existing folder.
+
+**4. Check the permission mode before sending.** New sessions and manually dispatched to-dos preselect the last-used or default mode. If the node allows it, that can include Codex **Full Access**. A preselected dangerous mode shows a warning. You only get a confirmation prompt when you switch to it manually. To review file edits and commands first, try Claude Code with **Always Ask**.
+
+Ask **“Which tests cover this project’s main feature? Show me how to run them.”**
+
+Workspace on an external drive? While it’s disconnected, you can still work on projects on other drives. If the workspace root is unavailable, [temporary sessions](https://anycon.ai/docs/projects/#temporary-sessions) use `~/.anycon-scratch/` by default. You can’t turn those sessions directly into projects. Reconnect the drive and its projects reappear automatically.
 
 [Try a walkthrough with a reproducible bug](https://anycon.ai/blog/anycon-from-zero/) · [Troubleshoot setup](https://anycon.ai/docs/troubleshooting/)
 
@@ -83,6 +92,18 @@ anycon pair
 
 </details>
 
+## Work from anywhere
+
+**Try the change on your laptop.** Ask the agent to start the dev server on your home machine. In the same session, open [Preview](https://anycon.ai/docs/preview/) and select its port. Try the page, then open [Changes](https://anycon.ai/docs/worktrees/) to inspect the diff against the base branch. Each session can have its own Git worktree, so several agents can work on the same repo.
+
+Expand a group of tool steps to see individual commands and their approvals. Open a screenshot and tap the area you want to inspect at actual size.
+
+Pair your phone and enable push notifications to hear when an agent needs you. On iOS, add the Web UI to your home screen first.
+
+<p align="center">
+  <img src="docs/assets/readme/en/preview.webp" width="86%" alt="A browser preview of the storefront running on the developer’s computer, opened from the session.">
+</p>
+
 ## Meet Twin
 
 **Give Twin your Monday maintenance list.** Schedule a repeating to-do to check for dependency updates and run the tests. Twin can start a Claude Code session in a separate Git worktree, ask which version you want, or wait. Its run history explains the decision.
@@ -96,7 +117,7 @@ You choose the projects, concurrency, and daily dispatch limit. **Twin cannot ap
 <details>
 <summary>Set up Twin and write your first rule</summary>
 
-1. In **Node settings → Twin**, choose a model for **Triage**. You can use a local agent such as Claude Code or configure a model API. To set the node password for changing backends from the browser, run `anycon passwd` on the machine.
+1. Open the node menu at the top of the sidebar and select **Manage nodes**. In your node’s settings, open **Twin** and choose a model for **Triage**. You can use a local agent such as Claude Code or configure a model API. To set the node password for changing backends from the browser, run `anycon passwd` on the machine.
 2. Choose a Git project with at least one commit, select Claude Code for the sessions, and set concurrency and daily dispatch limits. The first time you select **Save scope**, Twin previews its plan. This uses one model call and starts no sessions. Review the plan before enabling Twin.
 3. On a to-do, select **Give to Twin**. For recurring work, set a repeat schedule and assign each copy to Twin. Answer questions and review completed work in **Inbox**.
 
@@ -116,17 +137,7 @@ Suppose you're adding CSV export for orders. You approve the plan. Codex spots a
 
 To start a run, open a to-do and choose **Let an agent handle it → Plan, build, review**. Set a dispatch limit and check push permissions for each role. With local Codex, you must explicitly accept that it can push and open pull requests. The daemon makes checkpoint commits on the run branch, so Git needs an initial commit and a configured author.
 
-[Customize a flow](https://anycon.ai/docs/flows/) to run steps in parallel, branch on test results, or pause for your answer.
-
-## Work from anywhere
-
-**Check the result on your phone.** Open the agent’s dev server in the session, try the page, and inspect the diff against the base branch. Each session can have its own Git worktree, so several agents can work on the same repo.
-
-Enable push notifications to hear when an agent needs you. On iOS, add the Web UI to your home screen first.
-
-<p align="center">
-  <img src="docs/assets/readme/en/preview.webp" width="86%" alt="A browser preview of the storefront running on the developer’s computer, opened from the session.">
-</p>
+Want to add a test? In **Twin → Flows**, find the built-in template, select **New from this**, and use **+** between steps to insert a check. Define its command on the node first. You can also [customize a flow](https://anycon.ai/docs/flows/) to run steps in parallel or branch on test results.
 
 ## Work across machines
 
@@ -190,12 +201,12 @@ These are the key points. The full text is in [docs/privacy.md](docs/privacy.md)
 ### Run your own hub
 
 ```bash
-docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:latest
-docker logs anycon-hub    # prints a one-time admin token on first start
+docker run -d --name anycon-hub -p 127.0.0.1:8900:8900 -v anycon-data:/data \
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:0.6.3
+docker logs anycon-hub
 ```
 
-Put a TLS reverse proxy in front of the hub, which serves plain HTTP. Enter your `ANYCON_PUBLIC_URL` during `anycon init` and sign in with the admin token. See the [self-hosting guide](https://anycon.ai/docs/self-host/) for proxy settings and [deployment notes](docs/deploy.md) for backups, upgrades, and multi-user mode.
+The hub prints the admin token once on first start. This example uses a TLS reverse proxy on the same host as the hub. Enter your `ANYCON_PUBLIC_URL` during `anycon init` and sign in with the admin token. See the [self-hosting guide](https://anycon.ai/docs/self-host/) for proxy settings and [deployment notes](docs/deploy.md) for backups, upgrades, and multi-user mode.
 
 <details>
 <summary>Supported platforms, image tags, and building from source</summary>
@@ -204,7 +215,7 @@ Put a TLS reverse proxy in front of the hub, which serves plain HTTP. Enter your
 - `anycon service install` registers a launchd agent on macOS, a systemd user service on Linux, and a scheduled task on Windows that starts the daemon at logon without a console window.
 - Self-update (macOS and Linux, installed with the script) downloads the release from GitHub, verifies its build provenance offline, waits until no session is running, and rolls back the binary and any database migration if the new version fails to start. It is off while running as root. An existing standalone binary without the installer's marker joins after you confirm a local `anycon update`. See [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查).
 - Each [GitHub release](https://github.com/anycon-ai/anycon/releases) also carries the prebuilt binaries, with checksums and build provenance.
-- The hub image is built for `linux/amd64` and `linux/arm64` and tagged `<version>` (e.g. `0.6.1`), `<major>.<minor>` (`0.6`), and `latest`. Pin a version in production.
+- The hub image is built for `linux/amd64` and `linux/arm64` and tagged `<version>` (e.g. `0.6.3`), `<major>.<minor>` (`0.6`), and `latest`. Pin a version in production.
 - From source: `cargo install --path crates/cli --locked` in a clone (needs a current stable Rust toolchain; on Windows also `cargo install --path crates/windows-launcher --locked` for the console-less launcher the service uses), and `docker build -f docker/hub.Dockerfile -t anycon-hub .` for the hub image.
 
 </details>
@@ -238,7 +249,7 @@ Run `anycon pair` on your node to get a fresh pairing code. On another computer,
 
 ```bash
 anycon connect https://hub.anycon.ai --code 7K3P-Q2MX-4FWD-H8RT
-anycon new --project my-app "run the tests and fix whatever fails"
+anycon new --agent claude-code --project my-app "run the tests and fix whatever fails"
 ```
 
 With the [TypeScript SDK](packages/sdk) already paired, list the built-in templates and your saved flows alongside their maximum dispatch counts. Replace `mac-mini` with your node name.

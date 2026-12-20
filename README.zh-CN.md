@@ -1,8 +1,8 @@
 <h1 align="center">
-  <a href="https://anycon.ai/zh/"><img src="docs/assets/readme/zh/banner.webp" width="100%" alt="Anycon — 别再守着 AI 写代码了。Claude Code 和 Codex 在你的电脑上运行，用手机审批命令、验收改动。"></a>
+  <a href="https://anycon.ai/zh/"><img src="docs/assets/readme/zh/banner.webp" width="100%" alt="Anycon — 开发机留在家里，出门带台轻薄本。用浏览器操作 Claude Code 和 Codex，无需 VPN。"></a>
 </h1>
 
-**让 Claude Code、Codex 和[其他编程 agent](#支持的-agent) 在你自己的机器上工作。** 用手机审批命令，把重复任务交给 Twin，或者让一个 agent 写代码，另一个负责审查。
+**开发机留在家里，出门带台轻薄本。** 让 Claude Code、Codex 或[其他编程 agent](#支持的-agent) 在你的 Mac mini、工作站或服务器上改代码、跑测试。轻薄本打开浏览器就能派任务、看改动、预览网页，路上换手机也能批准命令。无需 VPN。
 
 开源 · 可自建 · [会话通信端到端加密](#隐私模型)
 
@@ -22,17 +22,20 @@
 
 ## 看看 Anycon 怎么用
 
-出门前让 Claude Code 修一个失败的测试。坐上地铁，发现它在等你批准一条命令。打开手机里的「待处理」，看清命令，点「允许」。测试在电脑上继续跑，结果在手机上就能看。
+在轻薄本上让 Claude Code 修一个失败的测试，合上电脑去赶地铁。路上它需要你批准一条命令。用手机打开「待处理」，看清命令，点 **Allow** 批准这一次。测试在家里的主机上继续跑，手机上就能看结果。
 
 <p align="center">
-  <img src="docs/assets/readme/zh/hero.webp" width="72%" alt="手机收到命令审批请求。开发者逐步批准，Claude Code 在配对的电脑上修好失败的测试。">
+  <img src="docs/assets/readme/zh/hero.webp" width="72%" alt="手机收到命令审批请求。开发者逐步批准，Claude Code 在配对的电脑上修好失败的测试。"><br>
+  <sub>Anycon v0.6.3 · Web UI 示例会话</sub>
 </p>
 
 ## 为什么用 Anycon
 
 - **沿用已有的开发环境。** agent 继续用你已有的订阅、代码目录、数据库和工具。关掉浏览器，会话继续跑。
-- **手机上打开浏览器就能用。** 你的机器主动连接中继服务 hub，无需安装手机应用、配置 VPN、公网 IP 或端口转发。
+- **有浏览器就能接上。** 你的机器主动连接中继服务 hub，无需安装手机应用、配置 VPN、公网 IP 或端口转发。
 - **需要你决定的事都在「待处理」。** 跨项目回答问题、批准计划、验收改动，省去逐个查看会话的时间。
+
+**出门前**，先[用手机热点试一次](https://anycon.ai/zh/docs/#出门前检查)。家里的主机要保持唤醒和联网。Anycon 能处理 agent 的审批请求，遇到系统弹窗、重启后登录或要操作桌面应用时，仍要有备用办法。
 
 ## 快速开始
 
@@ -62,7 +65,13 @@ anycon init
 
 按回车接受默认的公共 hub、工作区（`~/anycon`）和机器名，也可以自行指定。选择立即启动 daemon 并在登录时自启，再选择配对浏览器。用 `anycon pair` 获取新码，用 `anycon agents` 查看检测到的 agent。
 
-**3. 用手机打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入 16 位配对码。选择工作区里的项目，也可以克隆仓库或关联已有目录。第一条消息可以试试 **「项目的核心功能有哪些测试？告诉我怎么运行。」**
+**3. 用轻薄本或手机打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入 16 位配对码。选择工作区里的项目，也可以克隆仓库或关联已有目录。
+
+**4. 核对权限模式，再发第一条消息。** 新会话和手动派发的清单项会预选上次使用的模式或默认模式。节点允许时，Codex 的 **Full Access** 也可能被预选。此时界面只显示警告，手动切换到危险模式时才会要求确认。想在改文件和执行命令前先审批，试试 Claude Code 的 **Always Ask**。
+
+选好项目后，可以问 **「项目的核心功能有哪些测试？告诉我怎么运行。」**
+
+工作区在移动硬盘上？拔掉硬盘时，其他磁盘上的项目仍可用。主工作区不可用时也能开[临时会话](https://anycon.ai/zh/docs/projects/#临时会话)，默认保存在 `~/.anycon-scratch/`，这类会话不能直接转成项目。重新接上硬盘后，项目会自动出现。
 
 [跟着教程用手机修一个 bug](https://anycon.ai/zh/blog/anycon-from-zero/) · [排查安装问题](https://anycon.ai/zh/docs/troubleshooting/)
 
@@ -83,6 +92,18 @@ anycon pair
 
 </details>
 
+## 在轻薄本上验收改动
+
+**先试页面，再看代码。** 让 agent 在家里的开发机上启动开发服务器。用轻薄本打开同一会话，在[预览](https://anycon.ai/zh/docs/preview/)里选中对应的端口，试用页面，再切到[改动](https://anycon.ai/zh/docs/worktrees/#查看改动)对照基准分支检查 diff。每个会话都可以有独立的 Git worktree，几个 agent 能同时在一个仓库里工作。
+
+会话里连续的工具步骤会收成一行，点开就能查看命令和审批结果。点开截图，再轻点要检查的位置，就能按原始大小看细节。
+
+配对手机并打开推送通知，agent 需要你时就能收到提醒。iOS 上要先把 Web UI 添加到主屏幕。
+
+<p align="center">
+  <img src="docs/assets/readme/zh/preview.webp" width="86%" alt="直接在会话里预览开发机器上运行的商店页面。">
+</p>
+
 ## 把重复的活交给 Twin
 
 **每周一检查依赖更新、跑测试，把这件事交给 Twin。** 设好周期清单项后，Twin 可以让 Claude Code 在独立的 Git worktree 里动手，也可以先问你要升到哪个版本，或暂缓处理。运行记录里能看到它的决定和理由。
@@ -96,7 +117,7 @@ anycon pair
 <details>
 <summary>配置 Twin 和第一条规则</summary>
 
-1. 打开「节点设置 → Twin」，为「分拣」选择判断后端。可以用本机的 Claude Code，也可以配置模型 API。从浏览器修改后端需要节点口令，在机器上运行 `anycon passwd` 即可设置。
+1. 从侧栏顶部的节点菜单打开「管理节点」，进入目标节点的设置，选择「Twin」，为「分拣」选择判断后端。可以用本机的 Claude Code，也可以配置模型 API。从浏览器修改后端需要节点口令，在机器上运行 `anycon passwd` 即可设置。
 2. 选择至少有一次提交的 Git 项目，用 Claude Code 执行任务，设定并发会话数和每天的派发上限。第一次点「保存范围」会先试跑。试跑消耗一次判断调用，不执行任务。看过计划再启用 Twin。
 3. 在清单项上点「交给 Twin」。如果要定期执行，设置重复周期，并把每次生成的清单项交给 Twin。你可以在「待处理」里回答问题、验收结果。
 
@@ -116,17 +137,7 @@ anycon pair
 
 每次流程都由你手动启动。打开清单项，点「让 agent 处理」，选择「规划、实现、审查」。设置派发上限并核对每个角色的推送权限。选用本机 Codex 时，需要明确接受它可以推送和创建 PR。daemon 会在流程分支上提交检查点，项目需要至少一次 Git 提交，并配好提交者姓名和邮箱。
 
-你还可以[自定义流程](https://anycon.ai/zh/docs/flows/)，让独立步骤并行执行，根据测试结果走不同分支，或停下来等你答复。
-
-## 用手机验收改动
-
-**先看看页面效果，再看代码。** 在会话里打开 agent 启动的开发服务器，试用页面，再对照基准分支检查 diff。每个会话都可以有独立的 Git worktree，几个 agent 能同时在一个仓库里工作。
-
-打开推送通知，agent 需要你时就能收到提醒。iOS 上要先把 Web UI 添加到主屏幕。
-
-<p align="center">
-  <img src="docs/assets/readme/zh/preview.webp" width="86%" alt="直接在会话里预览开发机器上运行的商店页面。">
-</p>
+想把测试也加入流程？在「Twin → 流程」里找到内置模板，点「基于它新建」，再点两个步骤之间的 **+** 插入检查。检查命令要先在节点本机定义。你也可以[自定义流程](https://anycon.ai/zh/docs/flows/)，让独立步骤并行执行，或根据测试结果走不同分支。
 
 ## 跨机器协作
 
@@ -190,12 +201,12 @@ anycon pair
 ### 自建 hub
 
 ```bash
-docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:latest
-docker logs anycon-hub    # 首次启动会打印一次管理员 token
+docker run -d --name anycon-hub -p 127.0.0.1:8900:8900 -v anycon-data:/data \
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:0.6.3
+docker logs anycon-hub
 ```
 
-hub 提供明文 HTTP，需要在前面配置 TLS 反向代理。运行 `anycon init` 时填入你的 `ANYCON_PUBLIC_URL`，用管理员 token 登录。反向代理配置见[自建指南](https://anycon.ai/zh/docs/self-host/)，备份、升级和多用户模式见[部署文档](docs/deploy.md)。
+首次启动时，日志会打印一次管理员 token。示例只在本机开放 HTTP 端口，请在同一台机器上配置 TLS 反向代理。运行 `anycon init` 时填入你的 `ANYCON_PUBLIC_URL`，用管理员 token 登录。反向代理配置见[自建指南](https://anycon.ai/zh/docs/self-host/)，备份、升级和多用户模式见[部署文档](docs/deploy.md)。
 
 <details>
 <summary>支持的平台、镜像标签、从源码构建</summary>
@@ -204,7 +215,7 @@ hub 提供明文 HTTP，需要在前面配置 TLS 反向代理。运行 `anycon 
 - `anycon service install` 在 macOS 上注册 launchd 服务，在 Linux 上注册 systemd 用户服务，在 Windows 上注册一个登录时启动 daemon、没有控制台窗口的计划任务。
 - 自更新（macOS 和 Linux，用安装脚本装的）从 GitHub 下载发布包，离线校验构建来源证明，等没有会话在跑时才重启；新版启动失败就还原二进制和数据库迁移。以 root 运行时不可用。已有的、没有安装标记的独立二进制，在本机运行 `anycon update` 并确认后纳入自更新。见 [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查)。
 - 每个 [GitHub Release](https://github.com/anycon-ai/anycon/releases) 也附带预构建的二进制、校验和与构建来源证明。
-- hub 镜像有 `linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>`（如 `0.6.1`）、`<主>.<次>`（`0.6`）和 `latest`。生产环境请钉住版本。
+- hub 镜像有 `linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>`（如 `0.6.3`）、`<主>.<次>`（`0.6`）和 `latest`。生产环境请钉住版本。
 - 从源码构建：在克隆下来的仓库里跑 `cargo install --path crates/cli --locked`（需要较新的 stable Rust 工具链；Windows 上再装一个服务用的、没有控制台窗口的启动器：`cargo install --path crates/windows-launcher --locked`），hub 镜像用 `docker build -f docker/hub.Dockerfile -t anycon-hub .`。
 
 </details>
@@ -238,7 +249,7 @@ hub 提供明文 HTTP，需要在前面配置 TLS 反向代理。运行 `anycon 
 
 ```bash
 anycon connect https://hub.anycon.ai --code 7K3P-Q2MX-4FWD-H8RT
-anycon new --project my-app "跑一下测试，把失败的修了"
+anycon new --agent claude-code --project my-app "跑一下测试，把失败的修了"
 ```
 
 [TypeScript SDK](packages/sdk/README.zh-CN.md) 配对后，可以列出内置模板和自建流程，查看每个流程最多会派发多少次会话。把 `mac-mini` 换成你的节点名。

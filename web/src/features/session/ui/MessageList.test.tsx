@@ -286,6 +286,48 @@ describe('MessageList', () => {
     expect(onLoadOlder).toHaveBeenCalled()
   })
 
+  it('continues past merged task snapshots on click, ignoring new messages at the live end', async () => {
+    const onLoadOlder = vi.fn()
+    const task = (seq: number) => ev({ type: 'task', id: 'reports', kind: 'subagent', title: 'Reports', status: 'running' }, { seq })
+    const message = (seq: number) => ev({ type: 'user_message', message_id: String(seq), content: `msg ${seq}`, by_device: 'me' }, { seq })
+    const show = (events: ReturnType<typeof ev>[], loadingOlder = false) => (
+      <MessageList {...props({ blocks: buildView(events).blocks, oldestSeq: events[0]!.seq, hasMoreOlder: true, loadingOlder, onLoadOlder })} />
+    )
+    const { rerender } = render(show([task(402)]))
+    await userEvent.setup().click(screen.getByTestId('load-older'))
+    rerender(show([task(202), task(402), message(403)], true))
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    rerender(show([task(202), task(402), message(403)]))
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+    rerender(show([message(2), task(202), task(402), message(403)]))
+    expect(screen.getByText('msg 2')).toBeVisible()
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('new-messages')).toBeNull()
+  })
+
+  it('bounds manual paging, and stops on an unchanged cursor or the start of history', async () => {
+    const onLoadOlder = vi.fn()
+    const show = (oldestSeq: number, loadingOlder = false, hasMoreOlder = true) => (
+      <MessageList {...props({ oldestSeq, loadingOlder, hasMoreOlder, onLoadOlder })} />
+    )
+    const { rerender } = render(show(100))
+    const click = () => userEvent.setup().click(screen.getByTestId('load-older'))
+    await click()
+    rerender(show(100, true))
+    rerender(show(100))
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    await click()
+    for (let seq = 99; seq >= 95; seq--) rerender(show(seq))
+    expect(onLoadOlder).toHaveBeenCalledTimes(6)
+    const notice = useUi.getState().toasts.at(-1)!
+    expect(notice.text).toMatch(/merged into existing messages/)
+    useUi.getState().dismiss(notice.id)
+    await click()
+    rerender(show(1, false, false))
+    expect(onLoadOlder).toHaveBeenCalledTimes(7)
+    expect(screen.queryByTestId('load-older')).toBeNull()
+  })
+
   it('a long (virtualized) session puts its rows after the “load older” button, not on top of it', () => {
     // 行容器在滚动内容里往下挪了 60px（顶部留白 + 按钮）：第一行在容器里从 0 开始，不再从滚动内容的顶端开始
     const offset = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
@@ -920,6 +962,19 @@ describe('consecutive steps', () => {
   const done: Event = { type: 'turn_done', turn_id: 1, reason: 'completed' }
 
   beforeEach(() => usePrefs.setState({ toolSteps: 'grouped', thinkingDisplay: 'collapsed' }))
+
+  it('keeps paging when earlier steps only extend the first collapsed group', async () => {
+    const events = evs([start, ...grep('a'), ...grep('b'), ...grep('c'), ...grep('d'), ...grep('e'), done])
+    const onLoadOlder = vi.fn()
+    const show = (offset: number) => (
+      <MessageList {...props({ blocks: buildView(events.slice(offset)).blocks, oldestSeq: events[offset]!.seq, hasMoreOlder: true, onLoadOlder })} />
+    )
+    const { rerender } = render(show(3))
+    await userEvent.setup().click(screen.getByTestId('load-older'))
+    rerender(show(1))
+    expect(screen.getByTestId('step-group')).toHaveTextContent('5 steps')
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+  })
 
   it('a finished turn folds 4 or more consecutive steps into one summary row that reads as a sentence; 3 or fewer stay as rows', async () => {
     const view = buildView(evs([start, ...read('r1', 'a.ts'), ...grep('g1'), ...read('r2', 'b.ts'), ...shell('false', 'fail'), ...read('r3', 'c.ts'), { type: 'text_delta', text: 'done' }, ...shell('ls'), ...shell('pwd'), done]))

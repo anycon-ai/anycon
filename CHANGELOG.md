@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- In iPhone Safari, the message composer stays above the keyboard when you add photos or type several lines. The Send button could previously be cut off in both new and existing sessions.
 - The three-dot menu now appears below your message beside the rewind button. It could previously be cut off at the left edge of the conversation.
 
 ## [0.6.3] - 2026-12-19

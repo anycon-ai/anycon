@@ -177,8 +177,8 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     el.style.height = 'auto'
     const line = parseFloat(getComputedStyle(el).lineHeight) || 22
     const max = line * MAX_ROWS + 16
+    // CSS 还会按键盘上方的可用高度限高，是否溢出由 overflow-y-auto 按最终高度判断。
     el.style.height = `${Math.min(el.scrollHeight, max)}px`
-    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
   }, [text])
 
   const insertCommand = (name: string, known: readonly string[]): void => {
@@ -464,7 +464,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
         aria-label={t('composer.label')}
         enterKeyHint={enterSends ? 'send' : 'enter'}
         className={cn(
-          'block max-h-[60dvh] min-h-9 w-full resize-none bg-transparent placeholder:whitespace-nowrap placeholder:text-transparent',
+          'block max-h-[var(--composer-input-max,60dvh)] min-h-9 w-full resize-none overflow-y-auto bg-transparent placeholder:whitespace-nowrap placeholder:text-transparent',
           inputFont,
           // 文字占满卡片的宽度，工具栏在下面。上下内边距加起来都是 16px 以内，和增高上限里的 16px 对应
           inputPad,
@@ -473,7 +473,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
           // 强制颜色模式下系统会改掉透明的字色：那时用原生的占位文字（不折行），不画下面的 span，免得叠成两份
           'forced-colors:placeholder:text-[GrayText]',
           // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows（minRows），不按占位文字的行数撑高
-          'supports-[field-sizing:content]:max-h-[min(60dvh,calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
+          'supports-[field-sizing:content]:max-h-[min(var(--composer-input-max,60dvh),calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
           // 两行起步：有了内容按内容算高度时也不缩回一行（脚本那条路径由 rows 保底）
           minRows === 2 && 'min-h-[calc(2lh+16px)]',
         )}

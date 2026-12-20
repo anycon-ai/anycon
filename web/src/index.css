@@ -285,17 +285,20 @@ html[data-font='lg'] {
 }
 
 /* 整页高度：手机上用 dvh，键盘弹起时输入区跟随。Android 靠 index.html 视口的 interactive-widget=resizes-content；
-   iOS Safari 不认它，键盘弹起时由 lib/keyboardInset.ts 写 data-keyboard 和可视区域的尺寸，外壳固定在可视区域里 */
+   iOS 键盘弹起时由 lib/keyboardInset.ts 写 data-keyboard 和可视区域的尺寸，外壳跟随可视区域 */
 .h-screen-dvh {
   height: 100vh;
   height: 100dvh;
 }
 :root[data-keyboard] .h-screen-dvh {
-  position: fixed;
+  position: absolute;
   inset-inline: 0;
-  top: 0;
+  top: var(--vv-top, 0px);
   height: var(--vv-height, 100dvh);
-  transform: translateY(var(--vv-top, 0px));
+  /* overflow-hidden 仍允许浏览器为露出光标而滚动整个外壳。只让里面的列表和输入区滚动。 */
+  overflow: clip;
+  /* 给顶栏、附件和发送栏留出空间。iOS 的 dvh 可能仍包含被键盘盖住的部分。 */
+  --composer-input-max: calc(var(--vv-height) * 0.4);
 }
 
 /* 安全区（刘海、Home 条；横屏 iPhone 的刘海在左边或右边）。都是 utilities 层的工具类，和 p-* / py-* 按 Tailwind 的规则叠：

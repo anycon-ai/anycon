@@ -114,6 +114,7 @@ function ForkHistory({ nodeId, source, onDeleted }: { nodeId: string; source: Se
               blocks={blocks}
               pending={[]}
               hasMoreOlder={history.more}
+              oldestSeq={history.events[0]?.seq}
               loadingOlder={phase !== 'ready'}
               onLoadOlder={() => { setPhase('loading'); setBefore(history.events[0]!.seq) }}
               deviceLabel={label}

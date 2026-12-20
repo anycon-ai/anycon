@@ -188,7 +188,7 @@
 - **折叠段** `Disclosure`（`ui/Disclosure.tsx`）：取代原生 `<details>` 和手写的展开按钮（清单的「已关闭」「重复」分组、权限卡片的「详情」、图表下的数据表、流程里的报告和输出、编辑器的「更多」等）。标题行是一个 `<button aria-expanded aria-controls>`，整行可点，至少一个常规控件高（细指针 32px，粗指针 44px）；箭头在标题前，收起朝右、展开朝下，转动有过渡，减少动态时直接到终态；标题 `fg-muted`，悬停变 `fg`，字号跟外层。收起时内容默认卸载；里面有还没提交的输入（审计页的筛选、编辑器「更多」里的标识符草稿）时用 `keepMounted`，只隐藏不卸载。列表里的分组标题给 `heading`，按钮包在那一级标题里。对话流里的一行灰字（思考行、工具行、答复过的审批行、子 agent 行）不用它：它们是一组，有自己的行样式，见「工具行」。
 - **工具行**（`features/session/ui/Messages.tsx` 的 `ToolFrame` / `ThinkingView` / `SubagentView`，标题在 `ToolHead.tsx`，收起的步骤在 `StepGroup.tsx`）：对话流里的工具调用、思考、子 agent 和收起的步骤都是同一种行。
   - 结构：**图标 · 动词 · 对象 · 附带信息 · 展开箭头**。整行是一个按钮（`aria-expanded`），灰字（`fg-muted`），悬停变 `fg` 并铺一层圆角的 `bg-hover`；负外边距让底色比文字两边各宽 6px，图标仍和正文左边对齐。细指针下 28px 高，粗指针 32px（和改之前一样，不变矮）。动词用界面字体，对象（命令、路径、网址、搜索词）用等宽字体；各段之间有真的空格（flex 里不占位置），读屏和复制出来的文字不粘在一起。
-  - 图标：14px，放在固定宽度的槽里，对读屏隐藏。shell `SquareTerminal`、file_edit `FilePen`、file_read `FileText`、search `Search`、web `Globe`、subagent `Bot`、mcp / other `Puzzle`、思考 `Brain`、收起的步骤 `ListTree`（`ui/toolIcons.ts`，等审批的卡片用同一张表）。在跑的、后台运行中的，槽里换成转圈（带「运行中」的名字），行宽不跳。
+  - 图标：14px，放在固定宽度的槽里，对读屏隐藏。shell `SquareTerminal`、file_edit `FilePen`、file_read `FileText`、search `Search`、web `Globe`、subagent `Bot`、mcp / other `Puzzle`、思考 `AnyconMark`、收起的步骤 `ListTree`（`ui/toolIcons.ts`，等审批的卡片用同一张表）。在跑的、后台运行中的，槽里换成转圈（带「运行中」的名字），行宽不跳。
   - 文字：shell 有说明用说明，没有就是命令本身（不带 `$ `；展开后的命令块带）；file_edit「编辑 <路径>」后面跟 `+N −N`，一次改多个文件用 `title`；file_read「读取 <路径>」；search「搜索「关键词」」，结果数和搜索范围是后面的小字；web「打开 <去掉协议的网址>」；其余是 `toolLabel`。思考：「思考中…」、「思考了 N 秒」，不到 1 秒是「思考过」，想完了没有内容的不画。
   - 路径相对会话的工作目录（信息面板「工作目录」那一项，经 `WorkDirContext` 传下来）：在里面的去掉前缀，在外面的保留绝对路径、家目录缩成 `~`，不知道工作目录就照原样；`title` 是完整路径。放不下时截掉目录、文件名完整（目录和文件名是两段，目录 `truncate`，文件名不收缩）。
   - 失败：图标和文字 `danger`，后面跟「失败」和退出码，不只靠颜色。

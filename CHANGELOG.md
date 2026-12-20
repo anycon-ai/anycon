@@ -2,19 +2,26 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [Unreleased]
+## [0.6.3] - 2026-12-19
 
 ### Added
 
-- If the workspace root is not available (for example its external disk is unplugged or not responding), new sessions without a project use a folder next to the anycon data directory (`~/.anycon-scratch/`) instead of the workspace root. You can still open a session and let an agent help while the disk is away. Such a session cannot be turned into a project directly.
+- If the workspace root is unavailable, you can still start a session without a project. These sessions use a folder next to the anycon data directory (`~/.anycon-scratch/` by default). You cannot turn them directly into projects.
 
 ### Changed
 
 - New sessions and manually dispatched to-dos now preselect the last-used or default permission mode, including Full Access when the node allows it. The Web UI shows a warning for dangerous modes without asking you to confirm again. Switching to a dangerous mode manually still requires confirmation.
+- The message box starts two lines tall in a new session. In an existing session it still starts with one line.
+- Thinking steps and the thinking level selector now use the Anycon logo. The image preview button sits next to the file name in a “Read file” step.
+- On desktop, the session header highlights the selected view with a raised button.
+- The node menu now groups access to each node's home page and settings under "Manage nodes".
 
 ### Fixed
 
-- A workspace root on an external disk that is unplugged or stops responding no longer stops the node. The node starts without that root, only requests for projects on that disk fail (with "the disk is not responding" or "the workspace root is not available"), and everything else keeps working. When the disk is back, its projects reappear within a few seconds, without restarting the node.
+- “Load earlier messages” now looks back up to five pages per click when task updates or collapsed steps fill a page without adding a visible row.
+- On iOS, the message box stays just above the onscreen keyboard. Opening the keyboard in Safari could leave a large gap below the box.
+- In the flow editor, the limits for loop rounds and list items are centered in their number fields.
+- If an external workspace disk is unplugged or stops responding, the node can still start and serve projects on other disks. Requests for projects on the affected disk report "the disk is not responding" or "the workspace root is not available". When the disk comes back, its projects reappear within a few seconds without a restart.
 
 ## [0.6.2] - 2026-12-18
 
@@ -630,7 +637,8 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.3
 [0.6.2]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.2
 [0.6.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.1
 [0.6.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.0

@@ -12,6 +12,15 @@ const PLUS =
   'M140 98 A10 10 0 0 0 120 98 V116 H102 A10 10 0 0 0 102 136 H120 V154 A10 10 0 0 0 140 154 V136 H158 A10 10 0 0 0 158 116 H140 Z'
 export const PLUS_MARK_D = `${BODY} ${PLUS}`
 
+/** 跟随文字颜色的小图标，沿用 favicon 的裁切，让 14px 下的 C 也看得清。 */
+export function AnyconMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="12 12 232 232" className={cn('shrink-0', className)} aria-hidden>
+      <path fill="currentColor" fillRule="evenodd" d={MARK_D} />
+    </svg>
+  )
+}
+
 /**
  * 单色的 A+ 图形，颜色跟 `currentColor`，放在强调色圆底上当「写消息」按钮的图标。
  * viewBox 取设计稿 `public/logo-plus.svg` 的裁切（240 见方、左上偏移 10/12），让 A 在圆里视觉居中。

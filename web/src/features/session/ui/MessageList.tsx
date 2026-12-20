@@ -7,6 +7,7 @@ import type { PermissionRespondParams } from '@/protocol'
 import type { PendingMessage } from '@/stores/drafts'
 import { scrollBehavior } from '@/lib/motion'
 import { usePrefs } from '@/stores/prefs'
+import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { errorSeverity } from '../errors'
@@ -25,6 +26,8 @@ import { TaskLiveContext, TaskPanel } from './Tasks'
 /** 超过这个行数才启用虚拟化；更短的会话全部渲染（更稳，E2E 也更好查）。 */
 export const VIRTUALIZE_THRESHOLD = 80
 const FOLLOW_THRESHOLD_PX = 96
+/** 一页可能全是同一个后台任务的进度快照。一次点击最多补五页，滚动预取仍然只取一页。 */
+const MANUAL_PAGE_LIMIT = 5
 
 export interface MessageListProps {
   /** 拉历史里图片附件用的节点（`blob.get`）；不给就只能显示缓存里有的。 */
@@ -48,6 +51,8 @@ export interface MessageListProps {
   forkDisabledReason?: string
   pending: PendingMessage[]
   hasMoreOlder: boolean
+  /** 已加载的最早事件。合并后的首行不一定能反映翻页进度。 */
+  oldestSeq?: number
   loadingOlder: boolean
   onLoadOlder: () => void
   deviceLabel: (deviceId: string) => string
@@ -103,7 +108,7 @@ export interface MessageListProps {
  * `line`：一行灰字的块（思考、工具、系统提示、答复过的审批）。连着的几行之间只留很小的间距，像一张列表。`seq`：产生这一行的块的第一个事件的 seq。
  * `step`：思考行、工具行（一段连续步骤里的一行，见 `steps.ts`）。
  */
-type Row = { key: string; node: ReactNode; line?: boolean; seq?: number; step?: StepInfo }
+type Row = { key: string; node: ReactNode; line?: boolean; seq?: number; lastStepSeq?: number; step?: StepInfo }
 
 /** 消息流那一层读的外观设置：传给 `buildRows`（它不是组件，不能自己读 store）。 */
 interface RowOptions {
@@ -130,14 +135,14 @@ function groupSteps(rows: Row[], live: boolean, opts: RowOptions, focusSeq: numb
       const first = rows[item.indices[0]!]!
       const id = `steps-${first.key}`
       const items = item.indices.map((i) => rows[i]!)
-      return { key: id, seq: first.seq, line: true, node: <StepGroup id={id} summary={summarizeSteps(items.map((r) => r.step!))} items={items} focus={contains(item.indices)} /> }
+      return { key: id, seq: first.seq, lastStepSeq: items.at(-1)?.seq, line: true, node: <StepGroup id={id} summary={summarizeSteps(items.map((r) => r.step!))} items={items} focus={contains(item.indices)} /> }
     }
     const indices = [...item.hidden, ...item.shown].sort((a, b) => a - b)
     const first = rows[indices[0]!]!
     const id = `steps-${first.key}`
     const hidden = new Set(item.hidden)
     const items = indices.map((i) => ({ ...rows[i]!, hidden: hidden.has(i) }))
-    return { key: id, seq: first.seq, line: true, node: <LiveSteps id={id} items={items} hidden={item.hidden.length} focus={contains(item.hidden)} /> }
+    return { key: id, seq: first.seq, lastStepSeq: items.at(-1)?.seq, line: true, node: <LiveSteps id={id} items={items} hidden={item.hidden.length} focus={contains(item.hidden)} /> }
   })
 }
 
@@ -407,6 +412,8 @@ function MessageListView(props: MessageListProps) {
   const followingRef = useRef(true)
   const lastCount = useRef(0)
   const prevHeight = useRef<number | null>(null)
+  const { onLoadOlder } = props
+  const manual = useRef<{ session?: string; before: number; keys: Set<string>; pages: number } | null>(null)
   const virtual = rows.length > VIRTUALIZE_THRESHOLD
   const rowsRef = useRef(rows)
   rowsRef.current = rows
@@ -441,21 +448,35 @@ function MessageListView(props: MessageListProps) {
   const onScroll = (): void => {
     const el = scrollRef.current
     if (!el) return
+    if (el.scrollTop >= 120) manual.current = null
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_THRESHOLD_PX
     followingRef.current = atBottom
     setFollowing(atBottom)
     if (atBottom) setUnseen(false)
-    if (el.scrollTop < 120 && props.hasMoreOlder && !props.loadingOlder) {
+    if (el.scrollTop < 120 && props.hasMoreOlder && !props.loadingOlder && !manual.current) {
       prevHeight.current = el.scrollHeight
-      props.onLoadOlder()
+      onLoadOlder()
     }
+  }
+
+  function loadEarlier() {
+    prevHeight.current = null
+    if (props.oldestSeq !== undefined) {
+      manual.current = { session: props.sessionId, before: props.oldestSeq, keys: new Set(rows.map((r) => r.key)), pages: 1 }
+    }
+    onLoadOlder()
   }
 
   // 新内容到达：跟随则贴底，否则亮「新消息」浮标；向上翻页后保持视口位置。
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    if (prevHeight.current !== null && !followingRef.current) {
+    if (manual.current && manual.current.session === props.sessionId && props.oldestSeq !== undefined && props.oldestSeq < manual.current.before) {
+      // 从按钮翻页时展示刚补出来的内容，尤其是原来不足一屏、还在跟随底部时。
+      el.scrollTop = 0
+      followingRef.current = el.scrollHeight <= el.clientHeight
+      setFollowing(followingRef.current)
+    } else if (prevHeight.current !== null && !followingRef.current) {
       el.scrollTop += el.scrollHeight - prevHeight.current
       prevHeight.current = null
     } else if (followingRef.current) {
@@ -464,7 +485,28 @@ function MessageListView(props: MessageListProps) {
       setUnseen(true)
     }
     lastCount.current = rows.length
-  }, [props.blocks, props.pending, props.hasMoreOlder, rows.length, scrollToBottom])
+  }, [props.blocks, props.pending, props.hasMoreOlder, props.oldestSeq, props.sessionId, rows.length, scrollToBottom])
+
+  // 手动翻页用折叠后的行判断是否看得到新内容。尾部实时追加的消息不算，游标没动（例如请求失败）也不重试。
+  useLayoutEffect(() => {
+    const request = manual.current
+    if (!request || props.loadingOlder) return
+    const low = props.oldestSeq
+    manual.current = null
+    if (request.session !== props.sessionId || low === undefined || low >= request.before) return
+    // 同一段折叠步骤向前延伸时，摘要的 key 会变，末尾却还是原来那一步。
+    const added = rowsRef.current.some((row) => {
+      const seq = row.lastStepSeq ?? row.seq
+      return seq !== undefined && seq < request.before && !request.keys.has(row.key)
+    })
+    if (added || !props.hasMoreOlder || low <= 1) return
+    if (request.pages >= MANUAL_PAGE_LIMIT) {
+      toast.info(t('session.olderMerged'))
+      return
+    }
+    manual.current = { ...request, before: low, pages: request.pages + 1 }
+    onLoadOlder()
+  }, [props.loadingOlder, props.oldestSeq, props.sessionId, props.hasMoreOlder, onLoadOlder, t])
 
   // 内容高度变化（图片 / 代码高亮 / 流式增长）时，跟随状态下继续贴底
   useEffect(() => {
@@ -513,7 +555,7 @@ function MessageListView(props: MessageListProps) {
           <div className={cn('chat-column py-4', props.bottomInset && 'pb-[calc(6.5rem+env(safe-area-inset-bottom))]', virtual && 'relative')}>
             {props.hasMoreOlder ? (
               <div className="flex justify-center pb-3">
-                <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={props.onLoadOlder} disabled={props.loadingOlder} data-testid="load-older">
+                <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={loadEarlier} disabled={props.loadingOlder} data-testid="load-older">
                   {props.loadingOlder ? <Loader2 className="size-3.5 animate-spin" /> : null}
                   {t('session.loadOlder')}
                 </Button>

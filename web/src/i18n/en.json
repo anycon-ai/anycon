@@ -1900,6 +1900,7 @@
     "promoteTitle": "Turn into a project",
     "promoteBody": "The temporary workspace becomes a project folder with this name.",
     "loadOlder": "Load earlier messages",
+    "olderMerged": "Earlier activity was merged into existing messages. Click again to go further back.",
     "newMessages": "New messages",
     "findingMessage": "Loading the message…",
     "loading": "Loading the session…",

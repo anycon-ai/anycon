@@ -646,6 +646,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                 running={running}
                 pending={pending}
                 hasMoreOlder={open?.hasMoreOlder ?? false}
+                oldestSeq={open?.lowSeq}
                 loadingOlder={loadingOlder}
                 onLoadOlder={() => {
                   setLoadingOlder(true)

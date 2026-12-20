@@ -178,8 +178,9 @@ describe('the switches on the form', () => {
     await user.click(screen.getByTestId('todo-edit-repeat-state-note'))
     expect(screen.getByTestId('todo-edit-repeat-state-note-off')).toHaveTextContent(/describe the commands in the notes yourself/)
     expect(screen.queryByTestId('todo-edit-repeat-state-usage')).toBeNull()
+    // 上一次预览的文字也能启用复制按钮，等开关变更后的防抖请求发出再检查参数。
+    await waitFor(() => expect(previewCalls().at(-1)).toMatchObject({ keep_state: true, state_hint_off: true }))
     await waitFor(() => expect(screen.getByTestId('todo-edit-repeat-state-copy')).toBeEnabled())
-    expect(previewCalls().at(-1)).toMatchObject({ keep_state: true, state_hint_off: true })
     await user.click(screen.getByTestId('todo-edit-repeat-state-copy'))
     expect(screen.getByTestId('todo-edit-body')).toHaveValue(`Look at the open merge requests.\n\n${usageOf(T)}`)
   })

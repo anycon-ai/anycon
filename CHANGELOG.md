@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - New sessions and manually dispatched to-dos now preselect the last-used or default permission mode, including Full Access when the node allows it. The Web UI shows a warning for dangerous modes without asking you to confirm again. Switching to a dangerous mode manually still requires confirmation.
 - The message box starts two lines tall in a new session. In an existing session it still starts with one line.
-- Thinking steps and the thinking level selector now use the Anycon logo. On desktop, the session header highlights the selected view with a raised button.
+- Thinking steps and the thinking level selector now use the Anycon logo. The image preview button sits next to the file name in a “Read file” step.
+- On desktop, the session header highlights the selected view with a raised button.
 - The node menu now groups access to each node's home page and settings under "Manage nodes".
 
 ### Fixed

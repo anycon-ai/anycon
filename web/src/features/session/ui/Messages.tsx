@@ -242,7 +242,7 @@ export function StepChevron({ open }: { open: boolean }) {
 
 /**
  * 一次工具调用：收起时一行，点开看输出。`head` 是「动词 · 对象」（`ToolHead`），`meta` 是附带信息（+N −N、结果数）。
- * `actions` 是这一行右边的按钮（这一行本身是一个按钮，不能把按钮套在里面）；`below` 画在输出下面，和展开 / 收起无关。
+ * `actions` 紧跟在标题后面（标题本身是一个按钮，不能把按钮套在里面）；`below` 画在输出下面，和展开 / 收起无关。
  */
 function ToolFrame({ block, head, children, defaultOpen, meta, actions, below }: { block: ToolBlock; head: ReactNode; children?: ReactNode; defaultOpen?: boolean; meta?: ReactNode; actions?: ReactNode; below?: ReactNode }) {
   const { t } = useTranslation()
@@ -259,7 +259,7 @@ function ToolFrame({ block, head, children, defaultOpen, meta, actions, below }:
     // 收起时是一行灰字（失败的是红字），不画卡片；展开的输出 / diff 放在下面的框里
     <div className="text-sm" data-testid="tool-block" data-category={block.category} data-state={state}>
       <div className={STEP_WRAP}>
-        <button type="button" className={cn(STEP_ROW, stepTone(failed))} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!expandable}>
+        <button type="button" className={cn(STEP_ROW, stepTone(failed), actions ? 'flex-initial pr-0' : undefined)} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!expandable}>
           <StepIcon icon={CATEGORY_ICON[block.category]} spinning={running || background} />
           <span className="flex min-w-0 items-center gap-1.5">{head}</span>
           {/* 各段之间的空格只给读屏和复制的文字用，flex 里不占位置；失败不只靠红色：后面跟一个词 */}
@@ -351,7 +351,7 @@ function readsImage(block: ToolBlock, path: string): boolean {
 }
 
 /**
- * 「读文件」：读的是图片、并且读成功了时，标题行右边多一个图片按钮，点了在这一行下面展开 agent 读的那张图
+ * 「读文件」：读的是图片、并且读成功了时，标题后紧跟一个图片按钮，点了在这一行下面展开 agent 读的那张图
  * （`session.read_file`，web.md § 4.6「读文件的图片」）；再点收起。节点不支持（没有 [`useToolFiles`]）时没有按钮。
  */
 function FileReadView({ block, output, failed }: { block: ToolBlock; output: string; failed: boolean | undefined }) {

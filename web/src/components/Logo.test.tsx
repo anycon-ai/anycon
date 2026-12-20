@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import favicon from '../../public/favicon.svg?raw'
 import logo from '../../public/logo.svg?raw'
 import logoPlus from '../../public/logo-plus.svg?raw'
-import { Logo, MARK_D, PLUS_MARK_D, PlusMark } from './Logo'
+import { AnyconMark, Logo, MARK_D, PLUS_MARK_D, PlusMark } from './Logo'
 
 // 主标的设计稿原件在 public/（logo.svg 彩色、favicon.svg 单色）；Logo 组件内联的是同一条外形路径。
 // 这个测试保证两边不会悄悄分叉——换了设计稿要同步 Logo.tsx，并重跑 scripts/icons.mjs 出 PNG。
@@ -32,6 +32,17 @@ describe('Logo', () => {
   it('shows the wordmark by default and hides it on request', () => {
     expect(render(<Logo />).container.textContent).toBe('Anycon')
     expect(render(<Logo withWord={false} />).container.textContent).toBe('')
+  })
+})
+
+describe('AnyconMark', () => {
+  it('uses the brand outline in the surrounding text color', () => {
+    const { container } = render(<AnyconMark />)
+    const path = container.querySelector('path')
+    expect(path).toHaveAttribute('d', MARK_D)
+    expect(path).toHaveAttribute('fill', 'currentColor')
+    expect(path).toHaveAttribute('fill-rule', 'evenodd')
+    expect(container.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   })
 })
 

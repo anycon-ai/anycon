@@ -1,5 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
-import type { LucideIcon } from 'lucide-react'
+import { createContext, lazy, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react'
 import { AlertTriangle, Check, ChevronRight, CircleDashed, Clock, Copy, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2, Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ToolResultDetail } from '@/protocol'
@@ -197,7 +196,7 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
   // 不到 1 秒的不报秒数：「思考过」
   const label = !block.done ? t('thinking.running') : ms < 1000 ? t('thinking.brief') : t('thinking.done', { seconds: secs })
   return (
-    // 和工具行同一种行：「🧠 思考了 3 秒 ›」，点开在下面缩进显示思考内容
+    // 和工具行同一种行：「思考了 3 秒 ›」，点开在下面缩进显示思考内容
     <div className="text-sm" data-testid="thinking-block" data-done={block.done}>
       <div className={STEP_WRAP}>
         <button type="button" className={cn(STEP_ROW, stepTone(false))} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!hasText}>
@@ -228,7 +227,7 @@ export function stepTone(failed: boolean): string {
 }
 
 /** 固定宽度的图标槽：运行中的转圈也画在这里，行宽不随状态跳。 */
-export function StepIcon({ icon: Icon, spinning }: { icon: LucideIcon; spinning?: boolean }) {
+export function StepIcon({ icon: Icon, spinning }: { icon: ComponentType<{ className?: string }>; spinning?: boolean }) {
   const { t } = useTranslation()
   return (
     <span className="grid size-3.5 shrink-0 place-items-center">

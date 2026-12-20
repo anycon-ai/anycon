@@ -54,7 +54,10 @@ describe('SettingsControls', () => {
     const user = userEvent.setup()
     render(<Harness />)
     expect(screen.getByTestId('option-model')).toHaveTextContent('Mock Large')
-    expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'high')
+    const thinking = screen.getByTestId('option-thinking')
+    expect(thinking).toHaveAttribute('data-value', 'high')
+    expect(thinking).toHaveTextContent('high')
+    expect(thinking.querySelector('svg')).toBeNull()
     expect(screen.getByTestId('option-mode')).toHaveTextContent('Ask')
     expect(screen.getByTestId('option-more')).toBeInTheDocument()
     // 模型和思考共用一个弹层：打开之后上面是模型列表，下面是思考等级的滑块

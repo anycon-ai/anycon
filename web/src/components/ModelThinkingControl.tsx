@@ -1,7 +1,6 @@
 import { useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Popover, Slider } from 'radix-ui'
 import { Check, ChevronDown, Cpu } from 'lucide-react'
-import { AnyconMark } from './Logo'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, Choice } from '@/protocol'
 import { findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
@@ -27,7 +26,7 @@ export interface ModelThinkingControlProps {
 
 /**
  * 模型和思考等级（spec/web.md § 5.2）。思考等级挂在模型上，所以两者放在一起：
- * - 内联：一个按钮（模型名、Anycon 图标、等级），弹层上半是模型列表、下半是思考等级的分档滑块。选了模型弹层不关，
+ * - 内联：一个按钮（模型名、等级），弹层上半是模型列表、下半是思考等级的分档滑块。选了模型弹层不关，
  *   下面的滑块立刻换成新模型的那组等级。
  * - 堆叠（底部弹层）：模型是撑满一行的按钮、弹层里只有模型列表（选了就关）；滑块直接铺在底部弹层里，不再套一层。
  */
@@ -132,8 +131,7 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
             </>
           ) : null}
           {showThinking ? (
-            <span className={cn('inline-flex shrink-0 items-center gap-1', showModels && 'ml-0.5', isPending('thinking') && 'text-fg-subtle')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined} data-max={thinkingAtMax || undefined}>
-              <AnyconMark className={cn('size-3.5', thinkingAtMax ? 'text-chart-2' : 'text-fg-subtle')} />
+            <span className={cn('shrink-0', showModels && 'ml-0.5', isPending('thinking') && 'text-fg-subtle')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined} data-max={thinkingAtMax || undefined}>
               {thinkingText}
             </span>
           ) : null}

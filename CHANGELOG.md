@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- The model picker shows the thinking level as text without the Anycon icon.
+
 ### Fixed
 
 - The three-dot menu now appears below your message beside the rewind button. It could previously be cut off at the left edge of the conversation.

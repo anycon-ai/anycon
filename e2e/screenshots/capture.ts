@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -60,9 +60,9 @@ const adminToken = 'screenshots-admin-token-0123456789'
 const NODE_NAME = 'mac-mini'
 /**
  * 首图背景用的桌面壁纸：一张浏览器能解码的图（JPEG / PNG / WebP）的路径。壁纸不放进仓库，所以没有缺省值；
- * 没设就用深色背景，窗口和手机的轮廓会看不清。
+ * 没设就用和横幅同色系的渐变。
  */
-const wallpaper = process.env.SHOTS_WALLPAPER ? resolve(process.env.SHOTS_WALLPAPER) : undefined
+const wallpaper = process.env.SHOTS_WALLPAPER ? resolvePath(process.env.SHOTS_WALLPAPER) : undefined
 if (wallpaper && !existsSync(wallpaper))
   throw new Error(`SHOTS_WALLPAPER: no such file: ${wallpaper}`)
 /** 首图里地址栏显示的地址（截图本身来自本机的 hub）。 */
@@ -95,11 +95,6 @@ function writeState(state: State): void {
 
 const log = (...parts: unknown[]): void => console.log('[shots]', ...parts)
 
-/** 首图的壁纸；没设时在日志里说一声，因为出来的图和仓库里的不一样。 */
-function heroWallpaper(): string | undefined {
-  if (!wallpaper) log('SHOTS_WALLPAPER is not set: the hero gets the plain dark background')
-  return wallpaper
-}
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ---------------------------------------------------------------- 进程
@@ -726,7 +721,15 @@ async function runCliDemo(state: State): Promise<void> {
   if (state.cliOutput) return
   log('running the CLI demo session')
   state.cliOutput = await cli(
-    ['new', '--local', '--project', content.cliProject, content.cliPrompt],
+    [
+      'new',
+      '--local',
+      '--agent',
+      'claude-code',
+      '--project',
+      content.cliProject,
+      content.cliPrompt,
+    ],
     300_000,
   )
   writeState(state)
@@ -804,7 +807,15 @@ async function shootDesktop(state: State): Promise<void> {
     await page.setViewportSize({ width: 1240, height: 800 })
     await openSession(page, state, 'hero')
     await setInfoPanel(page, false)
-    // 展开一段不长的修改，把它滚到顶上：这一屏里有 diff、工具调用和答复过的审批，比结尾的总结更能说明会话页。
+    // 默认会收起连续的工具和思考步骤，先展开才能找到里面的 diff。
+    const groups = page.getByTestId('step-group')
+    for (const group of await groups.all()) {
+      if ((await group.getAttribute('data-state')) === 'closed') {
+        await group.getByRole('button').first().click()
+      }
+    }
+    await sleep(350)
+    // 展开一段不长的修改，尽量把它放在画面中间：这一屏里有 diff、工具调用和答复过的审批，比结尾的总结更能说明会话页。
     // 只在最后一次失败的调用之后找，免得把 agent 走过的弯路截进去
     await page.evaluate(() => {
       const blocks = [...document.querySelectorAll<HTMLElement>('[data-testid="tool-block"]')]
@@ -819,9 +830,10 @@ async function shootDesktop(state: State): Promise<void> {
       const pick = edits.find((block) => size(block) >= 4 && size(block) <= 14) ?? edits[0]
       if (!pick) return
       ;(pick.querySelector('button') ?? pick).click()
-      pick.scrollIntoView({ block: 'start' })
+      requestAnimationFrame(() => pick.scrollIntoView({ block: 'center' }))
     })
     await sleep(900)
+    await page.mouse.move(0, 0)
     await shot(page, 'session')
 
     await page.getByTestId('main-view-changes').click()
@@ -947,14 +959,14 @@ async function compose(): Promise<void> {
     await render(
       context,
       'hero',
-      heroPage(raw('desktop-hero'), raw('phone-pending'), SHOWN_ADDRESS, heroWallpaper()),
+      heroPage(raw('desktop-hero'), raw('phone-pending'), SHOWN_ADDRESS, wallpaper),
     )
     await render(
       context,
       'phone',
       phonesPage([raw('phone-chat'), raw('phone-pending'), raw('phone-todos')]),
     )
-    const command = `anycon new --project ${content.cliProject} "${content.cliPrompt}"`
+    const command = `anycon new --agent claude-code --project ${content.cliProject} "${content.cliPrompt}"`
     await render(
       context,
       'cli',
@@ -1146,7 +1158,16 @@ async function recordTake(page: Page, nodeId: string, dir: string): Promise<Take
     const { project, prompt } = content.record
     const deadline = Date.now() + 10 * 60_000
     for (let attempt = 1; ; attempt++) {
-      const created = await cli(['new', '--no-wait', '--json', '--project', project, prompt])
+      const created = await cli([
+        'new',
+        '--no-wait',
+        '--json',
+        '--agent',
+        'claude-code',
+        '--project',
+        project,
+        prompt,
+      ])
       id = /sess_[0-9A-Za-z]+/.exec(created)?.[0] ?? ''
       if (!id) throw new Error(`anycon new printed no session id: ${created}`)
       log(`recording session ${id} (attempt ${attempt})`)
@@ -1326,7 +1347,7 @@ async function assemble(
   )
 
   // 5. 逐帧套进首图的版式：页面只开一次，每帧只换手机屏幕那张图
-  const composition = heroPage(raw('desktop-hero'), kept[0]!.file, SHOWN_ADDRESS, heroWallpaper())
+  const composition = heroPage(raw('desktop-hero'), kept[0]!.file, SHOWN_ADDRESS, wallpaper)
   const htmlFile = join(framesDir, 'hero.html')
   writeFileSync(htmlFile, composition.html)
   const context = await chromium.launchPersistentContext(join(root, 'browser-animate'), {

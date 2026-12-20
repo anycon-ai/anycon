@@ -49,7 +49,9 @@ async function screens(page: Page, lang: Lang) {
       ? route.continue()
       : route.abort()
   })
-  await page.goto(lang === 'zh' ? 'https://anycon.ai/zh/' : 'https://anycon.ai/')
+  const site = process.env.SHOTS_SITE ?? 'https://anycon.ai'
+  await page.goto(new URL(lang === 'zh' ? '/zh/' : '/', site).href)
+  await page.evaluate(() => document.fonts.ready)
   // 去掉演示舞台上的缩放和设备边框，保留完整的屏幕内容。
   await page.addStyleTag({
     content: `
@@ -132,8 +134,8 @@ function banner(shots: Awaited<ReturnType<typeof screens>>, lang: Lang) {
   const zh = lang === 'zh'
   return `<div class="copy">
     <header><img src="${logo}">Anycon</header>
-    <h1>${zh ? '别再守着 <b>AI</b><br>写代码了。' : 'Stop babysitting<br>your <b>coding agents.</b>'}</h1>
-    <p>${zh ? 'Claude Code 和 Codex 在你的电脑上运行。<br>用手机审批命令、验收改动。' : 'Claude Code and Codex run on your machine.<br>Review their work from your phone.'}</p>
+    <h1>${zh ? '开发机留在家里。<br><b>出门带台轻薄本。</b>' : 'Agents at home.<br><b>Code anywhere.</b>'}</h1>
+    <p>${zh ? 'Claude Code 和 Codex 在你的主机上运行。<br>用浏览器看改动、批命令，无需 VPN。' : 'Run Claude Code or Codex on your machine.<br>Work from a laptop or phone. No VPN required.'}</p>
     <footer><strong>anycon.ai</strong><i></i>${zh ? '开源 · 可自建' : 'Open source · Self-hostable'}</footer>
   </div>
   ${device(shots.desktop, 'desktop')}

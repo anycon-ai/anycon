@@ -82,7 +82,7 @@ export const PHONE_SCREEN_ID = 'phone-screen'
  *
  * 背景是一张桌面壁纸（`wallpaper`，浏览器能解码的图，居中铺满）：窗口和手机外壳都是近黑色，放在近黑的底上
  * 轮廓看不出来，放在一张照片上就像真的桌面。窗口和手机盖住了画面的大半，壁纸只在四周露出一圈，
- * 所以要挑四边都不太暗的照片。没给壁纸时用公共的深色背景，那样轮廓不清楚。
+ * 所以要挑四边都不太暗的照片。默认用与横幅呼应的蓝紫色渐变。
  * 窗口不透明，压暗靠盖在里面的一层半透明深色，不用 `opacity`：否则亮的背景会透进截图，字发灰。
  * 手机左边压在窗口上，那一段只能靠外壳自己的亮边框和窗口分开。
  * 两张截图的左上角都落在整数的设备像素上（动图是 1.5 倍），不会因为摆在半个像素上再糊一层。
@@ -97,7 +97,10 @@ export function heroPage(
   const height = 900
   const backdrop = wallpaper
     ? `body { background: #0b0d10 url("${encodeURI(`file://${wallpaper}`)}") center / cover no-repeat; }`
-    : ''
+    : `body { background:
+        radial-gradient(ellipse 78% 98% at 0% 0%, #d8e8ff, transparent 84%),
+        radial-gradient(ellipse 54% 95% at 100% 100%, #b6afff, transparent 88%),
+        linear-gradient(142deg, #92baff 5%, #7887df 53%, #c7d8ff); }`
   const css = `
     ${backdrop}
     .window {

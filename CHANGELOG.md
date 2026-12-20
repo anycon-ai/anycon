@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- The model picker shows the thinking level as text without the Anycon icon.
+
 ### Fixed
 
 - In iPhone Safari, the message composer stays above the keyboard when you add photos or type several lines. The Send button could previously be cut off in both new and existing sessions.

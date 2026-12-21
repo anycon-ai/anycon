@@ -276,6 +276,27 @@ describe('InfoPanel usage limits', () => {
     expect(within(rows[2]!).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
   })
 
+  it('writes only the time within 24 hours and only the date after that, with both in the tooltip', () => {
+    const now = new Date(2026, 11, 20, 21, 0).getTime()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      panel('idle', [], {
+        limits: [
+          // 已经是第二天，但不到 24 小时
+          { window_minutes: 300, used_percent: 5, resets_at_ms: new Date(2026, 11, 21, 1, 50).getTime() },
+          { window_minutes: 10_080, used_percent: 13, resets_at_ms: new Date(2026, 11, 24, 10, 0).getTime() },
+        ],
+      })
+    } finally {
+      clock.mockRestore()
+    }
+    const [soon, later] = screen.getAllByTestId('info-limit-value')
+    expect(soon).toHaveTextContent(/^5% · resets 1:50\sAM$/)
+    expect(soon!.title).toMatch(/^5% · resets Dec 21, 2026, 1:50\sAM$/)
+    expect(later).toHaveTextContent(/^13% · resets Dec 24$/)
+    expect(later!.title).toMatch(/^13% · resets Dec 24, 2026, 10:00\sAM$/)
+  })
+
   it('names other window lengths by their duration', () => {
     panel('idle', [], { limits: [{ window_minutes: 1440, used_percent: 1 }, { window_minutes: 180, used_percent: 2 }, { window_minutes: 90, used_percent: 3 }, { used_percent: 4 }] })
     expect(screen.getAllByTestId('info-limit').map((r) => within(r).getByRole('progressbar').getAttribute('aria-label'))).toEqual(['1-day limit', '3-hour limit', '90-minute limit', 'Usage limit'])

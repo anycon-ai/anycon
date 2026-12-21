@@ -510,31 +510,42 @@ export function limitLabel(t: TFunction, w: Pick<UsageWindow, 'window_minutes' |
   return w.model ? `${name} · ${w.model}` : name
 }
 
-/** 恢复时间：当天只写时间，其它日子带月日（不带年份，窗口最长一周）。 */
+const DAY_MS = 86_400_000
+
+/** 恢复时间的短写法，好和名称放在同一行：24 小时以内只写时间（只可能指下一次到这个钟点），更久的只写月日（窗口最长一周，不带年份）。 */
 function formatLimitReset(ms: number, lang: string, now: number): string {
   const d = new Date(ms)
-  const sameDay = d.toDateString() === new Date(now).toDateString()
-  return sameDay ? d.toLocaleTimeString(lang, { timeStyle: 'short' }) : d.toLocaleString(lang, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+  return ms - now < DAY_MS ? d.toLocaleTimeString(lang, { timeStyle: 'short' }) : d.toLocaleDateString(lang, { month: 'short', day: 'numeric' })
 }
 
-/** 一个账号用量窗口：进度条加「百分比 · 恢复时间」。 */
+/** 一个账号用量窗口：进度条加「百分比 · 恢复时间」，悬停看完整的日期和时间。 */
 function LimitRow({ limit, now }: { limit: UsageWindow; now: number }) {
   const { t, i18n } = useTranslation()
   const percent = Math.max(0, Math.round(limit.used_percent))
+  const label = limitLabel(t, limit)
+  const resets = limit.resets_at_ms
+  if (resets == null) {
+    return (
+      <MeterRow label={label} percent={percent} testId="info-limit">
+        {t('info.limitValue', { percent })}
+      </MeterRow>
+    )
+  }
+  const full = new Date(resets).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
   return (
-    <MeterRow label={limitLabel(t, limit)} percent={percent} testId="info-limit">
-      {limit.resets_at_ms != null ? t('info.limitValueResets', { percent, time: formatLimitReset(limit.resets_at_ms, i18n.language, now) }) : t('info.limitValue', { percent })}
+    <MeterRow label={label} percent={percent} testId="info-limit" valueTitle={t('info.limitValueResets', { percent, time: full })}>
+      {t('info.limitValueResets', { percent, time: formatLimitReset(resets, i18n.language, now) })}
     </MeterRow>
   )
 }
 
 /** 名称在左、数值在右，下面一条进度条（75% 起警告色，90% 起危险色；超过 100% 画满）。放不下时数值折到下一行。 */
-function MeterRow({ label, percent, testId, children }: { label: string; percent: number; testId: string; children: ReactNode }) {
+function MeterRow({ label, percent, testId, valueTitle, children }: { label: string; percent: number; testId: string; valueTitle?: string; children: ReactNode }) {
   return (
     <div className="py-1.5 text-sm" data-testid={testId} data-percent={percent}>
       <div className="flex flex-wrap items-center justify-between gap-x-3">
         <span className="font-medium">{label}</span>
-        <span className="ml-auto text-right text-fg-subtle tabular-nums" data-testid={`${testId}-value`}>
+        <span className="ml-auto text-right text-fg-subtle tabular-nums" title={valueTitle} data-testid={`${testId}-value`}>
           {children}
         </span>
       </div>

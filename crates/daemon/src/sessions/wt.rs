@@ -1457,22 +1457,44 @@ impl Sessions {
 
     // ============================================================ workspace.worktrees / remove_worktree
 
-    /// 有没有没归档的 worktree 会话（`workspace.trash` 前的保护：worktree 在项目目录里，会跟着进回收站）。
-    pub async fn project_has_worktree_sessions(&self, project: &str) -> bool {
+    /// 有没归档的 worktree 会话时 → `busy`（`data.reason = "worktree_sessions"`）：`workspace.trash` 前的保护，worktree 在项目目录里，
+    /// 会跟着进回收站。目录已经不在磁盘上的（被人在外面删掉了）没有东西要保护，不算；看磁盘而不看记录里的状态，
+    /// 因为目录不见了要到下一次复核才会记成 `missing`。
+    pub async fn check_project_free_of_worktree_sessions(&self, project: &str) -> RpcResult<()> {
+        let mut paths = Vec::new();
         for s in self.all() {
             let st = s.st.lock().await;
-            if !st.deleted
-                && !st.row.archived
-                && st
-                    .wt
-                    .as_ref()
-                    .is_some_and(|c| c.read(|w| !matches!(w.state, WorktreeState::Removed | WorktreeState::Failed)))
-                && st.row.project.as_deref().is_some_and(|p| self.d.workspace.same_project_name(p, project))
+            if st.deleted
+                || st.row.archived
+                || !st.row.project.as_deref().is_some_and(|p| self.d.workspace.same_project_name(p, project))
             {
-                return true;
+                continue;
             }
+            let row = st.wt_row();
+            paths.extend(
+                row.filter(|w| !matches!(w.state, WorktreeState::Removed | WorktreeState::Failed)).map(|w| w.rel_path),
+            );
         }
-        false
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let dir = self.d.workspace.project_path(project)?;
+        let location = self.d.workspace.path_location(&dir)?;
+        let on_disk = self
+            .d
+            .workspace
+            .disk_gate()
+            .run(&location, move || paths.iter().any(|rel| !matches!(inspect(&dir, rel), WtCheck::Gone)))
+            .await
+            .map_err(RpcError::from)?;
+        if on_disk {
+            return Err(err_reason(
+                ErrorCode::Busy,
+                "the project has sessions in their own worktrees; archive or delete them first",
+                "worktree_sessions",
+            ));
+        }
+        Ok(())
     }
 
     /// `workspace.worktrees`。

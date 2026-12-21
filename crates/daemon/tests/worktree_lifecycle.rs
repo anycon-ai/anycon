@@ -6,6 +6,7 @@ mod common;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use anycon_agent_api::AgentEvent;
 use anycon_protocol::*;
 use common::wt::*;
 use serde_json::json;
@@ -778,7 +779,7 @@ async fn trashing_a_project_with_unarchived_worktree_sessions_is_busy_and_restor
     }
     // 进程已经退出，但会话没归档、有 worktree：不能进回收站
     let e = f.call::<TrashEntry>(methods::WORKSPACE_TRASH, json!({ "name": "proj" })).await.unwrap_err();
-    assert_eq!(code(&e), ErrorCode::Busy);
+    assert_eq!((code(&e), reason(&e)), (ErrorCode::Busy, Some("worktree_sessions")));
     assert!(f.repo.join(".anycon").is_dir());
     // 归档（保留 worktree）之后可以；worktree 跟着项目进回收站，恢复之后修复
     archive(&mut f, &s.id, Some("keep")).await.unwrap();
@@ -789,6 +790,66 @@ async fn trashing_a_project_with_unarchived_worktree_sessions_is_busy_and_restor
     assert_eq!(f.td.git(&wt_dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "anycon/trash-guard");
     unarchive(&mut f, &s.id).await.unwrap();
     assert_eq!(f.get(&s.id).await.worktree.unwrap().state, WorktreeState::Active);
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_worktree_deleted_by_hand_does_not_keep_its_project_out_of_the_trash() {
+    // 不回收空闲进程：进程由 `workspace.trash` 自己收
+    let mut f = Fx::with(&[("sessions.idle_timeout", "\"0s\"")]).await;
+    let s = f.ready("gone tree").await;
+    let dir = f.dir_of(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+    // 没归档，记录里还是 active（下一次复核才会改成 missing）：目录不在了就不拦
+    assert!(!f.get(&s.id).await.archived);
+    let entry: TrashEntry = f.call(methods::WORKSPACE_TRASH, json!({ "name": "proj" })).await.unwrap();
+    assert_eq!(entry.original_name, "proj");
+    assert!(!f.repo.exists());
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn trashing_a_project_closes_idle_agent_processes_and_the_session_resumes_after_a_restore() {
+    let mut f = Fx::with(&[("sessions.idle_timeout", "\"0s\"")]).await;
+    let s = f.create(Some("proj"), Some("local one"), None).await.unwrap();
+    f.wait_status(&s.id, SessionStatus::Idle).await;
+    // turn 结束了，进程还留着
+    assert!(f.td.ctx.sessions.project_busy("proj").await);
+    let entry: TrashEntry = f.call(methods::WORKSPACE_TRASH, json!({ "name": "proj" })).await.unwrap();
+    assert_eq!(f.td.fake.last_handle().shutdowns.load(Ordering::SeqCst), 1);
+    assert!(!f.repo.exists());
+    let _: Project = f.call(methods::WORKSPACE_RESTORE, json!({ "id": entry.id })).await.unwrap();
+    f.send(&s.id, "still here").await.unwrap();
+    f.wait_status(&s.id, SessionStatus::Idle).await;
+    let spawns = f.td.fake.spawns.lock().unwrap().clone();
+    assert_eq!(spawns.len(), 2);
+    assert!(spawns[1].resume.is_some(), "the new process continues the same agent session");
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn trashing_a_project_is_refused_without_closing_anything_while_work_is_left() {
+    let mut f = Fx::with(&[("sessions.idle_timeout", "\"0s\"")]).await;
+    let s = f.create(Some("proj"), Some("local one"), None).await.unwrap();
+    f.wait_status(&s.id, SessionStatus::Idle).await;
+    let local = f.td.fake.last_handle();
+    // 后台任务还在跑：会话是 idle，但关进程会连任务一起杀掉
+    local.inject(AgentEvent::Background { tasks: 1 }).await;
+    f.wait(&s.id, "a background task", |s| s.background_tasks == 1).await;
+    let e = f.call::<TrashEntry>(methods::WORKSPACE_TRASH, json!({ "name": "proj" })).await.unwrap_err();
+    assert_eq!((code(&e), reason(&e)), (ErrorCode::Busy, Some("sessions_running")));
+    f.td.shutdown().await;
+
+    // 另一个会话的 worktree 还在：同样先拒绝，不收这个空闲会话的进程
+    let mut f = Fx::with(&[("sessions.idle_timeout", "\"0s\"")]).await;
+    let s = f.create(Some("proj"), Some("local one"), None).await.unwrap();
+    f.wait_status(&s.id, SessionStatus::Idle).await;
+    let local = f.td.fake.last_handle();
+    f.ready("kept tree").await;
+    let e = f.call::<TrashEntry>(methods::WORKSPACE_TRASH, json!({ "name": "proj" })).await.unwrap_err();
+    assert_eq!((code(&e), reason(&e)), (ErrorCode::Busy, Some("worktree_sessions")));
+    assert_eq!(local.shutdowns.load(Ordering::SeqCst), 0);
+    assert!(f.repo.is_dir());
     f.td.shutdown().await;
 }
 

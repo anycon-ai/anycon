@@ -4,14 +4,14 @@ import { Link } from '@tanstack/react-router'
 import { ForkIcon } from './ForkIcon'
 import { Collapsible } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
-import type { SessionEvent, SessionForkSource, SessionHistoryResult, SessionSummary } from '@/protocol'
+import type { SessionEvent, SessionForkSource, SessionSummary } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { useSessions } from '@/stores/sessions'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
 import { Spinner } from '@/ui/Misc'
-import { HISTORY_PAGE } from '../actions'
+import { OLDER_MAX_PAGES, pullOlder, type EnoughOlder } from '../actions'
 import { buildView } from '../reducer'
 import { SessionFilesProvider } from './LocalFiles'
 import { MessageList } from './MessageList'
@@ -68,40 +68,37 @@ export function ForkOrigin({ nodeId, nodeParam, source, offline }: { nodeId: str
 function ForkHistory({ nodeId, source, onDeleted }: { nodeId: string; source: SessionForkSource; onDeleted: () => void }) {
   const { t } = useTranslation()
   const [history, setHistory] = useState<{ events: SessionEvent[]; more: boolean }>({ events: [], more: false })
-  const [before, setBefore] = useState(source.seq + 1)
+  // 正在拉的这一批：从哪往前、拉多少算够。打开时只拉一页；每次加载、重试都是一个新对象
+  const [request, setRequest] = useState<{ before: number; enough: EnoughOlder }>(() => ({ before: source.seq + 1, enough: () => true }))
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<unknown>(null)
-  const [attempt, retry] = useState(0)
+  const load = (enough: EnoughOlder): void => {
+    setPhase('loading')
+    setRequest({ before: history.events[0]?.seq ?? source.seq + 1, enough })
+  }
   useEffect(() => {
     let active = true
-    rpc().request<SessionHistoryResult>(nodeId, 'session.history', {
-      session_id: source.session_id,
-      rewind_events: true,
-      before_seq: before,
-      limit: HISTORY_PAGE,
-    }).then((page) => {
+    const { before, enough } = request
+    void pullOlder(nodeId, source.session_id, before, { enough, maxPages: OLDER_MAX_PAGES, active: () => active }).then((page) => {
       if (!active) return
       const events = page.events.filter((event) => event.session_id === source.session_id && event.seq < before)
-        .sort((a, b) => a.seq - b.seq)
-      setHistory((previous) => ({ events: [...events, ...previous.events], more: page.has_more && events.length > 0 }))
-      setPhase('ready')
-    }, (e: unknown) => {
-      if (!active) return
-      if (notFound(e)) onDeleted()
+      if (events.length > 0 || !page.failed) setHistory((previous) => ({ events: [...events, ...previous.events], more: page.hasMore && events.length > 0 }))
+      if (!page.failed) setPhase('ready')
+      else if (notFound(page.failed.error)) onDeleted()
       else {
-        setError(e)
+        setError(page.failed.error)
         setPhase('error')
       }
     })
     return () => { active = false }
-  }, [nodeId, source.session_id, before, attempt, onDeleted])
+  }, [nodeId, source.session_id, request, onDeleted])
   const blocks = useMemo(() => buildView(history.events).blocks, [history.events])
   return (
     <>
       {phase === 'error' ? (
         <div className="flex items-center justify-center gap-2 p-2 text-sm text-danger" role="alert">
           {describeError(error, t)}
-          <Button variant="outline" size="sm" onClick={() => { setPhase('loading'); retry((n) => n + 1) }}>{t('fork.retryHistory')}</Button>
+          <Button variant="outline" size="sm" onClick={() => load(request.enough)}>{t('fork.retryHistory')}</Button>
         </div>
       ) : null}
       {phase === 'loading' && history.events.length === 0 ? <Spinner className="mx-auto my-4" /> : null}
@@ -116,7 +113,7 @@ function ForkHistory({ nodeId, source, onDeleted }: { nodeId: string; source: Se
               hasMoreOlder={history.more}
               oldestSeq={history.events[0]?.seq}
               loadingOlder={phase !== 'ready'}
-              onLoadOlder={() => { setPhase('loading'); setBefore(history.events[0]!.seq) }}
+              onLoadOlder={load}
               deviceLabel={label}
               respondingIds={noResponding}
               onRetryPending={noop}

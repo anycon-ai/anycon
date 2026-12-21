@@ -6366,7 +6366,9 @@ mod interject_order_tests {
             };
             let result = send(&td, &mut c, &s.id, "opening", "my message").await;
             assert_eq!((result.turn_id, result.queued), (Some(1), false));
-            assert!(matches!(commands.try_recv().unwrap(), DriverCmd::Send { input, retry: None, .. }
+            // 复用进程时，命令由后台任务复核目录之后才发出，`send` 返回时可能还没到
+            let command = tokio::time::timeout(Duration::from_secs(10), commands.recv()).await.unwrap().unwrap();
+            assert!(matches!(command, DriverCmd::Send { input, retry: None, .. }
                 if input.message_id == "opening" && !input.interject));
 
             sessions.on_agent_event(&s.id, gen, AgentEvent::TurnStarted).await;

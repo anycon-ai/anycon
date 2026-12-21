@@ -88,13 +88,7 @@ async fn running(f: &Fx, run: &str, lane: u32) -> FlowExec {
         .find(|e| e.exec.lane == Some(lane) && e.exec.status == FlowExecStatus::Running)
         .unwrap()
         .exec;
-    let sid = e.session_id.as_ref().unwrap();
-    assert!(
-        eventually(T, || async {
-            f.td.ctx.store.session_turns_desc(sid, 1).await.unwrap().first().is_some_and(|t| t.ended_ms.is_none())
-        })
-        .await
-    );
+    f.wait_turn_delivered(e.session_id.as_ref().unwrap()).await;
     e
 }
 

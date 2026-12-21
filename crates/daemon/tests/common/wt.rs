@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anycon_daemon::testutil::{TestClient, TestDaemon};
+use anycon_daemon::testutil::{eventually, TestClient, TestDaemon};
 use anycon_protocol::*;
 use serde_json::{json, Value};
 
@@ -116,6 +116,19 @@ impl Fx {
 
     pub async fn wait_status(&mut self, sid: &str, want: SessionStatus) -> SessionSummary {
         self.wait(sid, &format!("status {want:?}"), |s| s.status == want).await
+    }
+
+    /// 等到会话有一轮开着、并且假 agent 已经收到消息。turn 行在进程拉起、消息派发之前就落库，只看它不够：这时取消，
+    /// 消息就没有送到；注入的结束事件会被丢掉；人发的消息会并进这一轮。延迟的假回复不发事件，会话状态不会变成 `running`，所以不看状态。
+    pub async fn wait_turn_delivered(&self, sid: &str) {
+        let ok = eventually(T, || async {
+            let turns = self.td.ctx.store.session_turns_desc(sid, 1).await.unwrap();
+            let spawn = self.td.fake.spawns.lock().unwrap().iter().rposition(|s| s.session_id == sid);
+            turns.first().is_some_and(|t| t.ended_ms.is_none())
+                && spawn.is_some_and(|i| !self.td.fake.handle(i).inputs.lock().unwrap().is_empty())
+        })
+        .await;
+        assert!(ok, "no open turn whose message reached the agent in {sid}");
     }
 
     pub async fn wait_wt_state(&mut self, sid: &str, want: WorktreeState) -> SessionSummary {

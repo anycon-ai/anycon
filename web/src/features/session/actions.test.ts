@@ -6,7 +6,7 @@ import { setRpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { pendingMessages, resetDrafts, useDrafts } from '@/stores/drafts'
 import { useSessions } from '@/stores/sessions'
-import { archiveSession, ATTACHMENTS_TOO_LARGE, BLOB_EXPIRED, BLOB_IN_USE, catchUp, countUnsent, createSession, deleteSession, enqueueLive, flushLive, flushUnsent, FOCUS_MAX_PAGES, loadHistoryTo, loadOlder, markRead, openSession, reapEchoed, respondPermission, resendUnsent, sendMessage, setFollowUp, setSessionSettings, unarchiveSession } from './actions'
+import { archiveSession, ATTACHMENTS_TOO_LARGE, BLOB_EXPIRED, BLOB_IN_USE, catchUp, countUnsent, createSession, deleteSession, enqueueLive, flushLive, flushUnsent, FOCUS_MAX_PAGES, loadHistoryTo, loadOlder, markRead, OLDER_MAX_PAGES, openSession, reapEchoed, respondPermission, resendUnsent, sendMessage, setFollowUp, setSessionSettings, unarchiveSession } from './actions'
 import { handleNotification } from '@/features/sync/notifications'
 import { diffSettings } from '@/features/settings/resolve'
 import type { AttachmentRef, SessionEvent } from '@/protocol'
@@ -229,7 +229,7 @@ describe('opening a session', () => {
     }
     useSessions.getState().upsertSummaries(NODE, [summary({ id: SID, last_seq: 6 })])
     await openSession(NODE, SID)
-    await loadOlder(SID)
+    await loadOlder(SID, () => true)
     const o = useSessions.getState().open[SID]!
     expect(o.lowSeq).toBe(3)
     expect(o.hasMoreOlder).toBe(false)
@@ -585,7 +585,7 @@ describe('image attachments (ADR-35)', () => {
   })
 })
 
-describe('loadHistoryTo — jumping to a search hit far back in the history', () => {
+describe('paging back through the history', () => {
   /** 假 daemon 的历史：seq 1..last，每个事件一个 text_delta，按 before_seq / limit 分页；`perPage` 模拟每页的字节上限。 */
   function fakeHistory(last: number, perPage = Number.POSITIVE_INFINITY) {
     return (p: unknown) => {
@@ -604,6 +604,61 @@ describe('loadHistoryTo — jumping to a search hit far back in the history', ()
     useSessions.getState().upsertSummaries(NODE, [summary({ id: SID, last_seq: last })])
     await openSession(NODE, SID)
   }
+
+  describe('loadOlder', () => {
+    it('asks for full pages until there is enough, then merges them in one go', async () => {
+      await openAt(5000)
+      const seen: number[] = []
+      let merges = 0
+      const stop = useSessions.subscribe((s, prev) => {
+        if (s.open[SID]?.lowSeq !== prev.open[SID]?.lowSeq) merges++
+      })
+      await loadOlder(SID, (older) => {
+        seen.push(older.length)
+        expect(older[0]!.seq).toBe(4801 - older.length)
+        expect(older.at(-1)!.seq).toBe(4800)
+        return older.length >= 2500
+      })
+      stop()
+      expect(seen).toEqual([1000, 2000, 3000])
+      expect(historyCalls().slice(1).map((c) => [c.before_seq, c.limit])).toEqual([[4801, 1000], [3801, 1000], [2801, 1000]])
+      expect(merges).toBe(1)
+      expect(useSessions.getState().open[SID]).toMatchObject({ lowSeq: 1801, hasMoreOlder: true })
+    })
+
+    it('stops at the start of the session or after a bounded number of pages, even when there is never enough', async () => {
+      await openAt(100_000, 5)
+      const start = useSessions.getState().open[SID]!.lowSeq
+      await loadOlder(SID, () => false)
+      expect(historyCalls()).toHaveLength(1 + OLDER_MAX_PAGES)
+      expect(useSessions.getState().open[SID]).toMatchObject({ lowSeq: start - 5 * OLDER_MAX_PAGES, hasMoreOlder: true })
+      rpc.handlers['session.history'] = fakeHistory(100_000)
+      useSessions.getState().replaceAll(SID, [delta(300)])
+      await loadOlder(SID, () => false)
+      expect(useSessions.getState().open[SID]).toMatchObject({ lowSeq: 1, hasMoreOlder: false })
+    })
+
+    it('keeps the pages it already got when a later one fails, and passes the error on', async () => {
+      await openAt(5000)
+      let n = 0
+      const page = fakeHistory(5000)
+      rpc.handlers['session.history'] = (p) => {
+        if (++n === 2) throw rpcError('internal')
+        return page(p)
+      }
+      await expect(loadOlder(SID, () => false)).rejects.toMatchObject({ code: 'internal' })
+      expect(useSessions.getState().open[SID]).toMatchObject({ lowSeq: 3801, hasMoreOlder: true })
+    })
+
+    it('drops the batch when the loaded history was replaced meanwhile: it no longer adjoins what is loaded', async () => {
+      await openAt(5000)
+      await loadOlder(SID, () => {
+        useSessions.getState().replaceAll(SID, [delta(9000), delta(9001)])
+        return true
+      })
+      expect(useSessions.getState().open[SID]!.events.map((e) => e.seq)).toEqual([9000, 9001])
+    })
+  })
 
   it('does not ask the node when the loaded range already covers the target', async () => {
     await openAt(3000)

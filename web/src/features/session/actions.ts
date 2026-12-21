@@ -36,6 +36,11 @@ import { onDraftsReset, useDrafts } from '@/stores/drafts'
 import { useSessions } from '@/stores/sessions'
 
 export const HISTORY_PAGE = 200
+/**
+ * 往前翻一页向 daemon 要的事件数（`session.history` 的上限，实际多半先碰到一页 192 KiB 的限制）。
+ * 一段流式文字、一次命令的输出都是几十上百个事件，按 200 个翻常常只多出几行。
+ */
+export const OLDER_PAGE = 1000
 const INCREMENTAL_PAGE = 500
 /** 缓存落后太多时不逐页补，直接丢掉缓存重新拉最近一屏。 */
 const MAX_INCREMENTAL_GAP = 2000
@@ -185,17 +190,59 @@ export async function catchUp(nodeId: string, sessionId: string): Promise<void> 
   }
 }
 
-export async function loadOlder(sessionId: string): Promise<void> {
+/** 一次「加载更早的消息」最多往前翻这么多页（合计约 2 MiB）：折叠的步骤、同一个任务的进度可能好几页才凑够一批。 */
+export const OLDER_MAX_PAGES = 10
+
+/** 这一批更早的事件够不够；参数是这次已经拉到的全部事件（升序，不为空）。 */
+export type EnoughOlder = (older: SessionEvent[]) => boolean
+
+interface PullOlderOptions {
+  enough: EnoughOlder
+  maxPages: number
+  /** 下一页要多少个事件（参数是已拉到的最低 seq）；不给就是 `OLDER_PAGE`。 */
+  limit?: (low: number) => number
+  /** 翻页期间离开了就不再往下拉。 */
+  active?: () => boolean
+}
+
+/**
+ * 从 `before` 往前一页一页拉，直到 `enough`、没有更早的，或翻满 `maxPages` 页。只拉不并：调用方一次性并入，视图只重建一次。
+ * 中途失败不抛：已经拉到的照样返回，错误放在 `failed` 里，调用方并入之后再报。
+ */
+export async function pullOlder(nodeId: string, sessionId: string, before: number, opts: PullOlderOptions): Promise<{ events: SessionEvent[]; hasMore: boolean; failed?: { error: unknown } }> {
+  let older: SessionEvent[] = []
+  let low = before
+  for (let page = 0; page < opts.maxPages; page++) {
+    if (opts.active?.() === false) break
+    let res: SessionHistoryResult
+    try {
+      res = await rpc().request<SessionHistoryResult>(nodeId, 'session.history', { session_id: sessionId, rewind_events: true, before_seq: low, limit: opts.limit?.(low) ?? OLDER_PAGE })
+    } catch (error) {
+      return { events: older, hasMore: true, failed: { error } }
+    }
+    const events = eventsOf(res)
+    if (events.length === 0) return { events: older, hasMore: false }
+    older = events.concat(older)
+    low = events[0]!.seq
+    if (!res.has_more) return { events: older, hasMore: false }
+    if (opts.enough(older)) break
+  }
+  return { events: older, hasMore: true }
+}
+
+/** 往前加载一批历史，直到 `enough`（界面按能多显示几行来判断）。 */
+export async function loadOlder(sessionId: string, enough: EnoughOlder): Promise<void> {
   const o = useSessions.getState().open[sessionId]
   if (!o || !o.hasMoreOlder || o.lowSeq <= 1) return
-  const res = await rpc().request<SessionHistoryResult>(o.nodeId, 'session.history', { session_id: sessionId, rewind_events: true, before_seq: o.lowSeq, limit: HISTORY_PAGE })
-  useSessions.getState().prepend(sessionId, eventsOf(res), res.has_more)
+  const current = (): typeof o | undefined => useSessions.getState().open[sessionId]
+  const { events, hasMore, failed } = await pullOlder(o.nodeId, sessionId, o.lowSeq, { enough, maxPages: OLDER_MAX_PAGES, active: () => !!current() })
+  // 翻页期间历史被整个换过（落后太多、重新拉了最近一屏），或别处已经往前补过：这一批和现在的起点接不上，不并
+  if (current()?.lowSeq === o.lowSeq && (events.length > 0 || !failed)) useSessions.getState().prepend(sessionId, events, hasMore)
+  if (failed) throw failed.error
 }
 
 /** 定位到一个 seq 时，在它前面多留这么多个事件：它前面的用户消息、turn 分隔线跟着出现，不是贴着顶边。 */
 const FOCUS_CONTEXT_EVENTS = 20
-/** 每页向 daemon 要的事件数（`session.history` 的上限）。 */
-const FOCUS_PAGE = 1000
 /** 最多翻这么多页（约 4 万个事件，要几秒）：再远的消息不跳了，停在翻到的地方，让用户自己往上滚。 */
 export const FOCUS_MAX_PAGES = 40
 
@@ -211,24 +258,18 @@ export async function loadHistoryTo(sessionId: string, seq: number): Promise<'re
   const first = useSessions.getState().open[sessionId]
   if (!first) return 'reached'
   const want = Math.max(1, seq - FOCUS_CONTEXT_EVENTS)
-  let low = first.lowSeq
-  let hasMore = first.hasMoreOlder
-  const pages: SessionEvent[][] = []
-  try {
-    for (let page = 0; page < FOCUS_MAX_PAGES && low > want && hasMore; page++) {
-      if (!useSessions.getState().open[sessionId]) return 'reached' // 翻页期间离开了这个会话
-      const limit = Math.min(FOCUS_PAGE, Math.max(HISTORY_PAGE, low - want))
-      const res = await rpc().request<SessionHistoryResult>(first.nodeId, 'session.history', { session_id: sessionId, rewind_events: true, before_seq: low, limit })
-      const events = eventsOf(res)
-      hasMore = res.has_more && events.length > 0
-      if (events.length === 0) break
-      pages.push(events)
-      low = events[0]!.seq
-    }
-  } finally {
-    if (pages.length > 0) useSessions.getState().prepend(sessionId, pages.reverse().flat(), hasMore)
-  }
-  return low <= want || !hasMore ? 'reached' : 'too_far'
+  if (first.lowSeq <= want || !first.hasMoreOlder) return 'reached'
+  const isOpen = (): boolean => !!useSessions.getState().open[sessionId]
+  const { events, hasMore, failed } = await pullOlder(first.nodeId, sessionId, first.lowSeq, {
+    enough: (older) => older[0]!.seq <= want,
+    maxPages: FOCUS_MAX_PAGES,
+    limit: (low) => Math.min(OLDER_PAGE, Math.max(HISTORY_PAGE, low - want)),
+    active: isOpen,
+  })
+  if (events.length > 0) useSessions.getState().prepend(sessionId, events, hasMore)
+  if (failed) throw failed.error
+  if (!isOpen()) return 'reached' // 翻页期间离开了这个会话
+  return !hasMore || (events[0]?.seq ?? first.lowSeq) <= want ? 'reached' : 'too_far'
 }
 
 // ---- 实时事件（rAF 合并） ----

@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- “Load earlier messages” and scrolling to the top now usually load a screenful or more at a time. Before, one click often added only a few lines, because long replies and command output fill a page of history quickly. After a click, the message that was at the top stays in view at the bottom of the screen, and scrolling up through a long session no longer jumps by several messages.
 - Old sessions are now deleted when `sessions.history_retention` says so. Archiving a session, or a disk that went away, no longer restarts its retention clock or moves it to the top of the "recently active" list. Un-archiving still counts as activity.
 - In iPhone Safari, the message composer stays above the keyboard when you add photos or type several lines. The Send button could previously be cut off in both new and existing sessions.
 - The three-dot menu now appears below your message beside the rewind button. It could previously be cut off at the left edge of the conversation.

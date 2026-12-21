@@ -648,10 +648,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                 hasMoreOlder={open?.hasMoreOlder ?? false}
                 oldestSeq={open?.lowSeq}
                 loadingOlder={loadingOlder}
-                onLoadOlder={() => {
+                onLoadOlder={(enough) => {
                   setLoadingOlder(true)
                   // 翻页失败（节点离线 / 超时）要让用户看到，而不是留下一个未处理的 rejection
-                  loadOlder(sessionId)
+                  loadOlder(sessionId, enough)
                     .catch((e: unknown) => toast.error(describeError(e, t)))
                     .finally(() => setLoadingOlder(false))
                 }}

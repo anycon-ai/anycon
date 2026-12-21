@@ -221,16 +221,6 @@ impl Rig {
         (self.f.repo.join(&row.rel_path), row.branch)
     }
 
-    /// 等到会话有一轮开着、还没结束（延迟的假回复不发事件，会话状态不会变成 `running`）。
-    async fn wait_turn_open(&self, sid: &str) {
-        let ok = eventually(T, || async {
-            let turns = self.td().ctx.store.session_turns_desc(sid, 1).await.unwrap();
-            turns.first().is_some_and(|t| t.ended_ms.is_none())
-        })
-        .await;
-        assert!(ok, "no open turn in {sid}");
-    }
-
     fn git(&self, dir: &std::path::Path, args: &[&str]) -> String {
         self.td().git(dir, args)
     }
@@ -643,7 +633,7 @@ async fn a_human_cancel_pauses_taken_over_which_is_recorded_but_not_pushed() {
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
     let mut c = r.td().local_cli_client();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     let _: Value = c.call(r.td(), methods::SESSION_CANCEL, json!({ "session_id": sid })).await.unwrap();
     let paused = r.wait_pause(&run, FlowPauseReason::TakenOver).await;
     assert_eq!(paused.pause.as_ref().and_then(|p| p.seq), Some(1));
@@ -808,7 +798,7 @@ async fn cancelling_mid_step_retires_the_process_and_commits_nothing() {
     let (run, _) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     // 取消的时候工作区里有没提交的改动：不提交、不存引用、也不清掉（§ 30.10：已经做的改动留在分支的 worktree 里）
     let (dir0, _) = r.wt(&run).await;
     std::fs::write(dir0.join("dirty.txt"), "uncommitted").unwrap();
@@ -965,7 +955,7 @@ async fn a_restart_during_a_turn_retries_the_step_and_the_interruption_does_not_
     let (run, _) = r.start_with(&flow, json!({ "limits": { "max_dispatches": 3 } })).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     r.f.td.restart().await;
     let done = r.wait_status(&run, FlowRunStatus::Done).await;
     let execs = r.execs(&run).await;
@@ -984,7 +974,7 @@ async fn a_restart_while_paused_still_closes_the_step_out_and_sends_nothing() {
     let (run, todo) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     // 人暂停了运行（`user`）：这一轮还在跑
     sqlx::query("UPDATE flow_runs SET status = 'paused', pause = ? WHERE id = ?")
         .bind(json!({ "reason": "user" }).to_string())
@@ -1070,7 +1060,7 @@ async fn a_deadline_that_passes_during_a_step_pauses_before_the_next_one() {
     let (run, _) = r.start_with(&flow, json!({ "limits": { "deadline_ms": now + 600_000 } })).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     // 时钟越过截止时间，再让这一轮做完
     r.td().ctx.judge.clock().set(now + 660_000);
     r.td().fake.handle(0).release();
@@ -1212,7 +1202,7 @@ async fn unconfirmed_while_paused(reason: FlowPauseReason) -> (Rig, String) {
     let (run, _) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     // 运行先因为卡住暂停了（turn 还在跑）
     let stuck = FlowPause { reason, node: Some("a".into()), seq: Some(1), resume_at_ms: None, detail: None };
     sqlx::query("UPDATE flow_runs SET status = 'paused', pause = ? WHERE id = ?")
@@ -1291,7 +1281,7 @@ async fn a_cancelled_run_leaves_the_processes_a_person_starts_afterwards_alone()
     let (run, _) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     let mut c = r.td().local_cli_client();
     let _: FlowRun = c.call(r.td(), methods::FLOW_RUN_CANCEL, json!({ "id": run })).await.unwrap();
     let h0 = r.td().fake.handle(0);
@@ -1333,7 +1323,7 @@ async fn deleting_the_item_retires_the_process_of_its_running_step() {
     let (run, todo) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     let mut c = r.td().local_cli_client();
     let _: Empty = c.call(r.td(), methods::TODO_DELETE, json!({ "id": todo })).await.unwrap();
     let h0 = r.td().fake.handle(0);
@@ -1613,7 +1603,7 @@ async fn a_person_can_pause_without_stopping_the_turn_and_resume_from_the_writte
     let (run, todo) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     let mut client = r.td().local_cli_client();
     let info: NodeInfo = client.call(r.td(), methods::NODE_INFO, json!({})).await.unwrap();
     assert!(info.capabilities.flow);
@@ -1621,7 +1611,7 @@ async fn a_person_can_pause_without_stopping_the_turn_and_resume_from_the_writte
     assert_eq!(paused.pause.unwrap().reason, FlowPauseReason::User);
     let error = client.call::<FlowRun>(r.td(), methods::FLOW_RUN_PAUSE, json!({ "id": run })).await.unwrap_err();
     assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_running"));
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     r.td().fake.handle(0).release();
     r.wait_run(&run, "the first step closed out while paused", |r, e| {
         r.status == FlowRunStatus::Paused && e.len() == 1 && e[0].exec.status == FlowExecStatus::Ok
@@ -1898,14 +1888,14 @@ async fn a_stuck_resume_restarts_the_clock_and_leaves_the_active_turn_running() 
     let (run, _) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, execs| execs.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     clock.set(now + 70_000);
     r.wait_pause(&run, FlowPauseReason::Stuck).await;
     assert_eq!(r.resume(&run, json!({})).await.unwrap().status, FlowRunStatus::Running);
     clock.set(now + 76_000);
     r.wake_and_wait(&run).await;
     assert_eq!(r.run(&run).await.status, FlowRunStatus::Running);
-    r.wait_turn_open(&sid).await;
+    r.f.wait_turn_delivered(&sid).await;
     clock.set(now + 136_000);
     r.wait_pause(&run, FlowPauseReason::Stuck).await;
     assert_eq!(r.execs(&run).await[0].exec.session_id.as_deref(), Some(sid.as_str()));

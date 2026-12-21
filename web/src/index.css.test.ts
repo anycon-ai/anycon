@@ -28,7 +28,8 @@ describe('index.css', () => {
   })
 
   it('more contrast lifts fg-subtle to the fg-muted values', () => {
-    expect(css).toMatch(/@media \(prefers-contrast: more\)\s*\{\s*:root\s*\{\s*--fg-subtle:\s*var\(--fg-muted\)/)
+    const palettes = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'themes/palettes.css'), 'utf8')
+    expect(palettes).toMatch(/@media \(prefers-contrast: more\)\s*\{\s*:where\(:root, \[data-palette\]\)\s*\{\s*--fg-subtle:\s*var\(--fg-muted\)/)
   })
 
   it('keeps the shell inside the visual viewport while the soft keyboard is open', () => {

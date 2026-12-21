@@ -1,4 +1,4 @@
-/* 预览源上拿不到 Web UI 的 index.css，颜色照抄那里的 token（bg / fg / fg-strong / fg-muted / accent），改 token 时一起改 */
+/* 预览源的启动画面用经典蓝，色值与 Web UI 的 src/themes/palettes.css 对齐。 */
 :root {
   color-scheme: light dark;
 }

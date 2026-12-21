@@ -1,5 +1,5 @@
 // /settings/appearance：「禁止页面缩放」只在 iOS / Android 上出现，默认关；「侧栏显示最近会话」默认开；turn 完成的提示音默认关，震动只在 Android 上出现、默认关。
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { usePrefs } from '@/stores/prefs'
@@ -120,5 +120,32 @@ describe('AppearancePage — single-key shortcuts', () => {
     expect(sw).toHaveAttribute('aria-checked', 'true')
     await user.click(sw)
     expect(usePrefs.getState().singleKeyShortcuts).toBe(false)
+  })
+})
+
+describe('AppearancePage — palette', () => {
+  afterEach(() => usePrefs.setState({ theme: 'system', palette: 'default' }))
+
+  it('selects and persists a named palette by clicking or using the arrow keys', async () => {
+    const user = userEvent.setup()
+    render(<AppearancePage />)
+
+    const palettes = within(screen.getByRole('radiogroup', { name: 'Palette' }))
+    const classic = palettes.getByRole('radio', { name: 'Classic' })
+    const paper = palettes.getByRole('radio', { name: 'Paper' })
+    const iris = palettes.getByRole('radio', { name: 'Iris' })
+    expect(classic).toBeChecked()
+
+    await user.click(paper)
+    expect(paper).toBeChecked()
+    expect(classic).not.toBeChecked()
+    await user.keyboard('{ArrowRight}')
+    expect(iris).toHaveFocus()
+    expect(iris).toBeChecked()
+    expect(usePrefs.getState()).toMatchObject({ theme: 'system', palette: 'iris' })
+
+    await user.click(screen.getByTestId('theme-dark'))
+    expect(usePrefs.getState()).toMatchObject({ theme: 'dark', palette: 'iris' })
+    expect(JSON.parse(localStorage.getItem('anycon.prefs')!)).toMatchObject({ version: 1, state: { theme: 'dark', palette: 'iris' } })
   })
 })

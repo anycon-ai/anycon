@@ -1086,3 +1086,71 @@ async fn a_worktree_rebuilt_on_the_next_send_gets_the_worktreeinclude_files_too(
     assert_eq!(restored_event_of(&evs).0, Some(2));
     f.td.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------- 归档和 worktree 状态变化不算会话活动
+
+#[tokio::test]
+async fn archiving_keeps_the_last_activity_time_and_unarchiving_moves_it() {
+    let mut f = Fx::new().await;
+    f.td.ctx.sessions.set_recheck_every(1_000_000);
+    let s = f.ready("quiet session").await;
+    let before = f.get(&s.id).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    archive(&mut f, &s.id, Some("remove")).await.unwrap();
+    let archived = f.get(&s.id).await;
+    assert!(archived.archived);
+    assert_eq!(archived.worktree.as_ref().unwrap().state, WorktreeState::Removed);
+    assert!(f.git_actions(&s.id).await.contains(&GitAction::WorktreeRemoved));
+    assert!(archived.last_seq > before.last_seq, "the removal is still an event of the session");
+    assert_eq!(archived.updated_at_ms, before.updated_at_ms, "archiving is not activity");
+    // 不删 worktree 的归档（`kept`）同样不算
+    let k = f.ready("kept session").await;
+    std::fs::write(f.dir_of(&k).join("dirty.txt"), "uncommitted").unwrap();
+    let k_before = f.get(&k.id).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    archive(&mut f, &k.id, None).await.unwrap();
+    let k_after = f.get(&k.id).await;
+    assert_eq!(k_after.worktree.as_ref().unwrap().state, WorktreeState::Kept);
+    assert_eq!(k_after.updated_at_ms, k_before.updated_at_ms);
+    // 取消归档算活动：保留期清理不能在人用上之前就把它删掉
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    unarchive(&mut f, &s.id).await.unwrap();
+    let back = f.get(&s.id).await;
+    assert!(!back.archived);
+    assert!(back.updated_at_ms > before.updated_at_ms, "unarchiving moves the clock");
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_worktree_going_missing_advances_last_seq_but_not_the_last_activity_time() {
+    let mut f = Fx::new().await;
+    let s = f.ready("disk goes away").await;
+    let before = f.get(&s.id).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    f.td.git(&f.repo, &["worktree", "remove", "--force", f.dir_of(&s).to_str().unwrap()]);
+    let after = f.wait_wt_state(&s.id, WorktreeState::Missing).await;
+    assert!(f.git_actions(&s.id).await.contains(&GitAction::WorktreeMissing));
+    assert!(after.last_seq > before.last_seq);
+    assert_eq!(after.updated_at_ms, before.updated_at_ms);
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_old_session_archived_just_now_is_still_deleted_by_the_retention_cleanup() {
+    let mut f = Fx::new().await;
+    f.td.ctx.sessions.set_recheck_every(1_000_000);
+    let old = f.ready("old and archived").await;
+    let kept = f.ready("old and un-archived").await;
+    archive(&mut f, &kept.id, Some("remove")).await.unwrap();
+    anycon_daemon::config::set_value(&f.td.paths, "sessions.history_retention", "\"2s\"").unwrap();
+    f.td.ctx.config.reload().unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    archive(&mut f, &old.id, Some("remove")).await.unwrap();
+    // 取消归档和清理挨着做：慢机器上两者之间也不能超过保留期
+    unarchive(&mut f, &kept.id).await.unwrap();
+    f.td.ctx.sessions.cleanup().await;
+    let e = f.call::<SessionSummary>(methods::SESSION_GET, json!({ "session_id": old.id })).await.unwrap_err();
+    assert_eq!(code(&e), ErrorCode::NotFound, "archiving did not restart the retention clock");
+    assert!(f.call::<SessionSummary>(methods::SESSION_GET, json!({ "session_id": kept.id })).await.is_ok());
+    f.td.shutdown().await;
+}

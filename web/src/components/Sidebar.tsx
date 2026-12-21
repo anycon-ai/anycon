@@ -432,10 +432,15 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
   const fromTodo = fold ? top.filter((s) => !!s.todo_id) : []
   const plain = fold ? top.filter((s) => !s.todo_id) : top
   const [foldOpen, setFoldOpen] = useState(false)
+  const [foldAll, setFoldAll] = useState(false)
   // 折叠里的子会话跟着父会话走：它们在跑、等审批、被打开，都算在这个折叠上
   const inTodoFold = fromTodo.flatMap((s) => [s, ...(children.get(s.id) ?? [])])
   // 正看着的会话在折叠里时展开它：不能让当前会话从列表里消失
   const activeInFold = !!activeSession && inTodoFold.some((s) => s.id === activeSession)
+  // 折叠里同样只列最近的 RECENT_PER_PROJECT 个，其余收在「再显示 N 个」后面；正看着的会话（或它的父会话）不受上限限制。
+  // 标题里的个数、运行中的小点和待审批个数仍按全部算（`inTodoFold`）
+  const viewing = (s: SessionItem): boolean => s.id === activeSession || (children.get(s.id) ?? []).some((c) => c.id === activeSession)
+  const shownTodo = foldAll ? fromTodo : fromTodo.filter((s, i) => i < RECENT_PER_PROJECT || viewing(s))
   // 正看着的是某个子会话时，它的父会话超出条数上限也列出来
   const shown = all ? plain : plain.filter((s, i) => i < RECENT_PER_PROJECT || (children.get(s.id) ?? []).some((c) => c.id === activeSession))
   const branch = (s: SessionItem): ReactNode => <SessionBranch key={s.id} session={s} childSessions={children.get(s.id)} nodeParam={nodeParam} activeSession={activeSession} onNavigate={onNavigate} />
@@ -477,18 +482,27 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
         <div className="ml-3 pl-1">
           {fromTodo.length > 0 ? (
             <SessionFold testId="sidebar-todo-fold" label={t('sidebar.fromTodo', { count: fromTodo.length })} count={fromTodo.length} runningLabel={t('sidebar.fromTodoRunning')} members={inTodoFold} open={foldOpen || activeInFold} onToggle={() => setFoldOpen((v) => !v)}>
-              {fromTodo.map(branch)}
+              {shownTodo.map(branch)}
+              {fromTodo.length > shownTodo.length ? <ShowMoreButton count={fromTodo.length - shownTodo.length} onClick={() => setFoldAll(true)} testId="sidebar-todo-fold-more" /> : null}
             </SessionFold>
           ) : null}
           {shown.map(branch)}
           {plain.length > shown.length ? (
-            <button type="button" className={cn('inline-flex min-h-7 items-center rounded-md px-2 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg [@media(pointer:coarse)]:min-h-11', press)} onClick={() => setAll(true)}>
-              {t('sidebar.showMore', { count: plain.length - shown.length })}
-            </button>
+            <ShowMoreButton count={plain.length - shown.length} onClick={() => setAll(true)} />
           ) : null}
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** 列表被条数上限截断时末尾的「再显示 N 个」。 */
+function ShowMoreButton({ count, onClick, testId }: { count: number; onClick: () => void; testId?: string }) {
+  const { t } = useTranslation()
+  return (
+    <button type="button" className={cn('inline-flex min-h-7 items-center rounded-md px-2 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg [@media(pointer:coarse)]:min-h-11', press)} onClick={onClick} data-testid={testId}>
+      {t('sidebar.showMore', { count })}
+    </button>
   )
 }
 

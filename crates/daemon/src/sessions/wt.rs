@@ -1152,6 +1152,25 @@ impl Sessions {
         self.archive_inner(caller, p, false).await
     }
 
+    /// 周期项的 `auto_close` 关掉一项之后，归档它派出的本机会话（docs/spec/daemon.md § 26.9）。逐个来，只做一次：
+    /// 不重试、不周期性补做，否则会把用户取消归档的会话又归档一遍。会话已经没了或已归档、后台任务还在跑（归档会杀掉进程和它们）
+    /// 的跳过；有新 turn、排队消息、待审批的由 [`Self::archive_by_daemon`] 拒绝，会话保持原样。
+    pub(crate) async fn archive_closed_todo_sessions(self: &std::sync::Arc<Self>, ids: Vec<String>) {
+        for id in ids {
+            let Ok(sess) = self.get(&id) else { continue };
+            {
+                let st = sess.st.lock().await;
+                if st.deleted || st.row.archived || st.background_tasks > 0 {
+                    continue;
+                }
+            }
+            let p = SessionArchiveParams { session_id: id.clone(), worktree: WorktreeDisposal::Auto };
+            if let Err(e) = self.archive_by_daemon(p).await {
+                tracing::debug!(session = %id, error = %e.message, "archiving a session of an auto-closed to-do did not go through");
+            }
+        }
+    }
+
     /// daemon 自己发起的归档（PR 自动归档）：和用户的 `archive` 一样，但在会话锁里再查一遍——选候选到真正归档之间可以隔几十秒
     /// （每个 `gh` 最长 20 秒），期间用户可能又开始了新的 turn；有 turn、在等审批、有排队的消息就跳过，留到下一轮。
     async fn archive_by_daemon(self: &std::sync::Arc<Self>, p: SessionArchiveParams) -> RpcResult<()> {
@@ -1225,8 +1244,8 @@ impl Sessions {
             return Err(err_reason(ErrorCode::Internal, msg, "worktree_remove_failed"));
         }
         self.apply_disposal(&mut st, &wt, &outcome, true, Some(WtBusy::Archiving)).await;
+        // 归档不算活动：`updated_ms` 保持最后一次真实活动的时刻，保留期清理才按它算
         st.row.archived = true;
-        st.row.updated_ms = now_ms();
         self.persist(&st).await;
         self.push_changed(self.changed_payload(&st), true);
         drop(st);
@@ -1375,6 +1394,7 @@ impl Sessions {
         if let Some(created) = &rebuilt {
             self.emit(&mut st, restored_event(&row, created)).await;
         }
+        // 取消归档算活动：很久以前的会话被人拿回来，下一次每小时清理不能在人用上之前就把它删掉
         st.row.archived = false;
         st.row.updated_ms = now_ms();
         self.persist(&st).await;

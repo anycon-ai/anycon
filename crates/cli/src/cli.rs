@@ -726,7 +726,8 @@ pub struct TodoAddArgs {
     /// node copies it into a new open item. Not available inside an anycon agent session
     #[arg(long, value_name = "SPEC")]
     pub repeat: Option<String>,
-    /// With --repeat: when the twin decides a copy is done, close it instead of moving it to review
+    /// With --repeat: when the twin decides a copy is done, close it instead of moving it to review, and archive the
+    /// sessions it started
     #[arg(long, requires = "repeat", conflicts_with = "no_auto_close")]
     pub auto_close: bool,
     /// With --repeat: leave the copies for you to accept (the default)
@@ -766,8 +767,8 @@ pub struct TodoEditArgs {
         conflicts_with_all = ["auto_close", "no_auto_close", "keep_state", "no_keep_state", "state_hint", "no_state_hint"]
     )]
     pub no_repeat: bool,
-    /// When the twin decides a copy is done, close it instead of moving it to review (the item must already repeat, or
-    /// be given --repeat)
+    /// When the twin decides a copy is done, close it instead of moving it to review, and archive the sessions it
+    /// started (the item must already repeat, or be given --repeat)
     #[arg(long, conflicts_with = "no_auto_close")]
     pub auto_close: bool,
     /// Leave the copies for you to accept

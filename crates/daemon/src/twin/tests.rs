@@ -1411,6 +1411,151 @@ async fn only_done_closes_a_copy_never_hand_back_or_wait() {
     td.shutdown().await;
 }
 
+/// 把周期项复制出来的 `copy` 派出去，等会话空闲、这一轮的 `result` 记进「经过」。返回会话 id。
+async fn dispatched_copy(td: &TestDaemon, fake: &FakeJudgeBackend, copy: &Todo) -> String {
+    let run = plan(td, fake, copy, "dispatch").await;
+    assert_eq!(run.decisions[0].outcome, TwinDecisionOutcome::Executed);
+    let sid = run.decisions[0].session_id.clone().unwrap();
+    let ctx = td.ctx.clone();
+    let (id, todo_id) = (sid.clone(), copy.id.clone());
+    assert!(
+        crate::testutil::eventually(Duration::from_secs(10), || async {
+            let idle = ctx.sessions.get_summary(&id).await.is_ok_and(|s| s.status == SessionStatus::Idle);
+            let recorded = ctx
+                .store
+                .todo_history_page(&todo_id, None, 100)
+                .await
+                .unwrap()
+                .events
+                .iter()
+                .any(|e| matches!(&e.data, TodoEventData::Result { .. }));
+            idle && recorded
+        })
+        .await
+    );
+    sid
+}
+
+async fn archived_within(td: &TestDaemon, sid: &str) -> bool {
+    let ctx = td.ctx.clone();
+    let sid = sid.to_string();
+    crate::testutil::eventually(Duration::from_secs(10), || async {
+        ctx.sessions.get_summary(&sid).await.is_ok_and(|s| s.archived)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn done_on_an_auto_close_copy_archives_its_session_and_removes_the_clean_worktree() {
+    let (td, fake) = fixture(true).await;
+    let repo = td.new_repo("p");
+    let (_, copy) = template_with_copy(&td, true).await;
+    let sid = dispatched_copy(&td, &fake, &copy).await;
+    let wt = td.ctx.sessions.get_summary(&sid).await.unwrap().worktree.unwrap();
+    assert!(repo.join(&wt.path).is_dir());
+    plan(&td, &fake, &copy, "done").await;
+    assert_eq!(td.ctx.store.todo_get(&copy.id).await.unwrap().unwrap().state, TodoState::Done);
+    assert!(archived_within(&td, &sid).await, "the session of a closed copy is archived");
+    let now = td.ctx.sessions.get_summary(&sid).await.unwrap().worktree.unwrap();
+    assert_eq!(now.state, WorktreeState::Removed);
+    assert!(!repo.join(&wt.path).exists());
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn archiving_after_auto_close_keeps_a_worktree_with_uncommitted_changes() {
+    let (td, fake) = fixture(true).await;
+    let repo = td.new_repo("p");
+    let (_, copy) = template_with_copy(&td, true).await;
+    let sid = dispatched_copy(&td, &fake, &copy).await;
+    let wt = td.ctx.sessions.get_summary(&sid).await.unwrap().worktree.unwrap();
+    let file = repo.join(&wt.path).join("notes.txt");
+    std::fs::write(&file, "unsaved").unwrap();
+    plan(&td, &fake, &copy, "done").await;
+    assert!(archived_within(&td, &sid).await);
+    let now = td.ctx.sessions.get_summary(&sid).await.unwrap().worktree.unwrap();
+    assert_eq!(now.state, WorktreeState::Kept);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "unsaved");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn sessions_are_not_archived_without_an_auto_close_close() {
+    let (td, fake) = fixture(true).await;
+    td.new_repo("p");
+    // `hand_back`：没关闭，会话照旧
+    let (_, copy) = template_with_copy(&td, true).await;
+    let sid = dispatched_copy(&td, &fake, &copy).await;
+    plan(&td, &fake, &copy, "hand_back").await;
+    // 模板没开 auto_close：`done` 只交回给人
+    let (_, plain) = template_with_copy(&td, false).await;
+    let sid2 = dispatched_copy(&td, &fake, &plain).await;
+    plan(&td, &fake, &plain, "done").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for id in [sid, sid2] {
+        assert!(!td.ctx.sessions.get_summary(&id).await.unwrap().archived);
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn archive_closed_todo_sessions_leaves_busy_sessions_and_goes_on_with_the_rest() {
+    use crate::testutil::FakeReply;
+    let (td, _fake) = fixture(true).await;
+    td.new_repo("p");
+    // 第一个会话的一轮很长（还在跑），第二个留着后台任务，第三个正常结束
+    td.fake.set_responder(Some(Arc::new(|req| {
+        let text = req.content.as_str();
+        if text.contains("long") {
+            Some(FakeReply { delay: Duration::from_secs(60), ..Default::default() })
+        } else if text.contains("bg") {
+            Some(FakeReply { text: "started".into(), background_tasks: 1, ..Default::default() })
+        } else {
+            Some(FakeReply::text("ok"))
+        }
+    })));
+    let mut sids = Vec::new();
+    let mut c = td.local_cli_client();
+    for prompt in ["long", "bg", "plain"] {
+        let created: SessionSummary = c
+            .call(
+                &td,
+                methods::SESSION_CREATE,
+                json!({"agent":"fake","project":"p","prompt":prompt,"message_id":uuid::Uuid::new_v4().to_string(),
+                       "workspace":{"mode":"worktree"}}),
+            )
+            .await
+            .unwrap();
+        sids.push(created.id);
+    }
+    let ctx = td.ctx.clone();
+    let ids = sids.clone();
+    assert!(
+        crate::testutil::eventually(Duration::from_secs(10), || async {
+            let a = matches!(
+                ctx.sessions.get_summary(&ids[0]).await.unwrap().status,
+                SessionStatus::Starting | SessionStatus::Running
+            );
+            let b = ctx.sessions.get_summary(&ids[1]).await.unwrap().background_tasks > 0;
+            let c = ctx.sessions.get_summary(&ids[2]).await.unwrap().status == SessionStatus::Idle;
+            a && b && c
+        })
+        .await
+    );
+    let mut ids = sids.clone();
+    ids.insert(0, "no_such_session".into());
+    td.ctx.sessions.archive_closed_todo_sessions(ids).await;
+    let state = |id: &str| {
+        let ctx = td.ctx.clone();
+        let id = id.to_string();
+        async move { ctx.sessions.get_summary(&id).await.unwrap().archived }
+    };
+    assert!(!state(&sids[0]).await, "a turn in progress is left alone");
+    assert!(!state(&sids[1]).await, "background tasks are left alone");
+    assert!(state(&sids[2]).await, "the next session is still archived");
+    td.shutdown().await;
+}
+
 // ---------------------------------------------------------------- PR 事件（spec § 26.9）
 
 fn snap(state: PullRequestState, checks: PrChecks, reviews: u32, last: Option<&str>) -> PrSnapshot {

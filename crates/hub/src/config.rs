@@ -60,7 +60,7 @@ pub struct QuotaLimits {
 
 impl QuotaLimits {
     pub const DEFAULT_DEVICES: u32 = 10;
-    pub const DEFAULT_DAEMONS: u32 = 3;
+    pub const DEFAULT_DAEMONS: u32 = 2;
     pub const DEFAULT_CONNECTIONS: u32 = 10;
 }
 
@@ -1881,7 +1881,7 @@ mod tests {
     fn multi_gets_the_default_quotas_and_single_gets_none() {
         let c = multi(&[]).unwrap();
         assert_eq!(c.mode, Mode::Multi);
-        assert_eq!(c.quota, Some(QuotaLimits { devices: 10, daemons: 3, connections: 10 }));
+        assert_eq!(c.quota, Some(QuotaLimits { devices: 10, daemons: 2, connections: 10 }));
         assert_eq!(c.quota, Some(QuotaLimits::default()));
         // 每日配对上限只存在于 limits 里
         assert_eq!(c.limits.daily_pairings_per_account, Some(20));

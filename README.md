@@ -75,7 +75,7 @@ Workspace on an external drive? While it’s disconnected, you can still work on
 
 [Try a walkthrough with a reproducible bug](https://anycon.ai/blog/anycon-from-zero/) · [Troubleshoot setup](https://anycon.ai/docs/troubleshooting/)
 
-The public hub's free plan includes one node (a machine running the daemon) and up to ten devices including that node. Using the Web UI means trusting the hub that serves it. Read the [privacy model](#privacy-model), [terms](https://anycon.ai/terms/), and [privacy policy](https://anycon.ai/privacy/).
+The public hub's free plan includes two nodes (machines running the daemon) and up to ten devices including those nodes. Using the Web UI means trusting the hub that serves it. Read the [privacy model](#privacy-model), [terms](https://anycon.ai/terms/), and [privacy policy](https://anycon.ai/privacy/).
 
 <details>
 <summary>Updates and scripted setup</summary>
@@ -147,7 +147,7 @@ Want to add a test? In **Twin → Flows**, find the built-in template, select **
   <img src="docs/assets/readme/en/machines.webp" width="100%" alt="Remote check example. The Mac sends a checkpoint to Linux. Linux tests it and sends results back to the Mac.">
 </p>
 
-[Remote checks](https://anycon.ai/blog/two-machines-one-crew/) require explicit setup on the test machine. **Checks run outside agent approvals and sandboxing.** Both nodes must be on the same hub and account with room for two nodes. The public free plan covers one.
+[Remote checks](https://anycon.ai/blog/two-machines-one-crew/) require explicit setup on the test machine. **Checks run outside agent approvals and sandboxing.** Both nodes must be on the same hub and account. The public hub's free plan covers two nodes.
 
 If your checkout is on Linux and Claude Code is signed in on your Mac, [mirroring](https://anycon.ai/docs/mirror/) lets the Mac’s agent use file and command tools on Linux. The agent receives what it reads and the command output. [Review the privacy implications](#privacy-model).
 

@@ -63,7 +63,7 @@ const ENV_HELP: &str = "ENVIRONMENT (the ones that matter for a safe deployment)
                            OAuth provider, or the hub refuses to start.
   ANYCON_ADMIN_EMAILS      multi mode: comma-separated email addresses whose accounts are admins. Ignored in single.
   ANYCON_QUOTA_DEVICES / _DAEMONS / _CONNECTIONS / _DAILY_PAIRINGS   multi mode: per-account limits on devices (10),
-                           daemons (3), online connections (10) and pairings per day (20). Positive integers.
+                           daemons (2), online connections (10) and pairings per day (20). Positive integers.
   ANYCON_OAUTH_GITHUB_CLIENT_ID / _CLIENT_SECRET, ANYCON_OAUTH_GOOGLE_CLIENT_ID / _CLIENT_SECRET   optional OAuth
                            sign-in. Both values of a provider are required. ANYCON_PUBLIC_URL should be https.
   ANYCON_DATABASE_URL      storage backend. Default: SQLite at <data>/hub.db; sqlite:///path/to/hub.db picks another

@@ -75,7 +75,7 @@ anycon init
 
 [跟着教程用手机修一个 bug](https://anycon.ai/zh/blog/anycon-from-zero/) · [排查安装问题](https://anycon.ai/zh/docs/troubleshooting/)
 
-公共 hub 免费套餐每个账号限一个节点（运行 daemon 的机器），含该节点最多 10 台设备。Web UI 由 hub 提供，使用它意味着信任运营者。详见[隐私模型](#隐私模型)、[服务条款](https://anycon.ai/zh/terms/)和[隐私政策](https://anycon.ai/zh/privacy/)。
+公共 hub 免费套餐每个账号最多两个节点（运行 daemon 的机器），含节点在内最多 10 台设备。Web UI 由 hub 提供，使用它意味着信任运营者。详见[隐私模型](#隐私模型)、[服务条款](https://anycon.ai/zh/terms/)和[隐私政策](https://anycon.ai/zh/privacy/)。
 
 <details>
 <summary>更新与脚本化安装</summary>
@@ -147,7 +147,7 @@ anycon pair
   <img src="docs/assets/readme/zh/machines.webp" width="100%" alt="远程检查示意图。Mac 发送检查点代码，Linux 运行测试并向 Mac 返回结果。">
 </p>
 
-[远程检查](https://anycon.ai/zh/blog/two-machines-one-crew/)需要在测试机器上明确开启。**检查命令不经过 agent 的权限审批和沙箱。** 两台节点要在同一个 hub 的同一账号下，且配额允许连接两个节点。公共 hub 免费套餐只含一个节点。
+[远程检查](https://anycon.ai/zh/blog/two-machines-one-crew/)需要在测试机器上明确开启。**检查命令不经过 agent 的权限审批和沙箱。** 两台节点要在同一个 hub 的同一账号下。公共 hub 的免费套餐含两个节点。
 
 如果仓库在 Linux 上，Claude Code 登录在 Mac 上，可以用[镜像](https://anycon.ai/zh/docs/mirror/)让 Mac 上的 agent 在 Linux 上读写文件、运行命令。读取的内容和命令输出会传给 Mac 上的 agent。详见[隐私模型](#隐私模型)。
 

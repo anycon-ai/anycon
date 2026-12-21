@@ -152,6 +152,30 @@ describe('ProjectPage: project under the workspace root', () => {
     expect(await screen.findByRole('menuitem', { name: 'Move to trash' })).toBeInTheDocument()
     expect(screen.queryByTestId('project-remove')).toBeNull()
   })
+
+  it.each([
+    ['sessions_running', 'still working or have background tasks'],
+    ['worktree_sessions', 'Archive or delete those sessions'],
+    ['flow_run', 'A flow run that has not finished'],
+    // 旧 daemon 不带原因
+    [undefined, 'still in use'],
+  ])('says in the dialog why the project cannot move to the trash (%s), and can be retried', async (reason, text) => {
+    rpc.handlers['workspace.trash'] = () => {
+      throw rpcError('busy', undefined, reason)
+    }
+    const user = userEvent.setup()
+    mount([project({ name: 'plain' })], 'plain')
+    await openMenu(user)
+    await user.click(await screen.findByTestId('project-trash'))
+    const dialog = within(await screen.findByTestId('project-trash-dialog'))
+    await user.click(dialog.getByTestId('project-trash-confirm'))
+    expect(await dialog.findByTestId('project-trash-error')).toHaveTextContent(text)
+    expect(dialog.getByTestId('project-trash-error')).not.toHaveTextContent('busy with a turn')
+    expect(navigate).not.toHaveBeenCalled()
+    rpc.handlers['workspace.trash'] = () => ({})
+    await user.click(dialog.getByTestId('project-trash-confirm'))
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/n/$node', params: { node: 'nnnnnnnn' } }))
+  })
 })
 
 describe('ProjectPage: files', () => {

@@ -58,7 +58,13 @@ test('手机键盘弹起后，新建和已有会话带图写多行仍能点发�
       expect(Math.abs(card.y + card.height - (bottom - 12))).toBeLessThanOrEqual(1)
     }
     const photos = ['icon-192.png', 'icon-512.png'].map((name) => `${repoRoot}web/public/${name}`)
-    await page.getByTestId('composer-file-input').setInputFiles(photos)
+    const attachPhotos = async () => {
+      const fileInput = page.getByTestId('composer-file-input')
+      // 没连上节点时它是禁用的，setInputFiles 不等可用，文件会被直接丢掉
+      await expect(fileInput).toBeEnabled({ timeout: CONNECT_TIMEOUT })
+      await fileInput.setInputFiles(photos)
+    }
+    await attachPhotos()
     await input.fill('第一行\n第二行\n第三行')
     // 新建页：两个视口一起缩小，Safari 为露出光标又滚动了文档。
     await page.setViewportSize({ width: viewport.width, height: 383 })
@@ -87,7 +93,7 @@ test('手机键盘弹起后，新建和已有会话带图写多行仍能点发�
       })
       vv.dispatchEvent(new Event('resize'))
     })
-    await page.getByTestId('composer-file-input').setInputFiles(photos)
+    await attachPhotos()
     await input.fill('继续写\n'.repeat(15))
     await checkSend(180 + 384)
     await send.tap()

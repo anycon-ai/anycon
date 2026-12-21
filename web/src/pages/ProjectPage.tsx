@@ -10,6 +10,7 @@ import { isWorking } from '@/features/session/group'
 import { isFollowUp } from '@/features/session/marks'
 import { NativeImportDialog } from '@/features/session/ui/NativeImportDialog'
 import { renameProject, trashProject, unlinkProject } from '@/features/workspace/actions'
+import { describeTrashError } from '@/features/workspace/errors'
 import { describeError, describeErrorIn } from '@/lib/errors'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { useSessions } from '@/stores/sessions'
@@ -33,6 +34,7 @@ export function ProjectPage({ project }: { project: string }) {
   const [renameOpen, setRenameOpen] = useState(false)
   const [newName, setNewName] = useState(project)
   const [trashOpen, setTrashOpen] = useState(false)
+  const [trashError, setTrashError] = useState<string | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -65,14 +67,20 @@ export function ProjectPage({ project }: { project: string }) {
       setBusy(false)
     }
   }
+  const askTrash = (): void => {
+    setTrashError(null)
+    setTrashOpen(true)
+  }
   const onTrash = async (): Promise<void> => {
     setBusy(true)
+    setTrashError(null)
     try {
       await trashProject(nodeId, project)
       setTrashOpen(false)
       await navigate({ to: '/n/$node', params: { node: nodeParam } })
     } catch (e) {
-      toast.error(describeError(e, t))
+      // 留在对话框里说明原因（会话还在工作、worktree 会话没归档…），用户处理完可以直接重试
+      setTrashError(describeTrashError(e, t))
     } finally {
       setBusy(false)
     }
@@ -135,7 +143,7 @@ export function ProjectPage({ project }: { project: string }) {
                     {t('project.remove')}
                   </MenuItem>
                 ) : (
-                  <MenuItem icon={<Trash2 className="size-4" />} danger onSelect={() => setTrashOpen(true)}>
+                  <MenuItem icon={<Trash2 className="size-4" />} danger onSelect={askTrash} testId="project-trash">
                     {t('project.trash')}
                   </MenuItem>
                 )}
@@ -258,14 +266,21 @@ export function ProjectPage({ project }: { project: string }) {
           </div>
         </div>
       </Dialog>
-      <Dialog open={trashOpen} onOpenChange={setTrashOpen} title={t('project.trashTitle', { name: project })} description={t('project.trashBody')} closeLabel={t('common.close')}>
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => setTrashOpen(false)}>
-            {t('common.cancel')}
-          </Button>
-          <Button variant="danger" loading={busy} onClick={() => void onTrash()} data-testid="project-trash-confirm">
-            {t('project.trash')}
-          </Button>
+      <Dialog open={trashOpen} onOpenChange={setTrashOpen} title={t('project.trashTitle', { name: project })} description={t('project.trashBody')} closeLabel={t('common.close')} testId="project-trash-dialog">
+        <div className="space-y-4">
+          {trashError ? (
+            <p role="alert" className="text-sm text-danger" data-testid="project-trash-error">
+              {trashError}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setTrashOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="danger" loading={busy} onClick={() => void onTrash()} data-testid="project-trash-confirm">
+              {t('project.trash')}
+            </Button>
+          </div>
         </div>
       </Dialog>
     </>

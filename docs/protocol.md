@@ -231,7 +231,7 @@ daemon                      hub                        新客户端
 | `workspace.worktrees` | C→D | `{ project? }` → `{ worktrees: [WorktreeInfo] }`：anycon 建的全部 worktree（含已保留的、会话已删除的），带状态、未提交文件数、自己的提交数、磁盘占用 |
 | `workspace.remove_worktree` | C→D | `{ id, force?, delete_branch? }`：删掉一个 worktree。所属会话没归档、或者还有 turn / agent 进程 → `busy`；有未提交改动而没 `force` → `invalid`（`data.reason = "uncommitted_changes"`） |
 | `workspace.rename` | C→D | `{ from, to }`。关联项目只改名字，不动目录；文件夹项目只在它所在的根内改名；项目里有 anycon 的 worktree 时改名后跑 `git worktree repair` |
-| `workspace.trash` | C→D | 移到项目所在根的 `.trash/`。关联项目返回 `invalid`（用 `workspace.unlink`） |
+| `workspace.trash` | C→D | 移到项目所在根的 `.trash/`，先收掉项目里空闲的 agent 进程。关联项目返回 `invalid`（用 `workspace.unlink`）；项目还在用 → `busy`，`data.reason` 是 `sessions_running`（有会话在工作）、`worktree_sessions`（有没归档的 worktree 会话）或 `flow_run`（有没结束的流程运行） |
 | `workspace.trash_list` / `restore` / `purge` | C→D | 回收站：每个根各有一个，`trash_list` 汇总所有可用根，每项带 `root`；`restore { id }` 回到原来的根；`purge` 和自动清理覆盖所有根；id 在所有根之间唯一 |
 | `job.cancel` | C→D | 取消长任务 |
 | `workspace.changed` | D→C notification | 项目增删改名事件（含关联 / 解除关联）；`updated` 列出元数据（`git`）有了或变了、或者同名项目换了落脚的目录（多个根时，高优先级的根里的同名文件夹没了、露出另一个根里的）的项目，比如 daemon 重启后冷缓存里第一次算完——只当作「重新 `workspace.list`」的信号，里面的名字可能已经被改名或删除 |

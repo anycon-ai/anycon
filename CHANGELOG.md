@@ -7,9 +7,12 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - The model picker shows the thinking level as text without the Anycon icon.
+- When a repeating to-do with "close automatically" is closed, the sessions it started are now archived too. A worktree without uncommitted changes is deleted with them, and the conversation stays viewable. Sessions that are still running, or have a message waiting, are left alone.
+- In the sidebar, the "From the to-do list" group shows the latest 5 sessions, with a "Show N more" button for the rest, like the sessions you start by hand. The session you are viewing is always listed.
 
 ### Fixed
 
+- Old sessions are now deleted when `sessions.history_retention` says so. Archiving a session, or a disk that went away, no longer restarts its retention clock or moves it to the top of the "recently active" list. Un-archiving still counts as activity.
 - In iPhone Safari, the message composer stays above the keyboard when you add photos or type several lines. The Send button could previously be cut off in both new and existing sessions.
 - The three-dot menu now appears below your message beside the rewind button. It could previously be cut off at the left edge of the conversation.
 

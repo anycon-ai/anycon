@@ -3463,7 +3463,8 @@ export interface TodoRepeat {
    */
   at: string;
   /**
-   * Twin 对这个模板复制出来的项执行 `done` 时，daemon 直接把那一项关闭（docs/spec/daemon.md § 26.9）；缺省 false，false 时不出现。
+   * Twin 对这个模板复制出来的项执行 `done` 时，daemon 直接把那一项关闭，并归档它派出的本机会话（docs/spec/daemon.md § 26.9）；
+   * 缺省 false，false 时不出现。
    * 任何一种规则都能带。
    */
   auto_close?: boolean;

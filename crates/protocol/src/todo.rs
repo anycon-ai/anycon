@@ -172,7 +172,8 @@ pub struct TodoRepeat {
     /// `kind = interval` 时必填（别的种类不能带）：当天最后一个时间点不晚于它，`HH:MM`，同一天内严格晚于 `at`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
-    /// Twin 对这个模板复制出来的项执行 `done` 时，daemon 直接把那一项关闭（docs/spec/daemon.md § 26.9）；缺省 false，false 时不出现。
+    /// Twin 对这个模板复制出来的项执行 `done` 时，daemon 直接把那一项关闭，并归档它派出的本机会话（docs/spec/daemon.md § 26.9）；
+    /// 缺省 false，false 时不出现。
     /// 任何一种规则都能带。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_close: bool,

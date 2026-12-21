@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The model picker shows the thinking level as text without the Anycon icon.
 - When a repeating to-do with "close automatically" is closed, the sessions it started are now archived too. A worktree without uncommitted changes is deleted with them, and the conversation stays viewable. Sessions that are still running, or have a message waiting, are left alone.
 - In the sidebar, the "From the to-do list" group shows the latest 5 sessions, with a "Show N more" button for the rest, like the sessions you start by hand. The session you are viewing is always listed.
+- In the "Usage limits" card, the reset time is shorter, so the 5-hour and weekly limits each fit on one line. It shows the time if the limit resets within 24 hours, otherwise the date. Hover to see both.
 
 ### Fixed
 

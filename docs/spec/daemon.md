@@ -980,7 +980,8 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 **项目层面的联动**：
 
 - `workspace.rename`（根目录项目）和 `restore`：对这个项目所有 `active` / `kept` 的 worktree 跑一次 `git worktree repair <paths…>`（worktree 的 `.git` 文件和主仓库里的记录都是绝对路径）。改名期间这些会话标记为 git 忙，repair 完成之后才让会话看到新名字，不留「已改名、还没 repair」的窗口；repair 失败只记 warn，会话的指针核对会给出「运行 `git worktree repair`」的提示
-- `workspace.trash` 整个项目时 worktree 跟着进回收站（它们在项目里）；有没归档的 worktree 会话时和现在一样返回 `busy`
+- `workspace.trash` 整个项目时 worktree 跟着进回收站（它们在项目里）；有没归档的 worktree 会话时返回 `busy`（`data.reason = "worktree_sessions"`）。worktree 目录已经不在磁盘上的会话不算：没有东西要保护，要用户先去归档它没有意义
+- `workspace.trash` 只在有会话**还在工作**时返回 `busy`（`data.reason = "sessions_running"`）：turn、排队、插话、后台任务（含刚结束的宽限）、worktree 的 git 操作。turn 结束后留着的空闲 agent 进程不算，确定不拒绝之后由 `workspace.trash` 收掉并等它关完，再移动目录；resume 信息照常记下，项目恢复之后会话可以接着用
 - `workspace.rename` / `trash` 的「项目忙」判断也看 worktree 的 git 忙标记（同步 base、归档处置、删 worktree 进行中）
 - `workspace.branches`：`git for-each-ref --sort=-committerdate --format=%(refname:short) refs/heads refs/remotes`，去掉 `*/HEAD` 和 `<branch_prefix>/` 开头的本地分支，各取前 200 个
 - 关联项目（ADR-33 补充）：上面所有写操作只发生在 `.anycon/worktrees/` 里 anycon 自己建的目录、`info/exclude` 的那一行，以及 git 的 worktree / 分支元数据；另外会话的附件落在 `<工作目录>/.anycon/attachments/<session_id>/`（§ 7.10，ADR-44；worktree 会话落在它自己的 worktree 里，不是项目目录），这个目录同样是 anycon 自己建、自己删的，`info/exclude` 里的 `/.anycon/` 一并覆盖它
@@ -1006,6 +1007,8 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 | `no_merge_in_progress` | `invalid` | `abort` 时没有进行中的合并 |
 | `fetch_failed` / `git_failed` | `internal` | fetch / merge 本身失败，消息带 git 输出尾部；`git_failed` 也用于取消归档时重建失败 |
 | `worktree_remove_failed` | `internal` | `git worktree remove` 失败 |
+| `worktree_sessions` | `busy` | 移进回收站的项目还有没归档的 worktree 会话 |
+| `sessions_running` | `busy` | 移进回收站的项目还有会话在工作 |
 
 **限制**：
 

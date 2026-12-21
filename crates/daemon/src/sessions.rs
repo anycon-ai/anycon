@@ -5308,6 +5308,65 @@ impl Sessions {
         }
     }
 
+    /// 项目里有会话还在工作时 → `busy`（`data.reason = "sessions_running"`）（`workspace.trash` 前的保护）：turn、排队、插话、后台任务、
+    /// 后台任务刚结束的宽限、worktree 的 git 操作。只是进程还活着的空闲会话不算，由 [`Sessions::release_idle_project`] 收掉。
+    pub async fn check_project_idle(&self, project: &str) -> RpcResult<()> {
+        for s in self.all() {
+            let st = s.st.lock().await;
+            if st.row.project.as_deref().is_some_and(|p| self.d.workspace.same_project_name(p, project))
+                && self.is_working(&st)
+            {
+                return Err(project_sessions_running());
+            }
+        }
+        Ok(())
+    }
+
+    /// 会话是不是还在工作（见 [`Sessions::check_project_idle`]）。调用方拿着会话锁。
+    fn is_working(&self, st: &St) -> bool {
+        self.flow_view_of(st).busy
+            || matches!(
+                st.row.status,
+                SessionStatus::Queued
+                    | SessionStatus::Starting
+                    | SessionStatus::Running
+                    | SessionStatus::WaitingPermission
+            )
+            || st.wt_busy().is_some()
+    }
+
+    /// 收掉项目里空闲的 agent 进程，等它们关完（`workspace.trash` 移走目录之前：进程的 cwd 在项目里，Windows 上还会让移动失败）。
+    /// 和 `sweep` 的空闲回收一样记下 resume 信息，项目恢复之后会话可以接着用。不打断还在工作的会话：等关闭期间
+    /// 又开始工作的 → `busy`，同 [`Sessions::check_project_idle`]。
+    pub async fn release_idle_project(self: &Arc<Self>, project: &str) -> RpcResult<()> {
+        let mut closings: Vec<(Arc<Session>, ClosingFut, u64)> = Vec::new();
+        for s in self.all() {
+            let mut st = s.st.lock().await;
+            if !st.row.project.as_deref().is_some_and(|p| self.d.workspace.same_project_name(p, project))
+                || self.is_working(&st)
+            {
+                continue;
+            }
+            if let Some(d) = self.detach_driver(&mut st).await {
+                let closing = self.retire_tracked(&mut st, d);
+                closings.push((s.clone(), closing, st.driver_gen));
+            }
+        }
+        // 关闭各自在后台进行，这里依次等，总时长是最慢的那一个
+        for (sess, closing, gen) in closings {
+            if let Some(r) = closing.await.resume {
+                let mut st = sess.st.lock().await;
+                if st.driver_gen == gen && adopt_closing_resume_if_same_session(&mut st, r) {
+                    self.persist(&st).await;
+                }
+            }
+        }
+        if self.project_busy(project).await {
+            return Err(project_sessions_running());
+        }
+        Ok(())
+    }
+
     /// 项目改名之前（`workspace.rename`）：项目没被没结束的流程运行用着（[`Sessions::check_project_free_of_runs`]），并且检查项目里没有 turn / 进程 / 排队 / git 操作在跑（和 [`Sessions::project_busy`]
     /// 一样，但检查和标记是一个整体，之后才开始的 turn 进不来），并给项目里有 worktree 的会话标 `WtBusy::Renaming`。
     /// 返回被标的 worktree id（同一个 worktree 只标一次）；之后必须调 [`Sessions::finish_project_rename`]（改名成功）或 [`Sessions::abort_project_rename`]（失败）。
@@ -6047,6 +6106,14 @@ fn adopt_closing_resume(st: &mut St, r: ResumeHandle) {
     if apply_agent_resume(st, r) && st.driver.is_none() {
         sync_launch_args(&mut st.row.launch_args, &st.row.settings);
     }
+}
+
+fn project_sessions_running() -> RpcError {
+    crate::worktree::err_reason(
+        ErrorCode::Busy,
+        "the project has sessions that are still working; wait for them to finish or stop them first",
+        "sessions_running",
+    )
 }
 
 /// 同 [`adopt_closing_resume`]，但只收 agent 会话 id 和库里一致（或库里还没有）的，返回有没有收下。`restart()` 和空闲关闭用它：

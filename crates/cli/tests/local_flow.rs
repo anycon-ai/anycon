@@ -428,8 +428,31 @@ async fn session_workflow_with_the_mock_agent() {
     assert!(r.stdout.contains("saved and applied"), "{}", r.stdout);
     let r = a!("config", "set", "hub.name", "renamed-box").await;
     assert!(r.stdout.contains("restart"), "{}", r.stdout);
-    // projects: rename/trash
-    assert_eq!(a!("projects", "trash", "demo").await.code, 1, "the project still has sessions with live processes");
+    // projects trash：turn 在跑时拒绝（停在权限请求上，不会自己结束）；停下来之后可以，空闲的进程由 daemon 收掉
+    let busy = anycon(
+        &home,
+        &["new", "--no-wait", "--json", "--agent", "mock", "--project", "demo", "run permission hold"],
+        None,
+        &[],
+    )
+    .await
+    .json();
+    let bsid = busy["id"].as_str().unwrap().to_string();
+    let r = a!("projects", "trash", "demo").await;
+    assert_eq!(r.code, 1, "a turn is running in the project");
+    assert!(r.stderr.contains("still working"), "{}", r.stderr);
+    assert_eq!(a!("cancel", &bsid[..12]).await.code, 0);
+    let t = std::time::Instant::now();
+    loop {
+        let r = a!("projects", "trash", "demo").await;
+        if r.code == 0 {
+            assert!(r.stdout.contains("moved demo to the trash"), "{}", r.stdout);
+            break;
+        }
+        assert!(r.stderr.contains("still working"), "{}", r.stderr);
+        assert!(t.elapsed() < Duration::from_secs(10), "{}", r.stderr);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     daemon.stop().await;
 }
 

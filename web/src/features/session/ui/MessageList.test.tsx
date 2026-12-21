@@ -1,14 +1,14 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ev, evs, resetSeq } from '@/test/factories'
 import { resetViewport, setViewport } from '@/test/viewport'
 import type { PendingMessage } from '@/stores/drafts'
-import type { Event, ToolResultDetail } from '@/protocol'
+import type { Event, SessionEvent, ToolResultDetail } from '@/protocol'
 import { usePrefs } from '@/stores/prefs'
 import { useUi } from '@/stores/ui'
 import { applyEvents, buildView } from '../reducer'
-import { MessageList, retryableErrorKey, VIRTUALIZE_THRESHOLD, type MessageListProps } from './MessageList'
+import { MessageList, OLDER_ROWS, retryableErrorKey, VIRTUALIZE_THRESHOLD, type MessageListProps } from './MessageList'
 
 beforeEach(() => resetSeq())
 
@@ -286,46 +286,110 @@ describe('MessageList', () => {
     expect(onLoadOlder).toHaveBeenCalled()
   })
 
-  it('continues past merged task snapshots on click, ignoring new messages at the live end', async () => {
-    const onLoadOlder = vi.fn()
-    const task = (seq: number) => ev({ type: 'task', id: 'reports', kind: 'subagent', title: 'Reports', status: 'running' }, { seq })
+  describe('loading an earlier batch', () => {
     const message = (seq: number) => ev({ type: 'user_message', message_id: String(seq), content: `msg ${seq}`, by_device: 'me' }, { seq })
-    const show = (events: ReturnType<typeof ev>[], loadingOlder = false) => (
-      <MessageList {...props({ blocks: buildView(events).blocks, oldestSeq: events[0]!.seq, hasMoreOlder: true, loadingOlder, onLoadOlder })} />
+    const messages = (from: number, count: number) => Array.from({ length: count }, (_, i) => message(from + i))
+    const task = (seq: number) => ev({ type: 'task', id: 'reports', kind: 'subagent', title: 'Reports', status: 'running' }, { seq })
+    const show = (events: SessionEvent[], over: Partial<MessageListProps> = {}) => (
+      <MessageList {...props({ blocks: buildView(events).blocks, oldestSeq: events[0]!.seq, hasMoreOlder: true, ...over })} />
     )
-    const { rerender } = render(show([task(402)]))
-    await userEvent.setup().click(screen.getByTestId('load-older'))
-    rerender(show([task(202), task(402), message(403)], true))
-    expect(onLoadOlder).toHaveBeenCalledTimes(1)
-    rerender(show([task(202), task(402), message(403)]))
-    expect(onLoadOlder).toHaveBeenCalledTimes(2)
-    rerender(show([message(2), task(202), task(402), message(403)]))
-    expect(screen.getByText('msg 2')).toBeVisible()
-    expect(onLoadOlder).toHaveBeenCalledTimes(2)
-    expect(screen.queryByTestId('new-messages')).toBeNull()
-  })
 
-  it('bounds manual paging, and stops on an unchanged cursor or the start of history', async () => {
-    const onLoadOlder = vi.fn()
-    const show = (oldestSeq: number, loadingOlder = false, hasMoreOlder = true) => (
-      <MessageList {...props({ oldestSeq, loadingOlder, hasMoreOlder, onLoadOlder })} />
-    )
-    const { rerender } = render(show(100))
-    const click = () => userEvent.setup().click(screen.getByTestId('load-older'))
-    await click()
-    rerender(show(100, true))
-    rerender(show(100))
-    expect(onLoadOlder).toHaveBeenCalledTimes(1)
-    await click()
-    for (let seq = 99; seq >= 95; seq--) rerender(show(seq))
-    expect(onLoadOlder).toHaveBeenCalledTimes(6)
-    const notice = useUi.getState().toasts.at(-1)!
-    expect(notice.text).toMatch(/merged into existing messages/)
-    useUi.getState().dismiss(notice.id)
-    await click()
-    rerender(show(1, false, false))
-    expect(onLoadOlder).toHaveBeenCalledTimes(7)
-    expect(screen.queryByTestId('load-older')).toBeNull()
+    it('has enough once the batch shows OLDER_ROWS rows, however many events that takes', async () => {
+      const onLoadOlder = vi.fn<MessageListProps['onLoadOlder']>()
+      render(show([message(900)], { onLoadOlder }))
+      await userEvent.setup().click(screen.getByTestId('load-older'))
+      const enough = onLoadOlder.mock.calls[0]![0]
+      expect(enough(messages(1, OLDER_ROWS))).toBe(true)
+      expect(enough(messages(1, OLDER_ROWS - 1))).toBe(false)
+      // 同一个任务的几百个进度快照只有一行；一段连续的步骤收成一行摘要
+      expect(enough(Array.from({ length: 200 }, (_, i) => task(i + 1)))).toBe(false)
+      const steps = Array.from({ length: 60 }, (_, i) => ev({ type: 'tool_call', id: `t${i}`, name: 'Bash', title: 'ls', category: 'shell', input: {} }, { seq: i + 1 }))
+      expect(enough(steps)).toBe(false)
+      act(() => usePrefs.setState({ toolSteps: 'all' }))
+      await userEvent.setup().click(screen.getByTestId('load-older'))
+      expect(onLoadOlder.mock.calls[1]![0](steps)).toBe(true)
+      act(() => usePrefs.setState({ toolSteps: 'grouped' }))
+    })
+
+    it('says so when a whole batch merged into existing rows, and only then', async () => {
+      const notices = () => useUi.getState().toasts.filter((x) => /merged into existing messages/.test(x.text))
+      const { rerender } = render(show([task(402)]))
+      const click = () => userEvent.setup().click(screen.getByTestId('load-older'))
+      await click()
+      // 请求失败，或者只是末尾来了新消息：起点没动，不提示
+      rerender(show([task(402), message(403)]))
+      expect(notices()).toHaveLength(0)
+      rerender(show([task(202), task(402), message(403)]))
+      expect(notices()).toHaveLength(1)
+      useUi.getState().dismiss(notices()[0]!.id)
+      await click()
+      rerender(show([message(2), task(202), task(402), message(403)]))
+      expect(screen.getByText('msg 2')).toBeVisible()
+      expect(notices()).toHaveLength(0)
+      expect(screen.queryByTestId('new-messages')).toBeNull()
+      await click()
+      rerender(show([task(1), message(2), task(202), task(402), message(403)], { hasMoreOlder: false }))
+      expect(notices()).toHaveLength(0)
+    })
+
+    describe('scroll position', () => {
+      // jsdom 不排版：每行算 50px，视口 400px
+      let el: HTMLElement
+      beforeEach(() => {
+        const isList = (x: Element): boolean => x instanceof HTMLElement && x.dataset.testid === 'message-list'
+        vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+          return isList(this) ? 400 : 0
+        })
+        vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+          return isList(this) ? this.querySelectorAll('[data-index]').length * 50 : 0
+        })
+      })
+      afterEach(() => vi.restoreAllMocks())
+      const scrollTo = (top: number) => {
+        el = screen.getByTestId('message-list')
+        el.scrollTop = top
+        fireEvent.scroll(el)
+      }
+
+      it('a click shows the screenful right above what was on top, with that row still in view', async () => {
+        const { rerender } = render(show(messages(100, 20)))
+        scrollTo(150)
+        await userEvent.setup().click(screen.getByTestId('load-older'))
+        rerender(show(messages(70, 50)))
+        // 上面多出 30 行（1500px），原来的第一行留在视口底部
+        expect(el.scrollTop).toBe(1500 - 400 + 96)
+      })
+
+      it('a click whose batch is shorter than the screen shows it from its start', async () => {
+        const { rerender } = render(show(messages(100, 20)))
+        scrollTo(150)
+        await userEvent.setup().click(screen.getByTestId('load-older'))
+        rerender(show(messages(97, 23)))
+        expect(el.scrollTop).toBe(0)
+      })
+
+      it('scrolling away after a click keeps the reading position instead', async () => {
+        const { rerender } = render(show(messages(100, 20)))
+        scrollTo(150)
+        await userEvent.setup().click(screen.getByTestId('load-older'))
+        scrollTo(300)
+        rerender(show(messages(70, 50)))
+        expect(el.scrollTop).toBe(300 + 30 * 50)
+      })
+
+      it('loading by scrolling to the top keeps the reading position, even while new messages arrive at the end', () => {
+        const onLoadOlder = vi.fn()
+        const { rerender } = render(show(messages(100, 20), { onLoadOlder }))
+        scrollTo(100)
+        expect(onLoadOlder).toHaveBeenCalledTimes(1)
+        rerender(show(messages(100, 24), { onLoadOlder, loadingOlder: true }))
+        expect(el.scrollTop).toBe(100)
+        scrollTo(80)
+        expect(onLoadOlder).toHaveBeenCalledTimes(1)
+        rerender(show(messages(70, 54), { onLoadOlder }))
+        expect(el.scrollTop).toBe(80 + 30 * 50)
+      })
+    })
   })
 
   it('a long (virtualized) session puts its rows after the “load older” button, not on top of it', () => {
@@ -963,17 +1027,16 @@ describe('consecutive steps', () => {
 
   beforeEach(() => usePrefs.setState({ toolSteps: 'grouped', thinkingDisplay: 'collapsed' }))
 
-  it('keeps paging when earlier steps only extend the first collapsed group', async () => {
+  it('an earlier batch that only extends the first collapsed group counts as nothing new', async () => {
     const events = evs([start, ...grep('a'), ...grep('b'), ...grep('c'), ...grep('d'), ...grep('e'), done])
-    const onLoadOlder = vi.fn()
     const show = (offset: number) => (
-      <MessageList {...props({ blocks: buildView(events.slice(offset)).blocks, oldestSeq: events[offset]!.seq, hasMoreOlder: true, onLoadOlder })} />
+      <MessageList {...props({ blocks: buildView(events.slice(offset)).blocks, oldestSeq: events[offset]!.seq, hasMoreOlder: true })} />
     )
     const { rerender } = render(show(3))
     await userEvent.setup().click(screen.getByTestId('load-older'))
     rerender(show(1))
     expect(screen.getByTestId('step-group')).toHaveTextContent('5 steps')
-    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+    expect(useUi.getState().toasts.at(-1)?.text).toMatch(/merged into existing messages/)
   })
 
   it('a finished turn folds 4 or more consecutive steps into one summary row that reads as a sentence; 3 or fewer stay as rows', async () => {

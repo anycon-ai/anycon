@@ -190,6 +190,34 @@ describe('session fork', () => {
     expect(rpc.methods()).not.toContain('session.watch')
   })
 
+  it('pages back through the source transcript, keeping what it got when a page fails and retrying from there', async () => {
+    seed({ forked_from: { session_id: SOURCE, seq: 100 } })
+    rpc.handlers['session.get'] = () => summary({ id: SOURCE, title: 'Source title' })
+    // 每页 10 条消息；第三页（before_seq = 81）第一次失败
+    let failures = 1
+    rpc.handlers['session.history'] = (p) => {
+      const { before_seq } = p as { before_seq: number }
+      if (before_seq === 81 && failures-- > 0) throw rpcError('internal')
+      const events = Array.from({ length: 10 }, (_, i) => before_seq - 10 + i).map((seq) => ev({ type: 'user_message', message_id: `s${seq}`, content: `source ${seq}`, by_device: 'me' }, { seq, session_id: SOURCE }))
+      return { has_more: true, events }
+    }
+    const before = () => rpc.calls.filter((c) => c.method === 'session.history').map((c) => (c.params as { before_seq: number }).before_seq)
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    await user.click(await screen.findByTestId('fork-history-toggle'))
+    const history = within(screen.getByTestId('fork-history'))
+    expect(await history.findByText('source 91')).toBeInTheDocument()
+    expect(before()).toEqual([101])
+    await user.click(history.getByTestId('load-older'))
+    expect(await history.findByRole('alert')).toBeInTheDocument()
+    expect(history.getByText('source 81')).toBeInTheDocument()
+    expect(before()).toEqual([101, 91, 81])
+    await user.click(history.getByRole('button', { name: 'Retry loading history' }))
+    expect(await history.findByText('source 61')).toBeInTheDocument()
+    expect(history.queryByRole('alert')).toBeNull()
+    expect(before()).toEqual([101, 91, 81, 81, 71])
+  })
+
   it('shows that the source has been deleted', async () => {
     seed({ forked_from: { session_id: SOURCE, seq: 4 } })
     rpc.handlers['session.get'] = () => { throw rpcError('not_found') }

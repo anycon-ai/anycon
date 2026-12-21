@@ -10,8 +10,9 @@ import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
+import type { EnoughOlder } from '../actions'
 import { errorSeverity } from '../errors'
-import { latestSyncBlock, type ActivityInfo, type Block, type PermissionBlock, type UserBlock } from '../reducer'
+import { buildView, latestSyncBlock, type ActivityInfo, type Block, type PermissionBlock, type UserBlock } from '../reducer'
 import { pairApprovals } from '../approvals'
 import type { LiveFinish } from '../liveTurn'
 import { subagentState, toolTree } from '../subagents'
@@ -26,8 +27,12 @@ import { TaskLiveContext, TaskPanel } from './Tasks'
 /** 超过这个行数才启用虚拟化；更短的会话全部渲染（更稳，E2E 也更好查）。 */
 export const VIRTUALIZE_THRESHOLD = 80
 const FOLLOW_THRESHOLD_PX = 96
-/** 一页可能全是同一个后台任务的进度快照。一次点击最多补五页，滚动预取仍然只取一页。 */
-const MANUAL_PAGE_LIMIT = 5
+/** 离顶部不到这么远就自动加载更早的消息。 */
+const LOAD_OLDER_PX = 120
+/** 往前加载一次至少多出这么多行（一屏多一点的工具行），不够就接着翻页：一页可能全是同一个任务的进度，或者都收进一行摘要。 */
+export const OLDER_ROWS = 20
+/** 点按钮加载之后，原来最上面的内容留在视口底部露出这么高，接得上刚才读到的地方。 */
+const REVEAL_OVERLAP_PX = 96
 
 export interface MessageListProps {
   /** 拉历史里图片附件用的节点（`blob.get`）；不给就只能显示缓存里有的。 */
@@ -54,7 +59,8 @@ export interface MessageListProps {
   /** 已加载的最早事件。合并后的首行不一定能反映翻页进度。 */
   oldestSeq?: number
   loadingOlder: boolean
-  onLoadOlder: () => void
+  /** 往前加载一批，拉到 `enough` 为止，一次性并进 `blocks`。 */
+  onLoadOlder: (enough: EnoughOlder) => void
   deviceLabel: (deviceId: string) => string
   respondingIds: ReadonlySet<string>
   /** 答复时 daemon 回了 `not_found` 的请求（id → 原因）：卡片显示说明、不再给按钮。 */
@@ -411,10 +417,12 @@ function MessageListView(props: MessageListProps) {
   const [unseen, setUnseen] = useState(false)
   const followingRef = useRef(true)
   const lastCount = useRef(0)
-  const prevHeight = useRef<number | null>(null)
-  const { onLoadOlder } = props
-  const manual = useRef<{ session?: string; before: number; keys: Set<string>; pages: number } | null>(null)
   const virtual = rows.length > VIRTUALIZE_THRESHOLD
+  /**
+   * 正在往前加载的这一批。`from`、`keys`：发起时已加载的最早事件、已有的行；`height`：并入之前内容的高度。
+   * `reveal`：点按钮发起的，并入后露出新内容；滚动发起的保持视口位置。
+   */
+  const older = useRef<{ session?: string; from?: number; keys: Set<string>; height: number; reveal: boolean } | null>(null)
   const rowsRef = useRef(rows)
   rowsRef.current = rows
   /** 刚被定位到的那一行（key），高亮一会儿。 */
@@ -434,6 +442,7 @@ function MessageListView(props: MessageListProps) {
     overscan: 10,
     getItemKey: (i) => rows[i]?.key ?? i,
     scrollMargin,
+    scrollPaddingEnd: REVEAL_OVERLAP_PX,
   })
   // 按钮出现 / 消失、换字号都会让行容器挪位置
   useLayoutEffect(measureMargin, [measureMargin, virtual, props.hasMoreOlder, props.loadingOlder])
@@ -445,68 +454,62 @@ function MessageListView(props: MessageListProps) {
     el.scrollTop = el.scrollHeight
   }, [virtual, virtualizer, rows.length])
 
+  const loadOlder = (reveal: boolean): void => {
+    older.current = { session: props.sessionId, from: props.oldestSeq, keys: new Set(rows.map((r) => r.key)), height: scrollRef.current?.scrollHeight ?? 0, reveal }
+    // 按收起步骤之后的行数算够不够，只看新拉到的这一批
+    props.onLoadOlder((events) => buildRows({ ...props, blocks: buildView(events).blocks, pending: [], activity: null, running: false }, t, { thinkingHidden, allSteps }).length >= OLDER_ROWS)
+  }
+
   const onScroll = (): void => {
     const el = scrollRef.current
     if (!el) return
-    if (el.scrollTop >= 120) manual.current = null
+    // 点了按钮又自己往下滚开了：加载完不再跳过去
+    if (older.current && el.scrollTop >= LOAD_OLDER_PX) older.current.reveal = false
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_THRESHOLD_PX
     followingRef.current = atBottom
     setFollowing(atBottom)
     if (atBottom) setUnseen(false)
-    if (el.scrollTop < 120 && props.hasMoreOlder && !props.loadingOlder && !manual.current) {
-      prevHeight.current = el.scrollHeight
-      onLoadOlder()
-    }
+    if (el.scrollTop < LOAD_OLDER_PX && props.hasMoreOlder && !props.loadingOlder) loadOlder(false)
   }
 
-  function loadEarlier() {
-    prevHeight.current = null
-    if (props.oldestSeq !== undefined) {
-      manual.current = { session: props.sessionId, before: props.oldestSeq, keys: new Set(rows.map((r) => r.key)), pages: 1 }
-    }
-    onLoadOlder()
-  }
-
-  // 新内容到达：跟随则贴底，否则亮「新消息」浮标；向上翻页后保持视口位置。
+  // 新内容到达：跟随则贴底，否则亮「新消息」浮标；更早的一批并入后露出它（点按钮）或保持视口位置（滚动）。
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    if (manual.current && manual.current.session === props.sessionId && props.oldestSeq !== undefined && props.oldestSeq < manual.current.before) {
-      // 从按钮翻页时展示刚补出来的内容，尤其是原来不足一屏、还在跟随底部时。
-      el.scrollTop = 0
-      followingRef.current = el.scrollHeight <= el.clientHeight
-      setFollowing(followingRef.current)
-    } else if (prevHeight.current !== null && !followingRef.current) {
-      el.scrollTop += el.scrollHeight - prevHeight.current
-      prevHeight.current = null
+    const load = older.current
+    const low = props.oldestSeq
+    if (load && load.session === props.sessionId && load.from !== undefined && low !== undefined && low < load.from) {
+      older.current = null
+      const { from, keys } = load
+      const rs = rowsRef.current
+      // 原来最上面的那一行现在排在哪（它可能和新拉到的内容合成了一行）
+      const first = Math.max(0, focusRowIndex(rs, from))
+      if (load.reveal) {
+        // 虚拟化时没量过的行只有估计高度，按行号定位，量完由 virtualizer 校正（露出的那一截是 `scrollPaddingEnd`）
+        if (virtual && first > 0) virtualizer.scrollToIndex(first - 1, { align: 'end' })
+        else el.scrollTop = virtual ? 0 : Math.max(0, el.scrollHeight - load.height - el.clientHeight + REVEAL_OVERLAP_PX)
+        followingRef.current = el.scrollHeight <= el.clientHeight
+        setFollowing(followingRef.current)
+        // 同一段折叠步骤向前延伸时，摘要的 key 会变，末尾却还是原来那一步。
+        const added = rs.some((row) => (row.lastStepSeq ?? row.seq ?? from) < from && !keys.has(row.key))
+        if (!added && props.hasMoreOlder && low > 1) toast.info(t('session.olderMerged'))
+      } else if (followingRef.current) {
+        scrollToBottom()
+      } else if (virtual) {
+        // 同样按行号：估计的高度前后相减会差出几百像素
+        virtualizer.scrollToIndex(first, { align: 'start' })
+      } else {
+        el.scrollTop += el.scrollHeight - load.height
+      }
     } else if (followingRef.current) {
       scrollToBottom()
     } else if (rows.length > lastCount.current) {
       setUnseen(true)
     }
+    // 加载期间末尾还在长：高度记到最新，并入时的差才只是上面多出来的
+    if (older.current) older.current.height = el.scrollHeight
     lastCount.current = rows.length
-  }, [props.blocks, props.pending, props.hasMoreOlder, props.oldestSeq, props.sessionId, rows.length, scrollToBottom])
-
-  // 手动翻页用折叠后的行判断是否看得到新内容。尾部实时追加的消息不算，游标没动（例如请求失败）也不重试。
-  useLayoutEffect(() => {
-    const request = manual.current
-    if (!request || props.loadingOlder) return
-    const low = props.oldestSeq
-    manual.current = null
-    if (request.session !== props.sessionId || low === undefined || low >= request.before) return
-    // 同一段折叠步骤向前延伸时，摘要的 key 会变，末尾却还是原来那一步。
-    const added = rowsRef.current.some((row) => {
-      const seq = row.lastStepSeq ?? row.seq
-      return seq !== undefined && seq < request.before && !request.keys.has(row.key)
-    })
-    if (added || !props.hasMoreOlder || low <= 1) return
-    if (request.pages >= MANUAL_PAGE_LIMIT) {
-      toast.info(t('session.olderMerged'))
-      return
-    }
-    manual.current = { ...request, before: low, pages: request.pages + 1 }
-    onLoadOlder()
-  }, [props.loadingOlder, props.oldestSeq, props.sessionId, props.hasMoreOlder, onLoadOlder, t])
+  }, [props.blocks, props.pending, props.hasMoreOlder, props.oldestSeq, props.sessionId, rows.length, virtual, virtualizer, scrollToBottom, t])
 
   // 内容高度变化（图片 / 代码高亮 / 流式增长）时，跟随状态下继续贴底
   useEffect(() => {
@@ -555,7 +558,7 @@ function MessageListView(props: MessageListProps) {
           <div className={cn('chat-column py-4', props.bottomInset && 'pb-[calc(6.5rem+env(safe-area-inset-bottom))]', virtual && 'relative')}>
             {props.hasMoreOlder ? (
               <div className="flex justify-center pb-3">
-                <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={loadEarlier} disabled={props.loadingOlder} data-testid="load-older">
+                <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={() => loadOlder(true)} disabled={props.loadingOlder} data-testid="load-older">
                   {props.loadingOlder ? <Loader2 className="size-3.5 animate-spin" /> : null}
                   {t('session.loadOlder')}
                 </Button>

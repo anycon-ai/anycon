@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Hub (`multi` mode): `ANYCON_QUOTA_DAEMONS` now defaults to 2 nodes per account instead of 3, the same limit as the public hub's free plan. If you run a `multi` hub and want to keep 3, set it to `3`. Nodes that are already paired stay connected.
 - The model picker shows the thinking level as text without the Anycon icon.
 - In the "Usage limits" card, the reset time is shorter, so the 5-hour and weekly limits each fit on one line. It shows the time if the limit resets within 24 hours, otherwise the date. Hover to see both.
 

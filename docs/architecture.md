@@ -104,7 +104,7 @@ Noise 握手和对称加密的唯一实现。编译成三种产物：
 | 注册 | 关闭；管理员用 bootstrap token 登录（首次启动生成并打印，或 `ANYCON_ADMIN_TOKEN`） | 开放，第一次邮箱验证码或 OAuth 登录就创建账号 |
 | 加人 | 管理员生成邀请链接 | 自助注册，没有邀请 |
 | 登录方式 | token；配置了 SMTP / OAuth 后同样可用邮箱验证码（只给已绑定邮箱的账号）、GitHub、Google（新用户要凭邀请） | 邮箱验证码、GitHub、Google（按配置）。**不提供 token，没有密码** |
-| 配额 | 不启用 | 启用：每个账号的设备数、daemon 数、在线连接数、每日配对次数（`ANYCON_QUOTA_*` 是默认值，默认 10 / 3 / 10 / 20；管理员可以给单个账号单独设） |
+| 配额 | 不启用 | 启用：每个账号的设备数、daemon 数、在线连接数、每日配对次数（`ANYCON_QUOTA_*` 是默认值，默认 10 / 2 / 10 / 20；管理员可以给单个账号单独设） |
 | 管理员 | bootstrap 管理员，加上被授予的 | `ANYCON_ADMIN_EMAILS` 里的邮箱，加上被授予的 |
 | 数据库 | SQLite（默认），或 Postgres（`ANYCON_DATABASE_URL`） | SQLite（默认），或 Postgres（[ADR-12](decisions.md#adr-12-sqlx-双后端trait-抽象)） |
 | E2E | 启用 | 启用 |

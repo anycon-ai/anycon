@@ -3266,7 +3266,11 @@
     "needMore": "Need higher limits? Write to <mail>{{email}}</mail>."
   },
   "appearance": {
-    "theme": "Theme",
+    "theme": "Color mode",
+    "palette": "Palette",
+    "paletteClassic": "Classic",
+    "palettePaper": "Paper",
+    "paletteIris": "Iris",
     "system": "System",
     "light": "Light",
     "dark": "Dark",

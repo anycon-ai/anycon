@@ -3219,7 +3219,11 @@
     "needMore": "需要更多额度？写信到 <mail>{{email}}</mail>。"
   },
   "appearance": {
-    "theme": "主题",
+    "theme": "明暗模式",
+    "palette": "配色",
+    "paletteClassic": "经典蓝",
+    "palettePaper": "纸墨青",
+    "paletteIris": "鸢尾紫",
     "system": "跟随系统",
     "light": "浅色",
     "dark": "深色",

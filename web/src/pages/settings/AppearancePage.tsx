@@ -2,16 +2,17 @@ import { useTranslation } from 'react-i18next'
 import { canVibrate, playChime, vibrateOnce } from '@/features/session/feedback'
 import { zoomPlatform } from '@/lib/zoom'
 import { usePrefs, type EnterBehavior, type FontSize, type LanguagePref, type ThemePref, type ThinkingDisplay, type ToolStepsDisplay } from '@/stores/prefs'
+import { PalettePicker } from '@/themes/PalettePicker'
 import { Card, Segmented, Switch } from '@/ui/Misc'
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+    <div className="flex flex-col gap-2 px-4 py-3 @lg:flex-row @lg:items-center @lg:justify-between @lg:gap-6">
       <div className="min-w-0">
         <p className="text-sm font-medium">{label}</p>
         {hint ? <p className="text-xs text-fg-muted">{hint}</p> : null}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="min-w-0 @lg:shrink-0">{children}</div>
     </div>
   )
 }
@@ -39,10 +40,11 @@ export function AppearancePage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">{t('settings.appearance')}</h1>
-      <Card className="divide-y divide-border" testId="appearance">
+      <Card className="@container divide-y divide-border" testId="appearance">
         <Row label={t('appearance.theme')}>
           <Segmented<ThemePref>
             ariaLabel={t('appearance.theme')}
+            itemClassName="@max-[15rem]:px-1"
             value={p.theme}
             onChange={(v) => p.set({ theme: v })}
             options={[
@@ -52,6 +54,7 @@ export function AppearancePage() {
             ]}
           />
         </Row>
+        <PalettePicker value={p.palette} onChange={(palette) => p.set({ palette })} />
         <Row label={t('appearance.language')}>
           <Segmented<LanguagePref>
             ariaLabel={t('appearance.language')}

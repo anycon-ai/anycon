@@ -3,6 +3,9 @@ import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import type { Candidate } from '@/features/settings/resolve'
 import type { SessionWorkspaceMode } from '@/protocol'
+import { isPalette, type Palette } from '@/themes/palettes'
+
+const PREFS_KEY = 'anycon.prefs'
 
 export type ThemePref = 'system' | 'light' | 'dark'
 export type LanguagePref = 'auto' | 'en' | 'zh'
@@ -27,6 +30,7 @@ export function clampSidebarWidth(w: number): number {
 
 export interface PrefsState {
   theme: ThemePref
+  palette: Palette
   language: LanguagePref
   fontSize: FontSize
   compact: boolean
@@ -102,7 +106,7 @@ export interface PrefsState {
 /** 这个浏览器在这次页面加载之前有没有存过偏好（有 = 老用户）。读不了 localStorage 时当作新用户：宁可不打扰。 */
 function hadStoredPrefs(): boolean {
   try {
-    return localStorage.getItem('anycon.prefs') !== null
+    return localStorage.getItem(PREFS_KEY) !== null
   } catch {
     return false
   }
@@ -118,6 +122,13 @@ function safeStorage(): Storage {
   } catch (e) {
     console.warn('anycon: localStorage is unavailable; preferences will not be remembered', e)
     const mem = new Map<string, string>()
+    try {
+      // 写入被禁止但读取仍然可用时，继续用已存的偏好，与首帧一致。
+      const stored = localStorage.getItem(PREFS_KEY)
+      if (stored !== null) mem.set(PREFS_KEY, stored)
+    } catch {
+      // 读取也不可用时使用默认偏好。
+    }
     return {
       get length() {
         return mem.size
@@ -135,6 +146,7 @@ export const usePrefs = create<PrefsState>()(
   persist(
     (set) => ({
       theme: 'system',
+      palette: 'default',
       language: 'auto',
       fontSize: 'md',
       compact: false,
@@ -192,11 +204,23 @@ export const usePrefs = create<PrefsState>()(
         }),
     }),
     {
-      name: 'anycon.prefs',
+      name: PREFS_KEY,
       version: 1,
       storage: createJSONStorage(safeStorage),
+      merge: (stored, current) => {
+        const p = stored as Partial<PrefsState> | undefined
+        return {
+          ...current,
+          ...p,
+          theme: p?.theme === 'light' || p?.theme === 'dark' ? p.theme : 'system',
+          palette: isPalette(p?.palette) ? p.palette : 'default',
+          fontSize: p?.fontSize === 'sm' || p?.fontSize === 'lg' ? p.fontSize : 'md',
+          compact: p?.compact === true,
+        }
+      },
       partialize: (s) => ({
         theme: s.theme,
+        palette: s.palette,
         language: s.language,
         fontSize: s.fontSize,
         compact: s.compact,

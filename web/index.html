@@ -13,16 +13,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Anycon</title>
-    <script src="/theme.js"></script>
+    <!-- theme-colors -->
+    <script src="/theme.js" data-palettes="__THEME_PALETTES__"></script>
     <!--
       启动画面（spec/web.md § 8）：从打开页面到路由第一次提交（JS 下载、执行，`/_app` 等 /api/me）一直盖着，
       `__root.tsx` 挂上时把它移掉。放在 #root 外面：React 首次渲染会清空 #root，而路由第一次提交之前什么也不渲染。
       之后 AppGate 启动传输层期间由 `src/components/BootSplash.tsx` 渲染同样的结构，看起来是同一个画面。
-      样式内联在这里而不放进 index.css：主 CSS 还没下载完时也要能画出来。颜色和 index.css 的 --bg / --bg-muted 一致，
-      明暗跟着 theme.js 套上的 html.dark。CSP 允许内联样式（不允许内联脚本）。
+      样式内联在这里：主 CSS 还没下载完时也要能画出来。Vite 在 theme.js 前内联同一份配色 token，供整页使用。
+      CSP 允许内联样式。
       动画时长和 BootSplash.tsx 的 BOOT_ANIMATION_MS 一致；那边用负的 animation-delay 对齐到页面时间，换元素时动画不跳。
     -->
-    <style>
+    <style id="boot-splash-style">
       .boot-splash {
         position: fixed;
         inset: 0;
@@ -32,12 +33,9 @@
         align-items: center;
         justify-content: center;
         gap: 22px;
-        background: #ffffff;
+        background: var(--bg);
         animation: boot-in 240ms ease-out both;
         animation-delay: var(--boot-in-delay, 150ms);
-      }
-      html.dark .boot-splash {
-        background: #121314;
       }
       .boot-mark {
         width: 56px;
@@ -51,10 +49,7 @@
         height: 3px;
         overflow: hidden;
         border-radius: 3px;
-        background: #efeff3;
-      }
-      html.dark .boot-bar {
-        background: #242526;
+        background: var(--bg-muted);
       }
       .boot-bar::after {
         content: '';

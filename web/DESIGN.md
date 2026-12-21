@@ -1,11 +1,11 @@
 # Web UI 设计规范
 
-一页纸：token、间距、字号、暗色、组件约定。真源是 `src/index.css`（CSS 变量 + Tailwind 4 `@theme`），改这里的数值就改那个文件。
+一页纸：token、间距、字号、暗色、组件约定。颜色值定义在 `src/themes/palettes.css`，其他 token 和 Tailwind 4 `@theme` 映射定义在 `src/index.css`。
 
 ## 原则
 
 - **手机上能用，桌面上好用。** 手机单栏栈式导航、底部固定输入区、选项收进底部弹层；≥ 768px 左栏常驻；≥ 1200px 三栏。
-- 视觉克制：中性灰 + 一个强调色（Logo 的蓝）。状态色只表达状态（成功 / 警告 / 危险 / 信息），不做装饰。
+- 每套配色用一组中性色和一个强调色。状态色只表达状态（成功 / 警告 / 危险 / 信息），不做装饰。
 - 组件自己写，行为层用 Radix Primitives（焦点管理、键盘可达、ARIA）。图标用 lucide。
 - 所有文案走 i18n（`src/i18n/en.json`、`zh.json`，测试保证两份键一致）。
 
@@ -39,16 +39,16 @@
 
 ## 颜色 token
 
-用 CSS 变量定义，`@theme inline` 映射成 Tailwind 工具类（`bg-bg`、`text-fg-muted`、`border-border`、`bg-accent` …）。`<html class="dark">` 切换暗色；偏好为「跟随系统」时由 `ThemeEffects` 监听 `prefers-color-scheme`。`index.html` 在首帧前加载 `/theme.js` 套用主题，避免闪白（CSP 不允许内联脚本）。
+用 CSS 变量定义，`@theme inline` 映射成 Tailwind 工具类（`bg-bg`、`text-fg-muted`、`border-border`、`bg-accent` …）。明暗模式和配色是独立的偏好。`html.dark` 切换深色，`html[data-palette]` 切换经典蓝（默认）、纸墨青、鸢尾紫。「跟随系统」由 `ThemeEffects` 监听 `prefers-color-scheme`。外观设置的键盘可操作缩略卡在局部使用同一组 `data-palette` 变量，跟随页面当前的明暗模式。颜色选择器统一使用 `:where()`，让最后的 `prefers-contrast: more` 规则能覆盖全部配色。
 
-浏览器自己画的部分也跟着实际用的主题，而不只是系统设置：
+启动画面和浏览器界面跟随实际生效的明暗模式与配色。
 
-- `index.html` 声明 `<meta name="color-scheme" content="light dark">`，`:root` / `.dark` 再各自写 `color-scheme`，原生控件、滚动条、首帧画布跟着深浅走。
-- `theme-color`（手机地址栏 / 状态栏）在 `index.html` 里按系统深浅写了两条；`theme.js`（首帧前）和 `ThemeEffects`（之后）把两条都改成当前主题的 `--bg`，`color-scheme` 的 meta 也改成当前主题——用户选的主题和系统不同时，按系统给的值不对。这两个颜色在 `index.css`、`theme.js`、`ThemeEffects` 里各写一份，`ThemeEffects.test.tsx` 核对三处一致。
+- Vite 把 `src/themes/palettes.css` 内联在 `index.html` 外置 `/theme.js` 的前面，供首帧和主界面共用。根元素、静态启动画面和 React `BootSplash` 用 `--bg` 作底色，进度条的底用 `--bg-muted`。
+- 两条按系统明暗声明的 `theme-color` 初始值取经典蓝。`theme.js` 和 `ThemeEffects` 在设置根元素后把两条都写成当前的 `--bg`，`color-scheme` 的 meta 和 CSS 同步到实际的明暗模式。
 - PWA manifest（`vite.config.ts`）不能按深浅分开写，`background_color` / `theme_color` 取深色的 `--bg` `#121314`：启动画面深底再进浅色页面只是变亮，反过来是一下闪白。
 - `:root` 上 `accent-color: var(--accent)`：原生的复选框、单选框、进度条用强调色，不用每个元素单写。
 
-| token | 浅色 | 深色 | 用途 |
+| token | 经典蓝浅色 | 经典蓝深色 | 用途 |
 |---|---|---|---|
 | `bg` | `#ffffff` | `#121314` | 页面底色 |
 | `bg-subtle` | `#f7f7f9` | `#191a1b` | 侧栏、卡片底、代码块底 |
@@ -72,6 +72,7 @@
 - 不在组件里写十六进制色值，只用 token。需要半透明时用 `color-mix` 或 Tailwind 的 `/` 透明度写法（`border-danger/50`）。
 - 权限 `risk`：`safe` → success 色；`normal` → 中性；`dangerous` → danger 色，且会话头部一直显示红色 chip。
 - 代码高亮用 shiki 的双主题输出（`github-light` / `dark-plus`），颜色由 `--shiki-light` / `--shiki-dark` 变量切换；diff 的增删底色由 `success` / `danger` 混出。
+- 六种组合的对比度由 `src/themes/palettes.test.ts` 检查。正文、次要和强调文字、实心按钮文字、状态文字达到 4.5:1，焦点环及辅助的非文字部件达到 3:1。
 
 ## 间距
 
@@ -118,7 +119,7 @@
 
 像素是根字号 16px（「中」档）时的值。`text-sm` 就是「界面文字」这一档：细指针下 `index.css` 把 Tailwind 的 `--text-sm`（和它的行高，收到 18px）改成 `0.8125rem`，所有 `text-sm` 一起变，调用方不写 `pointer-fine:`。「文字大小 = 小」时不叠加：那一档根字号已经是 87.5%，再缩一级界面文字只剩 11.4px，所以 `html[data-font='sm']` 下 `--text-sm` 保持 `0.875rem`（12.25px）；三档的界面文字是 12.25 / 13 / 14.6px，仍然单调。输入框在粗指针上至少 16px（防 iOS 聚焦放大）不受影响。中文回退到 PingFang SC / Noto Sans CJK / 微软雅黑。
 
-## 暗色
+## 经典蓝深色
 
 - 底色和边框取自 VS Code「2026 Dark」（`extensions/theme-defaults/themes/2026-dark.json`）：编辑器底 `#121314` → 侧栏 `#191a1b` → 弹层 / 卡片 `#202122`，边框 `#2a2b2c`；层次靠明度差而不是阴影。
 - 文字比主题自带的 `#bfbfbf` / `#8c8c8c` 亮一档：`fg-strong` `#ededed`、`fg` `#d4d4d4`、`fg-muted` `#a3a3a3`、`fg-subtle` `#777879`，对 `bg` 依次约 15.9 / 12.6 / 7.4 / 4.2:1。原来的正文在深底上发灰、标题和正文分不出层级；四档拉开之后，`fg-muted` 对最亮的 `bg-hover` 也有 5.5:1，菜单高亮项里的小字说明不用再换颜色。

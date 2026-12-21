@@ -27,7 +27,7 @@ describe('the static splash in index.html', () => {
   })
 
   it('uses the same animation period and fade-in delay as the component', () => {
-    const css = staticDoc.querySelector('style')?.textContent ?? ''
+    const css = staticDoc.getElementById('boot-splash-style')?.textContent ?? ''
     expect(css.match(/\b(\d+)ms\b[^;]*infinite/g)?.every((m) => m.startsWith(`${BOOT_ANIMATION_MS}ms`))).toBe(true)
     expect(css).toContain(`var(--boot-in-delay, ${BOOT_FADE_IN_AFTER_MS}ms)`)
   })

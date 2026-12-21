@@ -8,6 +8,7 @@ import { defaultClientConditions, defineConfig, type Plugin } from 'vite'
 import { releaseVersion } from './scripts/release-version'
 import { isShikiDataChunk, SHIKI_ASSET_DIR } from './src/sw/lazyAssets'
 import { thirdPartyLicenses } from './scripts/third-party-licenses'
+import { themeHtml } from './scripts/theme-html'
 
 const hub = process.env.ANYCON_HUB_URL ?? 'http://127.0.0.1:8900'
 
@@ -47,6 +48,7 @@ export default defineConfig({
   },
   plugins: [
     wasmFallback(),
+    themeHtml(),
     // dist/THIRD-PARTY-LICENSES.txt。service worker 单独构建，CSS 里的 preflight 来自 Tailwind，这几个包要显式列出。
     thirdPartyLicenses({ extra: ['tailwindcss', 'workbox-expiration', 'workbox-precaching', 'workbox-routing', 'workbox-strategies'] }),
     tanstackRouter({ target: 'react', autoCodeSplitting: true, routesDirectory: './src/routes', generatedRouteTree: './src/routeTree.gen.ts' }),

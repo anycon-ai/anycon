@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Choose Classic, Paper, or Iris in Appearance settings. Each palette works with light mode, dark mode, or your system setting.
+
 ### Changed
 
 - The model picker shows the thinking level as text without the Anycon icon.

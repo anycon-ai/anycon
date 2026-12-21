@@ -40,18 +40,7 @@ pub(super) async fn resolver(f: &Fx, run: &str) -> FlowExec {
         })
         .unwrap()
         .exec;
-    assert!(
-        eventually(T, || async {
-            f.td.ctx
-                .store
-                .session_turns_desc(exec.session_id.as_ref().unwrap(), 1)
-                .await
-                .unwrap()
-                .first()
-                .is_some_and(|t| t.ended_ms.is_none())
-        })
-        .await
-    );
+    f.wait_turn_delivered(exec.session_id.as_ref().unwrap()).await;
     exec
 }
 

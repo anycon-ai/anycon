@@ -1242,7 +1242,7 @@
       "until": "End time",
       "autoClose": {
         "label": "Close automatically when the twin thinks it is done",
-        "hint": "When a copy is handled by the twin and the twin decides it is done, it is closed instead of waiting for your review. The result is still recorded in the history.",
+        "hint": "When a copy is handled by the twin and the twin decides it is done, it is closed instead of waiting for your review. The result is still recorded in the history. The sessions it started are archived: the worktree is deleted along with them when it has no uncommitted changes, and the conversation stays viewable.",
         "short": "Auto-close",
         "on": "Closes when the twin thinks it is done"
       },

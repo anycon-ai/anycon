@@ -1883,6 +1883,8 @@ async fn release(c: &Ctx, caller: &Caller, id: &str, run: &str, reason: &str, do
     // Twin 判断做完（`done`）、而这一项是还开着 `auto_close` 的周期项复制出来的：直接关闭，不进待验收（§ 26.9）
     let old_state = t.state;
     let auto_closed_by = if done { auto_close_template(c, &t).await? } else { None };
+    // 关闭之后要归档的会话：在 `t` 交给 `announce_todo` 之前取 id（`Todo.sessions` 只含本机会话，不含流程运行的）
+    let to_archive: Vec<String> = if auto_closed_by.is_some() { t.sessions.clone() } else { Vec::new() };
     if auto_closed_by.is_some() {
         // 关闭一项之前，它没结束的流程运行先取消（和 `todo.update` 关闭同一个函数）
         crate::flows::runs::cancel_active_locked(c, caller, id).await?;
@@ -1936,6 +1938,11 @@ async fn release(c: &Ctx, caller: &Caller, id: &str, run: &str, reason: &str, do
     c.audit.record(caller, "twin.hand_back", Some(id), json!({"run_id":run,"done":done})).await;
     if !done {
         c.notifier.todo(NotifyCategory::FollowUp, id);
+    }
+    if !to_archive.is_empty() {
+        // 归档要等 agent 进程退出、还要跑 git，而这里持着清单锁：放到后台去做
+        let sessions = c.sessions.clone();
+        tokio::spawn(async move { sessions.archive_closed_todo_sessions(to_archive).await });
     }
     Ok(())
 }

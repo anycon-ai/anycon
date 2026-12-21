@@ -7,10 +7,13 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - The model picker shows the thinking level as text without the Anycon icon.
+- When a repeating to-do with "close automatically" is closed, the sessions it started are now archived too. A worktree without uncommitted changes is deleted with them, and the conversation stays viewable. Sessions that are still running, or have a message waiting, are left alone.
+- In the sidebar, the "From the to-do list" group shows the latest 5 sessions, with a "Show N more" button for the rest, like the sessions you start by hand. The session you are viewing is always listed.
 - In the "Usage limits" card, the reset time is shorter, so the 5-hour and weekly limits each fit on one line. It shows the time if the limit resets within 24 hours, otherwise the date. Hover to see both.
 
 ### Fixed
 
+- Old sessions are now deleted when `sessions.history_retention` says so. Archiving a session, or a disk that went away, no longer restarts its retention clock or moves it to the top of the "recently active" list. Un-archiving still counts as activity.
 - In iPhone Safari, the message composer stays above the keyboard when you add photos or type several lines. The Send button could previously be cut off in both new and existing sessions.
 - The three-dot menu now appears below your message beside the rewind button. It could previously be cut off at the left edge of the conversation.
 - You can move a project to the trash when no agent is working in it. This used to fail with "The agent is busy with a turn" for about 20 minutes after a session finished, and for as long as an unarchived session had a worktree whose folder was already gone. Idle agent processes are now closed first, and their sessions can continue if you restore the project.

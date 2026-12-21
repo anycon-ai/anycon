@@ -11,7 +11,8 @@ import { usePrefs } from '@/stores/prefs'
 import { useSessions, type SessionItem } from '@/stores/sessions'
 
 const navigate = vi.hoisted(() => vi.fn())
-vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
+const params = vi.hoisted((): Record<string, string> => ({}))
+vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, params))
 vi.mock('@/api/queries', () => ({ useMe: () => ({ data: undefined }), useDevices: () => ({ data: undefined }), logout: vi.fn() }))
 
 import { Sidebar } from './Sidebar'
@@ -23,6 +24,8 @@ const seed = (...items: SessionItem[]): void => useSessions.setState({ list: Obj
 
 beforeEach(() => {
   resetSeq()
+  delete params.session
+  params.node = 'nnnnnnnn'
   usePrefs.setState({ sidebarOpen: true, sidebarNodes: null, sidebarRecent: false, sidebarFoldTodo: true })
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [mockAgent()], projects: [project({ name: 'app' })] }) }, order: [NODE], loaded: true })
 })
@@ -64,5 +67,43 @@ describe('sidebar: sessions from the to-do list', () => {
     wrap(<Sidebar nodeId={NODE} />)
     expect(screen.queryByTestId('sidebar-todo-fold')).toBeNull()
     expect(screen.getByText('from todo one')).toBeInTheDocument()
+  })
+
+  describe('a long fold', () => {
+    const many = (n: number): SessionItem[] => Array.from({ length: n }, (_, i) => row({ id: `s${i}`, title: `todo session ${i}`, todo_id: `t${i}`, status: 'idle' }))
+
+    it('lists the latest 5 and “Show N more” in the opened fold; the label keeps the total', async () => {
+      const user = userEvent.setup()
+      seed(...many(8))
+      wrap(<Sidebar nodeId={NODE} />)
+      const fold = screen.getByTestId('sidebar-todo-fold')
+      expect(fold).toHaveAttribute('data-count', '8')
+      expect(screen.getByTestId('sidebar-todo-fold-toggle')).toHaveTextContent('From the to-do list: 8')
+      expect(screen.queryByTestId('sidebar-todo-fold-more')).toBeNull()
+      await user.click(screen.getByTestId('sidebar-todo-fold-toggle'))
+      expect(within(fold).getAllByText(/^todo session /)).toHaveLength(5)
+      const more = screen.getByTestId('sidebar-todo-fold-more')
+      expect(more).toHaveTextContent('Show 3 more')
+      await user.click(more)
+      expect(within(fold).getAllByText(/^todo session /)).toHaveLength(8)
+      expect(screen.queryByTestId('sidebar-todo-fold-more')).toBeNull()
+      expect(screen.getByTestId('sidebar-todo-fold-toggle')).toHaveTextContent('From the to-do list: 8')
+    })
+
+    it('the running dot and the approval count still cover the sessions that are not listed', () => {
+      seed(...many(7).map((s, i) => (i === 6 ? { ...s, status: 'waiting_permission' as const, pending_permissions: 3 } : s)))
+      wrap(<Sidebar nodeId={NODE} />)
+      expect(screen.getByTestId('sidebar-todo-fold-toggle')).toHaveTextContent('3')
+    })
+
+    it('the session being viewed is listed even beyond the cap', () => {
+      seed(...many(9))
+      params.session = 's8'
+      wrap(<Sidebar nodeId={NODE} />)
+      const fold = screen.getByTestId('sidebar-todo-fold')
+      expect(within(fold).getByText('todo session 8')).toBeInTheDocument()
+      expect(within(fold).getAllByText(/^todo session /)).toHaveLength(6)
+      expect(screen.getByTestId('sidebar-todo-fold-more')).toHaveTextContent('Show 3 more')
+    })
   })
 })

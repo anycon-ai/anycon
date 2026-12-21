@@ -953,7 +953,9 @@ impl Sessions {
 
     fn publish_event(&self, st: &mut St, se: &SessionEvent) {
         st.row.last_seq = se.seq;
-        st.row.updated_ms = se.ts_ms;
+        if counts_as_activity(&se.event) {
+            st.row.updated_ms = se.ts_ms;
+        }
         self.d.clients.to_watchers(&st.row.id, methods::SESSION_EVENT, se);
     }
 
@@ -4801,7 +4803,10 @@ impl Sessions {
         }
         if st.row.archived != archived {
             st.row.archived = archived;
-            st.row.updated_ms = now_ms();
+            // 归档不算活动（不推迟保留期清理）；取消归档算：很久以前的会话被人拿回来，下一次每小时清理不能在人用上之前就把它删掉
+            if !archived {
+                st.row.updated_ms = now_ms();
+            }
             self.persist(&st).await;
             self.push_changed(self.changed_payload(&st), true);
             self.wake_run(&st);
@@ -5881,6 +5886,17 @@ impl Sessions {
     pub fn set_finish_notify_grace(&self, d: Duration) {
         self.finish_notify_grace_ms.store(d.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// 这条事件算不算会话的活动，即要不要推进 `updated_ms`。`updated_ms` 是 `sessions.history_retention` 和「最近活动」排序的依据，
+/// 所以只有人和 agent 的真实动作算；daemon 自己对 worktree 的归档处置（删掉 / 保留）和目录不见了不算——
+/// 否则外接盘掉线或归档会让保留期的计时重新开始（docs/spec/daemon.md § 11）。其余事件都算活动。
+fn counts_as_activity(event: &Event) -> bool {
+    use anycon_protocol::GitAction;
+    !matches!(
+        event,
+        Event::Git { action: GitAction::WorktreeMissing | GitAction::WorktreeRemoved | GitAction::WorktreeKept, .. }
+    )
 }
 
 /// 占着（或排着要占）并发名额的状态：离开它们就可能空出名额。

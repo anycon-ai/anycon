@@ -600,16 +600,11 @@ impl Rpc {
                 // 关联的目录永远不移动、不删除：先于 busy 检查，给出明确的 invalid
                 c.workspace.ensure_not_linked_for_trash(&p.name)?;
                 c.sessions.check_project_free_of_runs(&p.name).await?;
-                if c.sessions.project_busy(&p.name).await {
-                    return Err(err(ErrorCode::Busy, "the project has running sessions"));
-                }
+                c.sessions.check_project_idle(&p.name).await?;
                 // worktree 在项目目录里，会跟着进回收站：还有没归档的 worktree 会话时不行
-                if c.sessions.project_has_worktree_sessions(&p.name).await {
-                    return Err(err(
-                        ErrorCode::Busy,
-                        "the project has sessions in their own worktrees; archive or delete them first",
-                    ));
-                }
+                c.sessions.check_project_free_of_worktree_sessions(&p.name).await?;
+                // 确定不拒绝了才收空闲的进程
+                c.sessions.release_idle_project(&p.name).await?;
                 let entry: TrashEntry = c.workspace.trash(&p.name).await?;
                 c.audit.record(caller, "workspace.trash", Some(&p.name), json!({ "trash_id": entry.id })).await;
                 ok(entry)

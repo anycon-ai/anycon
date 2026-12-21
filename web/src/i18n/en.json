@@ -1671,6 +1671,13 @@
       "invalid": "That folder cannot be linked. It may already be part of the workspace, or the name is not valid.",
       "not_found": "That folder no longer exists."
     },
+    "trashErrors": {
+      "sessions_running": "This project has sessions that are still working or have background tasks running. Wait for them to finish or stop them, then try again.",
+      "worktree_sessions": "This project has sessions with their own worktrees. Archive or delete those sessions, then try again.",
+      "flow_run": "A flow run that has not finished uses this project. Wait for it to finish or stop it, then try again.",
+      "busy": "This project is still in use. Stop its running sessions, archive the ones with their own worktrees, then try again. A session that just finished can take a while to release the project.",
+      "not_found": "That project no longer exists."
+    },
     "removeErrors": {
       "busy": "This project has running sessions. Wait for them to finish or stop them, then try again.",
       "invalid": "Only linked projects can be removed from the list.",

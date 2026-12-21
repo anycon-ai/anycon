@@ -207,6 +207,10 @@ test.describe.serial('待处理', () => {
       'false',
     )
     await expect(page.locator('[data-testid^="permission-option-"]:visible')).toHaveCount(0)
+    // 收尾：daemon 是所有用例共用的，剩下的这条留着会让后面每个手机页面底部都多一条待审批横幅
+    await rows().first().getByTestId('inbox-row-main').click()
+    await rows().first().getByTestId('permission-option-allow').click()
+    await expect(rows()).toHaveCount(0, { timeout: 15_000 })
     await page.setViewportSize({ width: 1280, height: 720 })
   })
 })

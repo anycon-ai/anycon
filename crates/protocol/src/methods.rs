@@ -137,6 +137,9 @@ pub const SESSION_IMPORT: &str = "session.import";
 pub const SESSION_CREATE: &str = "session.create";
 pub const SESSION_SEND: &str = "session.send";
 pub const SESSION_CANCEL: &str = "session.cancel";
+pub const SESSION_ALLOW_ACCOUNT_SWITCH: &str = "session.allow_account_switch";
+pub const SESSION_TASK_STOP: &str = "session.task_stop";
+pub const SESSION_TASK_OUTPUT: &str = "session.task_output";
 pub const SESSION_SET_SETTINGS: &str = "session.set_settings";
 pub const SESSION_WATCH: &str = "session.watch";
 pub const SESSION_UNWATCH: &str = "session.unwatch";
@@ -415,6 +418,9 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(SESSION_IMPORT, Some("SessionImportParams"), Some("SessionSummary")),
     req(SESSION_SEND, Some("SessionSendParams"), Some("SessionSendResult")),
     req(SESSION_CANCEL, Some("SessionIdParams"), None),
+    req(SESSION_ALLOW_ACCOUNT_SWITCH, Some("SessionIdParams"), None),
+    req(SESSION_TASK_STOP, Some("SessionTaskParams"), None),
+    req(SESSION_TASK_OUTPUT, Some("SessionTaskParams"), Some("SessionTaskOutputResult")),
     req(SESSION_SET_SETTINGS, Some("SessionSetSettingsParams"), Some("SessionSetSettingsResult")),
     req(SESSION_WATCH, Some("SessionWatchParams"), None),
     req(SESSION_UNWATCH, Some("SessionIdParams"), None),

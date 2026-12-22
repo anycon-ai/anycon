@@ -769,6 +769,27 @@ impl Rpc {
                 c.audit.record(caller, "session.cancel", Some(&p.session_id), json!({})).await;
                 ok(Empty {})
             }
+            methods::SESSION_ALLOW_ACCOUNT_SWITCH => {
+                let p: SessionIdParams = params(p)?;
+                // 把对话交给另一个账号要人来定；Twin 设备已经被分发处的白名单拦下
+                if caller.is_mcp() {
+                    return Err(RpcError::new(ErrorCode::Forbidden, "a person has to confirm the account switch"));
+                }
+                c.sessions.allow_account_switch(&p.session_id).await?;
+                c.audit.record(caller, method, Some(&p.session_id), json!({})).await;
+                ok(Empty {})
+            }
+            methods::SESSION_TASK_STOP => {
+                let p: anycon_protocol::SessionTaskParams = params(p)?;
+                let sid = p.session_id.clone();
+                c.sessions.task_stop(p).await?;
+                c.audit.record(caller, method, Some(&sid), json!({})).await;
+                ok(Empty {})
+            }
+            methods::SESSION_TASK_OUTPUT => {
+                let p: anycon_protocol::SessionTaskParams = params(p)?;
+                ok(c.sessions.task_output(p).await?)
+            }
             methods::SESSION_SET_SETTINGS => {
                 let p: SessionSetSettingsParams = params(p)?;
                 let sid = p.session_id.clone();

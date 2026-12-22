@@ -55,14 +55,6 @@ pub const DRIVER: &str = "codex-app-server";
 pub const DEFAULT_COMMAND: &str = "codex";
 /// 本机验证过的版本。更老的 app-server 协议不保证有我们依赖的方法 / 字段。
 pub const MIN_CLI_VERSION: &str = "0.157.0";
-pub const MIN_MIRROR_VERSION: &str = "0.171.0";
-// 添加主次版本前，要重新跑真实 Codex 的镜像测试。
-const TESTED_MIRROR_RELEASES: &[(u64, u64)] = &[(0, 171)];
-static MIRROR_VERSION_NOTICE: std::sync::Once = std::sync::Once::new();
-
-pub(super) fn tested_mirror_release(version: &Version) -> bool {
-    TESTED_MIRROR_RELEASES.contains(&(version.major, version.minor))
-}
 pub const INSTALL_HINT: &str = "npm i -g @openai/codex";
 pub const UPGRADE_HINT: &str = "npm i -g @openai/codex@latest";
 pub const LOGIN_HINT: &str = "codex login";
@@ -146,6 +138,7 @@ pub fn capabilities() -> AgentCapabilities {
         interrupt: true,
         // `turn/steer`
         interject: true,
+        task_control: false,
         attachments: process::IMAGE_MIMES.iter().map(|m| m.to_string()).collect(),
         thinking_stream: true,
         usage: true,
@@ -561,12 +554,6 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &AuthMemoCell)
         .map(|v| v.to_string())
         .or_else(|| resolution.version_output().map(|s| s.lines().next().unwrap_or("").to_string()));
     report.version = version.clone();
-    let tested_release = version.as_ref().is_some_and(tested_mirror_release);
-    if !tested_release {
-        MIRROR_VERSION_NOTICE.call_once(|| {
-            tracing::info!(version = ?report.info.version, "this version of Codex cannot be mirrored: the release has not been tested");
-        });
-    }
     if let Some(v) = &version {
         if !version_at_least(v, MIN_CLI_VERSION) {
             fail(
@@ -604,8 +591,8 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &AuthMemoCell)
     report.info.modes = modes();
     report.info.options = options();
     report.info.capabilities = capabilities();
-    report.info.capabilities.mirrorable =
-        tested_release && crate::common::workspace::mirrorable(&resolution, version.as_ref(), MIN_MIRROR_VERSION);
+    // 镜像不看版本：每次拉起都核对 Codex 实际生效的配置（`workspace::verify_config`），对不上就不运行
+    report.info.capabilities.mirrorable = crate::common::workspace::mirror_command_supported(&resolution.prefix_args);
     report.info.capabilities.oneshot =
         version.as_ref().is_some_and(|v| version_at_least(v, super::oneshot::MIN_VERSION));
     let program = resolution.path().expect("chosen candidate").to_path_buf();

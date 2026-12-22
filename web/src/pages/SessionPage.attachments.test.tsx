@@ -318,6 +318,23 @@ describe('SessionPage: retrying a turn and exporting', () => {
     expect(sends()[0]).toMatchObject({ content: 'why is this broken?', attachments: [ref] })
   })
 
+  it('“Use this account” asks the node to allow it first, then sends the last message again; a refusal sends nothing', async () => {
+    seed({ events: [...events.slice(0, 2), { type: 'error', code: 'account_switch_required', message: 'refused', recoverable: true }] })
+    render(<SessionPage sessionId={SID} />)
+    rpc.handlers['session.allow_account_switch'] = () => {
+      throw rpcError('forbidden')
+    }
+    await userEvent.click(await screen.findByRole('button', { name: 'Use this account' }))
+    await waitFor(() => expect(useUi.getState().toasts).toHaveLength(1))
+    expect(sends()).toHaveLength(0)
+    rpc.handlers['session.allow_account_switch'] = () => ({})
+    await userEvent.click(screen.getByRole('button', { name: 'Use this account' }))
+    await waitFor(() => expect(sends()).toHaveLength(1))
+    expect(sends()[0]).toMatchObject({ content: 'why is this broken?', attachments: [ref] })
+    const methods = rpc.methods()
+    expect(methods.lastIndexOf('session.allow_account_switch')).toBeLessThan(methods.indexOf('session.send'))
+  })
+
   it('“Send again” on a message marked as possibly undelivered sends the same text and image references under a new message id, once', async () => {
     seed({
       events: [

@@ -14,7 +14,7 @@ import { attachmentSupport } from '@/features/attachments/support'
 import { sessionWorkDir } from '@/features/files/paths'
 import { discardRefs, restoreAttachments } from '@/features/attachments/composerUploads'
 import { describeAttachmentFailure, describeAttachNotice } from '@/features/attachments/errors'
-import { archiveSession, cancelTurn, catchUp, closeSession, deleteSession, loadHistoryTo, loadOlder, needsReupload, openSession, renameSession, restartSession, resendUnsent, sendMessage, setFollowUp, unarchiveSession, type SendOutcome } from '@/features/session/actions'
+import { allowAccountSwitch, archiveSession, cancelTurn, catchUp, closeSession, deleteSession, loadHistoryTo, loadOlder, needsReupload, openSession, renameSession, restartSession, resendUnsent, sendMessage, setFollowUp, unarchiveSession, type SendOutcome } from '@/features/session/actions'
 import { downloadText, exportMarkdown } from '@/features/session/export'
 import { isRunning, useDeviceLabel, useRespondPermission, useSessionData, useSessionSettings } from '@/features/session/hooks'
 import { isActiveStatus } from '@/features/session/group'
@@ -24,7 +24,7 @@ import { useLiveTurnEnd } from '@/features/session/liveTurn'
 import { primeChimeOnGesture } from '@/features/session/feedback'
 import { activeOptions } from '@/features/settings/resolve'
 import { latestSyncBlock, pendingPermissions, type UserBlock } from '@/features/session/reducer'
-import { backgroundCommands, isTurnActive, subagentRows } from '@/features/session/subagents'
+import { backgroundCommands, isTurnActive, processGone, subagentRows } from '@/features/session/subagents'
 import { backgroundTaskCount, runningTasks, tasksLive } from '@/features/session/tasks'
 import { previewAvailable, previewDirAvailable, usePreviewTemplate } from '@/features/preview/availability'
 import { PreviewView } from '@/features/preview/PreviewView'
@@ -53,6 +53,7 @@ import { MessageList } from '@/features/session/ui/MessageList'
 import { SessionFilesProvider, useSessionFiles } from '@/features/session/ui/LocalFiles'
 import { WorkDirContext } from '@/features/session/ui/workDirContext'
 import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFilesContext'
+import { TaskControlContext, type TaskControl } from '@/features/session/ui/taskControlContext'
 import { describeError, describeMarkError } from '@/lib/errors'
 import { unreachableReason, unreachableText } from '@/lib/unreachable'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
@@ -263,6 +264,11 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
       if (r.state === 'failed') toast.error(failedText(r.reason, t))
     })
   }, [nodeId, sessionId, view?.blocks, t])
+  // 换了登录账号、agent 不肯续接时：人确认之后再重试
+  const onAllowAccountSwitch = useCallback(() => {
+    if (!nodeId) return
+    allowAccountSwitch(nodeId, sessionId).then(onRetryTurn, (e: unknown) => toast.error(describeError(e, t)))
+  }, [nodeId, sessionId, onRetryTurn, t])
 
   // 「可能没有送达」的消息上的「重发」：用新的 message_id 把同样的内容和附件引用再发一遍（附件已经属于这个会话，daemon 允许在同一个会话里复用）。
   // 不会自动重发（可能重复），由用户点。交给 sendMessage 之后原消息就固定显示「已重发」：发送失败或没发出去时，新消息自己有
@@ -298,6 +304,9 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 「读文件」调用那一行的图片按钮（web.md § 4.6「读文件的图片」）：只在节点支持 `session.read_file` 时给
   const canReadToolFiles = entry?.info?.capabilities.session_read_file === true
   const toolFiles = useMemo<ToolFiles | undefined>(() => (nodeId && canReadToolFiles ? { nodeId, sessionId } : undefined), [nodeId, sessionId, canReadToolFiles])
+  // 后台任务的「停止」和「输出」：要 agent 支持、节点在线、agent 进程还在（web.md § 4.6 的 `task`）
+  const canControlTasks = agent?.capabilities?.task_control === true && !offline && !processGone(status)
+  const taskControl = useMemo<TaskControl | undefined>(() => (nodeId && canControlTasks ? { nodeId, sessionId } : undefined), [nodeId, sessionId, canControlTasks])
 
   if (!nodeId || !entry) return null
 
@@ -519,6 +528,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   return (
     <SessionFilesProvider value={localFiles}>
       <ToolFilesContext.Provider value={toolFiles}>
+      <TaskControlContext.Provider value={taskControl}>
         {/* 工具行和审批卡片里的路径相对这个目录显示（和信息面板的「工作目录」同一个来源） */}
         <WorkDirContext.Provider value={workDir}>
         <SelectionCapture />
@@ -689,6 +699,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                 autoUnavailable={autoModeUnavailable(agent, baseSettings?.mode)}
                 isDangerousMode={isDangerousMode}
                 onRetryTurn={running || offline || archived ? undefined : onRetryTurn}
+                onAllowAccountSwitch={onAllowAccountSwitch}
                 onResendMessage={offline || archived ? undefined : onResendMessage}
                 onRewind={showRewind ? (block) => setRewindTarget({ sessionId, block }) : undefined}
                 onRestoreRewound={showRewind && agent?.capabilities?.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
@@ -854,6 +865,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           }}
         />
         </WorkDirContext.Provider>
+      </TaskControlContext.Provider>
       </ToolFilesContext.Provider>
     </SessionFilesProvider>
   )

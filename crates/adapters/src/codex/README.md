@@ -286,7 +286,7 @@ stdout 单行上限 8 MiB。真实 codex 0.157.1 上实测（本地假模型服�
 
 | 码 | `recoverable` | 上游信号 | `resets_at_ms` |
 |---|---|---|---|
-| `usage_limit` | true | `usageLimitExceeded`（账号用量 / 额度耗尽；唯一的真实录制消息是 "Quota exceeded. Check your plan and billing details."，也就是它还包括 API key 的计费额度用完，那种情况不会自己恢复，所以文案不承诺“等恢复”）；`apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded`（0.172.0 拆出来的 API key / 项目 / 组织花费上限） | `account/rateLimits/updated` 里已满（`usedPercent ≥ 100`）、`resetsAt`（Unix 秒）还在未来的窗口，**按计量桶选**，见下。没有可信的就不带，不估算。花费上限不按用量窗口恢复，一律不带 |
+| `usage_limit` | true | `usageLimitExceeded`（账号用量 / 额度耗尽；唯一的真实录制消息是 "Quota exceeded. Check your plan and billing details."，也就是它还包括 API key 的计费额度用完，那种情况不会自己恢复，所以文案不承诺“等恢复”）；`apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded`（0.172.0 拆出来的 API key / 项目 / 组织花费上限）；`gatewaySpendLimitExceeded`（0.179.0 的 schema 里新增，网关的花费上限，没有实录） | `account/rateLimits/updated` 里已满（`usedPercent ≥ 100`）、`resetsAt`（Unix 秒）还在未来的窗口，**按计量桶选**，见下。没有可信的就不带，不估算。花费上限不按用量窗口恢复，一律不带 |
 | `rate_limited` | true | `rateLimitExceeded`；HTTP 429（`httpStatusCode` 或消息里的 `429 too many requests`） | 不带 |
 | `overloaded` | true | `serverOverloaded`；`policyCapacityUnavailable`（0.166.0，按策略分到的容量暂时没有——schema 没有写明含义，按名字当作上游暂时没有容量，稍后再试）；`flexUnavailable`（二进制里的文案 "Flex capacity unavailable."） | 不带 |
 | `budget_exceeded` | true | `sessionBudgetExceeded`：会话共享的 token 预算（`token_budget` 功能，二进制里的提示是 "weighted tokens left in the shared session token budget"）用完了，要改 Codex 自己的配置（anycon 没有这个设置项，Codex 也拒收 `max_budget_usd`）。不是套餐限额，所以不和 `usage_limit` 合并；`turn_done.reason` 仍是 `error`（改成 `budget` 会让 daemon 把会话标成已结束） | 不带 |
@@ -386,7 +386,7 @@ MCP 用一个只靠标准库的 stdio MCP server（一个工具在 `tools/call` 
 ## 和 Claude Code adapter 的行为差异
 
 - 一个进程的 **thread id 由 Codex 分配**（Claude Code 的 session id 是我们生成的），`Started` 要等握手完成；`spawn` 因此是异步握手，失败在 `spawn` 里报。
-- **`interject = true`**：daemon 带 `interject` 发来的消息是 `turn/steer`，不是排队；turn 已经结束、或者已经 `cancel` 而还没收尾，则 `TurnEnded`（Claude Code 对 `interject = true` 一律 `Unsupported`）。
+- **`interject = true`**：daemon 带 `interject` 发来的消息是 `turn/steer`，不是排队；turn 已经结束、或者已经 `cancel` 而还没收尾，则 `TurnEnded`。Claude Code 是写进 stdin 的用户消息，并不进这一轮时由 CLI 单独再跑一轮（见它的 README「插话」）。
 - **设置几乎都能热改**（Claude Code 的思考等级要重启进程）；只有 `env` 要重启。
 - `system_prompt_append` 的后续改动走 `thread/inject_items`（追加，不是替换；见上）。
 - 取消用 `turn/interrupt`，兜底 SIGINT；审批回 `cancel`。

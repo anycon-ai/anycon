@@ -11,6 +11,8 @@
 //! - `real_custom_provider_*`：用 `tests/bin/fake-responses`（本地的假模型服务）加一个临时 `CODEX_HOME`，对真 app-server 跑完整的会话：
 //!   自定义提供方不需要 OpenAI 登录（`account/read`）、11 MB 的补丁不会弄死会话、命令输出很密时 `cancel` 照样及时返回。
 //!   不联网，也**不走用户配置的提供方**。
+//! - `real_mirror_*`：同样用本地的假模型服务，在镜像用的私有配置下拉起装着的 Codex 并跑一轮。镜像不限制 Codex 的版本，
+//!   上游改了开关、让拉起时的核对过不去，由它发现。
 //! - `real_logged_in_turn`：需要 `codex login`；没登录就跳过。会通过用户配置的提供方花一个很短的调用——
 //!   需要时用 `--skip real_logged_in_turn` 跳过它。
 
@@ -462,6 +464,7 @@ async fn real_app_server_handshake() {
             config: AdapterConfig { enabled: true, ..Default::default() },
             resume,
             fork_from: None,
+            allow_account_switch: false,
             agent_info: info.clone(),
         };
         async move { CodexAdapter::new().spawn(req).await }
@@ -670,6 +673,7 @@ impl StubHome {
             config: AdapterConfig { enabled: true, ..Default::default() },
             resume,
             fork_from: None,
+            allow_account_switch: false,
             agent_info: info,
         };
         CodexAdapter::new().spawn(req).await
@@ -1010,6 +1014,74 @@ async fn real_a_thread_keeps_its_provider_and_a_removed_provider_is_an_agent_con
     collect_until(&mut h, is_exited).await;
 }
 
+struct NoWorkspaceCaller;
+
+#[async_trait::async_trait]
+impl anycon_agent_api::WorkspaceCaller for NoWorkspaceCaller {
+    async fn call(&self, _: anycon_agent_api::WorkspaceCall) -> anycon_agent_api::WorkspaceCallResult {
+        panic!("the scripted model never calls a workspace tool")
+    }
+}
+
+/// 镜像不看 Codex 的版本，靠拉起时核对生效的配置。这里确认装着的版本过得了核对、能跑完一轮。
+/// 工作区 server 用一个马上退出的命令：核对的是配置，不需要它真的提供工具。
+#[tokio::test]
+#[ignore = "needs the real codex CLI and ANYCON_REAL_AGENT_TESTS=1"]
+async fn real_mirror_config_is_accepted_by_the_installed_version() {
+    use anycon_agent_api::{WorkspaceBinding, WorkspaceContext, WorkspaceServer};
+
+    if !enabled() {
+        eprintln!("skipped: set ANYCON_REAL_AGENT_TESTS=1");
+        return;
+    }
+    let Some(codex) = real_codex() else {
+        eprintln!("skipped: no codex on this machine");
+        return;
+    };
+    let t = StubHome::new(json!([[{"text": "mirrored"}]]));
+    let info = Arc::new(CodexAdapter::new().probe(&t.probe_ctx()).await);
+    assert!(info.capabilities.mirrorable, "{:?}", info.issue);
+    let req = SpawnRequest {
+        workspace: Some(WorkspaceBinding {
+            review: None,
+            context: WorkspaceContext {
+                environment: "Remote POSIX shell".into(),
+                agents_md: None,
+                claude_md: None,
+                system_prompt_append: None,
+            },
+            server: WorkspaceServer {
+                command: codex,
+                args: vec!["--version".into()],
+                // 真实的运行总带着令牌。空的 `env_vars` 不会被 `config/read` 读回来，核对会过不去
+                env: HashMap::from([("ANYCON_WORKSPACE_TOKEN".into(), "test-token".into())]),
+            },
+            caller: Arc::new(NoWorkspaceCaller),
+            parents: Default::default(),
+            tools: vec![],
+        }),
+        session_id: "sess_mirror".into(),
+        cwd: t.project.path().canonicalize().unwrap(),
+        settings: SessionSettings::default(),
+        env: Arc::new(t.env.clone()),
+        config: AdapterConfig { enabled: true, ..Default::default() },
+        resume: None,
+        fork_from: None,
+        allow_account_switch: false,
+        agent_info: info.clone(),
+    };
+    let mut h = CodexAdapter::new().spawn(req).await.unwrap_or_else(|e| panic!("codex {:?}: {e}", info.version));
+    h.send(input("hello")).await.unwrap();
+    let evs = collect_until(&mut h, is_turn_done).await;
+    match evs.last().unwrap() {
+        AgentEvent::Event(Event::TurnDone { reason, .. }) => assert_eq!(*reason, TurnDoneReason::Completed),
+        _ => unreachable!(),
+    }
+    assert!(text_of(&evs).contains("mirrored"));
+    h.shutdown().await.unwrap();
+    collect_until(&mut h, is_exited).await;
+}
+
 /// 0.166.0 把 `thread_unload_delay_secs` 的默认值从 1800 降到 60。adapter 一直连着、只开一个 thread，卸载不该影响它：
 /// 这里把延迟设成 0（立即可卸载），空闲几秒后再来一个 turn，照样收到 `turn_done`。
 #[tokio::test]
@@ -1091,6 +1163,7 @@ async fn real_logged_in_turn() {
         config: AdapterConfig { enabled: true, ..Default::default() },
         resume: None,
         fork_from: None,
+        allow_account_switch: false,
         agent_info: info,
     };
     let codex = real_codex().expect("codex");
@@ -1158,6 +1231,7 @@ async fn real_fork_pins_the_turn_and_updates_instructions_in_a_different_directo
         config: stub.probe_ctx().config,
         resume: None,
         fork_from: Some(source_snapshot.clone()),
+        allow_account_switch: false,
         agent_info: info,
     };
     let mut child = adapter.spawn(req).await.unwrap();
@@ -1199,6 +1273,7 @@ async fn real_fork_can_resume_and_fork_again_before_its_first_turn() {
         config: stub.probe_ctx().config,
         resume: None,
         fork_from: Some(fork_from),
+        allow_account_switch: false,
         agent_info: info.clone(),
     };
     let mut child = adapter.spawn(request(point.clone())).await.unwrap();

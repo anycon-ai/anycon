@@ -44,8 +44,10 @@ const workflowTask = (status: 'running' | 'completed' = 'running'): Event => ({
   agents: [{ index: 0, label: 'scanner', state: status === 'running' ? 'running' : 'done', phase_index: 0 }],
 })
 
-function seed(events: Event[], over: Partial<SessionSummary> = {}): void {
-  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [mockAgent()] }) }, order: [NODE], loaded: true })
+function seed(events: Event[], over: Partial<SessionSummary> = {}, taskControl?: boolean): void {
+  const agent = mockAgent()
+  if (taskControl && agent.capabilities) agent.capabilities.task_control = true
+  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [agent] }) }, order: [NODE], loaded: true })
   useSessions.setState({ list: { [SID]: { ...summary({ id: SID, ...over }), node_id: NODE, cached_seq: 0 } }, pending: {}, open: {} })
   useSessions.getState().openStart(NODE, SID, [ev({ type: 'user_message', message_id: 'm1', content: 'go', by_device: 'me' }), ev({ type: 'turn_start', turn_id: 1, message_id: 'm1' }), ...events.map((e) => ev(e))])
   useSessions.getState().openPatch(SID, { phase: 'ready', watching: false })
@@ -80,6 +82,20 @@ describe('SessionPage: tasks', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]).toHaveTextContent('review')
     expect(rows[0]).toHaveTextContent('900 tokens · 7 tool calls')
+  })
+
+  it('offers no Stop on a running task when the agent cannot stop one', async () => {
+    seed([workflowCall, workflowTask()], { status: 'running' })
+    render(<SessionPage sessionId={SID} />)
+    expect(within(await screen.findByTestId('task')).queryByTestId('task-stop')).toBeNull()
+  })
+
+  it('offers Stop when the agent supports it, until its process is gone', async () => {
+    seed([workflowCall, workflowTask()], { status: 'running' }, true)
+    render(<SessionPage sessionId={SID} />)
+    expect(within(await screen.findByTestId('task')).getByTestId('task-stop')).toBeInTheDocument()
+    act(() => useSessions.getState().applyChanged(NODE, { session_id: SID, title: 'hello', status: 'ended', archived: false, pending_permissions: 0, background_tasks: 1, updated_at_ms: 9, last_seq: 0 }))
+    expect(screen.queryByTestId('task-stop')).toBeNull()
   })
 
   it('a snapshot left on running in an idle session with no background tasks shows as stopped and is not counted', async () => {

@@ -699,7 +699,7 @@ export function TurnUsage({ block, copyText, finish, fork }: { block: TurnDoneBl
 
 // ---- 错误 / 系统行 ----
 
-export function ErrorView({ block, onRetry, autoUnavailable }: { block: ErrorBlock; onRetry?: () => void; /** 镜像会话还停在「自动」模式，而这个 agent 现在的模式里已经没有它。 */ autoUnavailable?: boolean }) {
+export function ErrorView({ block, onRetry, onAllowAccountSwitch, autoUnavailable }: { block: ErrorBlock; onRetry?: () => void; /** 只用于 `account_switch_required`：确认把对话交给 agent 现在登录的账号，然后重试。 */ onAllowAccountSwitch?: () => void; /** 镜像会话还停在「自动」模式，而这个 agent 现在的模式里已经没有它。 */ autoUnavailable?: boolean }) {
   const { t, i18n } = useTranslation()
   const severity = errorSeverity(block.code)
   // 信任被关掉、或对方不再提供审查器之后，「自动」模式的镜像会话下一轮被拒绝：说明怎么办，不显示原文
@@ -740,9 +740,16 @@ export function ErrorView({ block, onRetry, autoUnavailable }: { block: ErrorBlo
         <p className="font-mono text-xs opacity-70">{block.code}</p>
       </div>
       {!warning && block.recoverable && onRetry ? (
-        <Button size="sm" variant="outline" onClick={onRetry}>
-          {t('message.retry')}
-        </Button>
+        <div className="flex shrink-0 flex-col items-end gap-1.5 sm:flex-row sm:items-center">
+          {block.code === 'account_switch_required' && onAllowAccountSwitch ? (
+            <Button size="sm" variant="outline" onClick={onAllowAccountSwitch} data-testid="error-allow-account">
+              {t('agentError.useThisAccount')}
+            </Button>
+          ) : null}
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            {t('message.retry')}
+          </Button>
+        </div>
       ) : null}
     </div>
   )

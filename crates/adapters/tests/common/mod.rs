@@ -105,6 +105,7 @@ impl Harness {
             config: self.config.clone(),
             resume,
             fork_from: None,
+            allow_account_switch: false,
             agent_info: self.info().await,
         }
     }
@@ -344,6 +345,7 @@ impl CodexHarness {
             config: self.config.clone(),
             resume,
             fork_from: None,
+            allow_account_switch: false,
             agent_info: info,
         }
     }
@@ -523,6 +525,7 @@ impl AcpHarness {
             config: self.config.clone(),
             resume,
             fork_from: None,
+            allow_account_switch: false,
             agent_info: self.info().await,
         }
     }

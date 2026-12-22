@@ -33,12 +33,12 @@ use std::time::Duration;
 
 use anycon_agent_api::{
     Adapter, AdapterError, AgentEvent, AgentHandle, PendingPermission, PermissionDecision, ProbeContext, ResumeHandle,
-    SettingsApply, SpawnRequest, UserInput,
+    SettingsApply, SpawnRequest, TaskReply, UserInput,
 };
 use anycon_protocol::{
     AgentCapabilities, AgentInfo, AgentStatus, Choice, ConfigOption, ConfigOptionKind, Event, ModeInfo, ModeRisk,
     ModelInfo, PermissionDetail, PermissionKind, PermissionOption, PermissionOptionKind, Question, SessionSettings,
-    ThinkingOptions, ToolCategory, ToolPermissionDetail, TurnDoneReason, Usage,
+    SessionTaskOutputResult, ThinkingOptions, ToolCategory, ToolPermissionDetail, TurnDoneReason, Usage,
 };
 use tokio::sync::{mpsc, oneshot, Notify};
 
@@ -54,6 +54,7 @@ pub struct SpawnRecord {
     pub settings: SessionSettings,
     pub resume: Option<ResumeHandle>,
     pub fork_from: Option<ResumeHandle>,
+    pub allow_account_switch: bool,
     pub env: HashMap<String, String>,
 }
 
@@ -63,6 +64,8 @@ pub struct HandleLog {
     pub inputs: Mutex<Vec<UserInput>>,
     pub shutdowns: AtomicUsize,
     pub cancels: AtomicUsize,
+    /// `stop_task` 收到的任务 id。
+    pub stopped_tasks: Mutex<Vec<String>>,
     pub decisions: Mutex<Vec<(String, PermissionDecision)>>,
     pub settings: Mutex<Vec<SessionSettings>>,
     /// 收到 cancel 之后多久才真正结束 `hold` 的 turn（测「取消已发出、turn 还没收尾」的窗口）。
@@ -157,6 +160,8 @@ pub struct FakeAdapter {
     /// `launch_args.fake_fork` 是开这一轮的消息 id。缺省关，免得改动别的测试看到的 `launch_args`。
     pub fork_boundaries: AtomicBool,
     pub interject: AtomicBool,
+    /// `capabilities.task_control`（探测时读）。
+    pub task_control: AtomicBool,
     /// `capabilities.system_prompt`（探测时读，默认 true；改了要 `agent.list { refresh: true }` 重新探测）。
     pub system_prompt: AtomicBool,
     /// 一次性调用能力开关（默认 false，修改后重新探测）。
@@ -314,6 +319,7 @@ impl FakeAdapter {
             fork_returns_source: AtomicBool::new(false),
             fork_boundaries: AtomicBool::new(false),
             interject: AtomicBool::new(false),
+            task_control: AtomicBool::new(false),
             system_prompt: AtomicBool::new(true),
             oneshot: AtomicBool::new(false),
             oneshot_result: Mutex::new(Ok(anycon_agent_api::OneshotReply {
@@ -408,6 +414,7 @@ impl FakeAdapter {
                 resume,
                 interrupt: true,
                 interject: self.interject.load(Ordering::SeqCst),
+                task_control: self.task_control.load(Ordering::SeqCst),
                 attachments: self.attachments.lock().unwrap().clone(),
                 thinking_stream: true,
                 usage: true,
@@ -650,6 +657,7 @@ impl Adapter for FakeAdapter {
             settings: req.settings.clone(),
             resume: req.resume.clone(),
             fork_from: req.fork_from.clone(),
+            allow_account_switch: req.allow_account_switch,
             env: (*req.env).clone(),
         });
         let log = Arc::new(HandleLog::default());
@@ -846,6 +854,25 @@ impl AgentHandle for FakeHandle {
 
     fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    fn stop_task(&self, task_id: &str) -> TaskReply<()> {
+        self.log.stopped_tasks.lock().unwrap().push(task_id.into());
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// `slow` 永远不答，`agent` 没有输出可读，别的 id 回一句固定的话。
+    fn task_output(&self, task_id: &str) -> TaskReply<SessionTaskOutputResult> {
+        let output = format!("output of {task_id}");
+        match task_id {
+            "slow" => Box::pin(std::future::pending()),
+            "agent" => Box::pin(std::future::ready(Err(AdapterError::Unsupported("no output".into())))),
+            _ => Box::pin(std::future::ready(Ok(SessionTaskOutputResult {
+                total_bytes: output.len() as u64,
+                output,
+                truncated: false,
+            }))),
+        }
     }
 
     async fn send(&mut self, input: UserInput) -> anycon_agent_api::Result<()> {

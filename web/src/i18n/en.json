@@ -2076,7 +2076,21 @@
     "agentsDone": "{{done}}/{{total}} agents done",
     "phase": "Phase {{n}}",
     "attempt": "attempt {{n}}",
-    "cached": "cached"
+    "cached": "cached",
+    "output": "Output",
+    "stop": "Stop",
+    "stopNamed": "Stop {{name}}",
+    "outputOf": "Output of {{name}}",
+    "outputTruncated": "Showing the last 8 KiB of {{total}}",
+    "outputNone": "No output yet.",
+    "outputEmpty": "The command printed nothing.",
+    "stopErrors": {
+      "not_found": "This task has already ended."
+    },
+    "outputErrors": {
+      "not_found": "The output is no longer available.",
+      "unsupported": "This task has no output to show."
+    }
   },
   "notice": {
     "agentDisconnected": "The agent disconnected.",
@@ -3767,6 +3781,8 @@
     "syncFailed": "Could not fully sync with “{{node}}”. What you see may be out of date. Reason: {{error}}"
   },
   "agentError": {
+    "account_switch_required": "Claude Code did not resume this conversation because it was started with a different account than the one now signed in on the node. If you continue with this account, the whole conversation, including files Claude has read, is shared with it. To keep it with the original account, sign in to that account on the node, then retry.",
+    "useThisAccount": "Use this account",
     "mirror_auto_unavailable": "Auto mode is not available for this agent right now: trust in its node's reviewer was turned off, or that node no longer offers a reviewer. Choose another permission mode and send again.",
     "rewind_resume_rejected": "Claude Code could not resume at the saved position. Rewind to an earlier message to replace that position. Rewinding to the first message of a new conversation starts a fresh Claude Code session.",
     "agent_reconnecting": "Connection to the model dropped — reconnecting…",

@@ -71,6 +71,7 @@ const TURN_ACTIVE: readonly SessionStatus[] = ['running', 'starting', 'waiting_p
 export const isTurnActive = (s: SessionStatus): boolean => TURN_ACTIVE.includes(s)
 /** agent 进程已经不在了：后台子 agent 也跟着没了。 */
 const PROCESS_GONE: readonly SessionStatus[] = ['ended', 'error', 'interrupted']
+export const processGone = (s: SessionStatus): boolean => PROCESS_GONE.includes(s)
 
 export const isActive = (s: SubagentActivity): boolean => s === 'running' || s === 'background'
 
@@ -82,7 +83,7 @@ export const isActive = (s: SubagentActivity): boolean => s === 'running' || s =
  */
 export function subagentRows(blocks: readonly Block[], status: SessionStatus, tasksMayProgress: boolean = isTurnActive(status)): SubagentRow[] {
   const tree = toolTree(blocks)
-  const gone = PROCESS_GONE.includes(status)
+  const gone = processGone(status)
   const rows: SubagentRow[] = []
   const visit = (b: ToolBlock, depth: number, parentLive: boolean): void => {
     let live = parentLive
@@ -105,6 +106,6 @@ export function subagentRows(blocks: readonly Block[], status: SessionStatus, ta
  * agent 进程不在了的，后台命令也跟着没了，不再算。
  */
 export function backgroundCommands(blocks: readonly Block[], status: SessionStatus, live = true): ToolBlock[] {
-  if (PROCESS_GONE.includes(status)) return []
+  if (processGone(status)) return []
   return blocks.filter((b): b is ToolBlock => b.type === 'tool' && b.category !== 'subagent' && subagentState(b, live) === 'background')
 }

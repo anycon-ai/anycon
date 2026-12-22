@@ -134,6 +134,9 @@ pub struct AgentCapabilities {
     pub interrupt: bool,
     /// turn 进行中能否插话。
     pub interject: bool,
+    /// 能单独停下一个后台任务、读后台命令的输出（`session.task_stop` / `session.task_output`）。旧节点缺省为 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_control: bool,
     /// agent **原生**收的附件 mime，如 `image/png`。其它附件（非图片、这里没列出的图片格式）不受它限制：daemon 把它们落到
     /// 会话工作目录并在文字里附上路径（ADR-44）。
     #[serde(default)]

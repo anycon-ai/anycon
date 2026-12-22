@@ -309,7 +309,8 @@ fn review_action_summary(action: &Value) -> Option<String> {
 /// 限额类的 `codexErrorInfo` 按用户该做的事分开：
 /// - `usageLimitExceeded` → `usage_limit`：套餐 / 周期用量耗尽，要等到恢复时间；
 /// - `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded`（0.172.0 从 `usageLimitExceeded`
-///   拆出来的 API key / 项目 / 组织花费上限）→ 也是 `usage_limit`，但不会按窗口自己恢复，所以不带恢复时间（见 `error_event`）；
+///   拆出来的 API key / 项目 / 组织花费上限）和 `gatewaySpendLimitExceeded`（0.179.0 的 schema 里新增，网关的花费上限）
+///   → 也是 `usage_limit`，但不会按窗口自己恢复，所以不带恢复时间（见 `error_event`）；
 /// - `rateLimitExceeded` 和 HTTP 429 → `rate_limited`：短时请求限流，稍后重试；
 /// - `serverOverloaded`、`policyCapacityUnavailable`（0.166.0，按策略分到的容量暂时没有）、`flexUnavailable`（"Flex capacity unavailable."）
 ///   → `overloaded`：上游容量问题，和自己的额度无关；
@@ -324,7 +325,8 @@ pub fn error_code(e: &TurnError) -> (&'static str, bool) {
             "usageLimitExceeded"
             | "apiKeySpendLimitExceeded"
             | "projectSpendLimitExceeded"
-            | "organizationSpendLimitExceeded",
+            | "organizationSpendLimitExceeded"
+            | "gatewaySpendLimitExceeded",
         ) => ("usage_limit", true),
         Some("rateLimitExceeded") => ("rate_limited", true),
         Some("serverOverloaded" | "policyCapacityUnavailable" | "flexUnavailable") => ("overloaded", true),
@@ -2351,6 +2353,7 @@ mod tests {
             ("apiKeySpendLimitExceeded", "usage_limit"),
             ("projectSpendLimitExceeded", "usage_limit"),
             ("organizationSpendLimitExceeded", "usage_limit"),
+            ("gatewaySpendLimitExceeded", "usage_limit"),
             ("rateLimitExceeded", "rate_limited"),
             ("serverOverloaded", "overloaded"),
             ("policyCapacityUnavailable", "overloaded"),

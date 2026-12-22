@@ -719,15 +719,14 @@ async fn oneshot_requires_a_verified_version() {
 }
 
 #[tokio::test]
-async fn mirror_capability_requires_a_known_supported_version_and_no_command_arguments() {
+async fn mirror_capability_ignores_the_version_but_requires_no_command_arguments() {
     for (version, suffix, mirrorable) in [
-        ("codex-cli 0.170.9", "", false),
+        ("codex-cli 0.157.0", "", true),
         ("codex-cli 0.171.0", "", true),
-        ("codex-cli 0.171.1", "", true),
-        ("codex-cli 0.172.0", "", false),
-        ("codex-cli 1.171.0", "", false),
-        ("codex-cli 0.171.0", " --profile custom", false),
-        ("codex-cli unknown", "", false),
+        ("codex-cli 0.179.0", "", true),
+        ("codex-cli 1.0.0", "", true),
+        ("codex-cli unknown", "", true),
+        ("codex-cli 0.179.0", " --profile custom", false),
     ] {
         let mut h = CodexHarness::new().var("FAKE_CODEX_VERSION_TEXT", version);
         h.config.command = Some(format!("{}{}", shell_words::quote(fake_codex().to_str().unwrap()), suffix));

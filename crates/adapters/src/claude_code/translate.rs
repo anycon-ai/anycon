@@ -11,6 +11,9 @@
 //!   从 false 翻成 true，让 daemon 记下对话已经建立）发 `Started`，其余不再发
 //! - 没有 turn 在跑时出现的 `system/init` = CLI **自己**开始了一轮（后台任务结束后处理结果）：发 `TurnStarted`，
 //!   这一轮照常以 `result` → `TurnDone` 结束。这一轮进行中到达的用户消息先暂存，`result` 之后以 [`Out::Write`] 交还
+//! - 插话（turn 进行中写进 stdin 的用户消息）靠 `command_lifecycle` 帧跟踪：`started` = 这条消息进了模型的上下文，发
+//!   `InterjectionRead`。`result` 到了还有没开始的插话（模型已经没有下一步，并不进去），CLI 会接着为它单独跑一轮：不发 `TurnDone`，
+//!   两轮合成一个 turn，见 [`Translator::submit_interjection`]
 //! - 后台任务（后台 subagent、后台命令）以 `system/background_tasks_changed` 为准，`task_started` / `task_notification` /
 //!   `task_updated` 兜底；数目变化时发 `Background`
 //! - `TodoWrite` → `Plan`；`ExitPlanMode` / `AskUserQuestion` 由权限请求表达，不再发 tool_call / tool_result
@@ -45,7 +48,7 @@ use anycon_protocol::{
 use serde_json::{json, Value};
 
 use super::permissions::{self, NativePending};
-use super::process::MARKER_CONVERSATION_STARTED as MARKER;
+use super::process::{self, MARKER_CONVERSATION_STARTED as MARKER};
 use super::tools;
 
 /// 单个工具输出（文本）保留的上限。历史是唯一副本，但一次 `cat` 大文件不该撑爆事件流。
@@ -82,7 +85,8 @@ pub enum Out {
     },
     /// 要写进 stdin 的一行：agent 自己的一轮进行中暂存的用户消息，这一轮结束了，现在写进去（[`Translator::submit_user_message`]）。
     Write(Value),
-    /// 要立刻写进 stdin 的 `control_response`（不碰未决权限表）：translator 自己能答复的控制请求，如不能交给用户的 elicitation。
+    /// 要立刻写进 stdin 的一行（不碰未决权限表）：translator 自己能答复的控制请求，如不能交给用户的 elicitation；
+    /// 等到 `init` 才能写的插话。
     Reply(Value),
 }
 
@@ -97,6 +101,26 @@ pub enum UserTurn {
     /// 用户的 turn 正在跑，或者已经有一条暂存的消息。
     Busy,
 }
+
+/// [`Translator::submit_interjection`] 的结果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Interjection {
+    /// 现在就写进 stdin。
+    Write(Value),
+    /// 这一轮的 `init` 还没到，到了由 `feed` 以 [`Out::Reply`] 交还。
+    Held,
+    /// 没有能并进去的 turn：daemon 把消息放回队列。
+    TurnEnded,
+}
+
+/// 一条还没进模型上下文的插话。
+struct PendingInterjection {
+    uuid: String,
+    message_id: String,
+}
+
+/// `init.capabilities` 里插话要用到的两项：每条用户消息的 `command_lifecycle` 帧，和 `interrupt` 的 `cancel_queued`。
+const INTERJECT_CAPABILITIES: [&str; 2] = ["msg_lifecycle_v1", "interrupt_cancel_queued_v1"];
 
 /// `task_updated.patch.status` 里表示任务还没结束的取值；其它取值都当作结束。
 const TASK_LIVE_STATUSES: &[&str] = &["running", "pending"];
@@ -167,6 +191,9 @@ pub struct Translator {
     rewind_boundary: Value,
     rewind_input: Option<(String, String)>,
     rewinding: bool,
+    /// 这个进程在续接一段对话、还没有 `init`，并且没有带 [`process::ALLOW_ACCOUNT_SWITCH`]：这时的失败可能是 CLI 因为换了
+    /// 登录账号拒绝续接。
+    account_switch_ask: bool,
     file_checkpoints: bool,
     model: Option<String>,
     turn_counter: u64,
@@ -177,6 +204,16 @@ pub struct Translator {
     deferred: Option<Value>,
     /// 被并进用户 turn 的那一轮的用量，加到用户 turn 的 `TurnDone` 上。
     carry: Option<Usage>,
+    /// 这个进程的 CLI 支持插话要用的能力（[`INTERJECT_CAPABILITIES`]）。`None` = 还没收到过 `init`。
+    can_interject: Option<bool>,
+    /// 这一轮的 `init` 到了没有。CLI 开始处理用户消息之后才能插话：更早写进去的消息会和它排在一起，各跑各的一轮。
+    init_seen: bool,
+    /// `init` 之前收到的插话。
+    held_interjections: Vec<(Value, PendingInterjection)>,
+    /// 已经写进 stdin、CLI 还没开始处理的插话。
+    interjections: Vec<PendingInterjection>,
+    /// `result` 到了但还有没开始的插话，正在等 CLI 为它开下一轮：这一轮的结束原因。用量在 `carry` 里。
+    awaiting_interjection: Option<TurnDoneReason>,
     /// 还在跑的后台任务的 task_id。
     bg_tasks: HashSet<String>,
     /// 上次通过 `Background` 报告的数目。
@@ -524,6 +561,7 @@ impl Translator {
             rewind_boundary,
             rewind_input: None,
             rewinding: false,
+            account_switch_ask: false,
             file_checkpoints: true,
             model: None,
             turn_counter: 0,
@@ -531,6 +569,11 @@ impl Translator {
             agent_turn: false,
             deferred: None,
             carry: None,
+            can_interject: None,
+            init_seen: false,
+            held_interjections: Vec::new(),
+            interjections: Vec::new(),
+            awaiting_interjection: None,
             bg_tasks: HashSet::new(),
             bg_reported: 0,
             cancel_requested: false,
@@ -587,6 +630,16 @@ impl Translator {
         self
     }
 
+    pub(super) fn set_account_switch_ask(&mut self, ask: bool) {
+        self.account_switch_ask = ask;
+    }
+
+    /// `text`（`result` 的错误文字或 stderr）是不是 CLI 因为换了登录账号拒绝续接。没有结构化的原因可认，只能看它有没有让人加
+    /// 那个参数。只在 `init` 之前认：之后的文字可能是模型写的。
+    pub(super) fn asks_account_switch(&self, text: &str) -> bool {
+        self.account_switch_ask && text.contains(process::ALLOW_ACCOUNT_SWITCH)
+    }
+
     pub(super) fn set_rewind_context(&mut self, empty: bool, rewinding: bool, file_checkpoints: bool) {
         if empty {
             self.rewind_boundary = Value::Bool(false);
@@ -627,7 +680,34 @@ impl Translator {
         self.busy = true;
         self.agent_turn = false;
         self.cancel_requested = false;
+        self.init_seen = false;
         self.reset_turn_tables();
+    }
+
+    /// 现在能不能插话（读附件之前先问）。取消已经发出、有暂存的用户消息、CLI 不支持时都不能。
+    pub fn accepts_interjection(&self) -> bool {
+        self.busy && !self.cancel_requested && self.deferred.is_none() && self.can_interject != Some(false)
+    }
+
+    /// 插话：把消息登记下来，等 `command_lifecycle` 说它进了模型的上下文。CLI 在两次模型请求之间（工具结果之后）取走它；
+    /// 模型已经没有下一步时取不走，CLI 会在 `result` 之后为它单独跑一轮，那一轮也归当前这个 turn（见 `on_result`）。
+    pub fn submit_interjection(&mut self, msg: Value, message_id: String, uuid: String) -> Interjection {
+        if !self.accepts_interjection() {
+            return Interjection::TurnEnded;
+        }
+        let pending = PendingInterjection { uuid, message_id };
+        if self.init_seen {
+            self.interjections.push(pending);
+            Interjection::Write(msg)
+        } else {
+            self.held_interjections.push((msg, pending));
+            Interjection::Held
+        }
+    }
+
+    /// 有没有已经写给 CLI、还没开始处理的插话：取消时要让 CLI 一起丢掉，否则它会接着为它们开新的一轮。
+    pub fn has_queued_interjections(&self) -> bool {
+        !self.interjections.is_empty()
     }
 
     /// 用户消息要开 turn（`send`）：没有 turn 在跑就开新 turn，返回 [`UserTurn::Write`]；CLI 自己开的一轮正在跑就暂存
@@ -676,6 +756,8 @@ impl Translator {
     pub fn mark_cancel_requested(&mut self) {
         if self.busy {
             self.cancel_requested = true;
+            // 还没写给 CLI 的插话不再写。daemon 在 turn 收尾时给它们标「送达不确定」
+            self.held_interjections.clear();
         }
     }
 
@@ -721,6 +803,7 @@ impl Translator {
                 }
             }
             Some("rate_limit_event") => self.on_rate_limit(v, &mut out),
+            Some("command_lifecycle") => self.on_command_lifecycle(v, &mut out),
             _ => {}
         }
         out
@@ -734,6 +817,9 @@ impl Translator {
         // 暂存的用户消息不会再有机会写进去了；后台任务随进程一起没了（daemon 在进程退出时自己清零）
         self.deferred = None;
         self.carry = None;
+        self.held_interjections.clear();
+        self.interjections.clear();
+        self.awaiting_interjection = None;
         self.agent_turn = false;
         self.bg_tasks.clear();
         // 任务随进程一起没了；daemon 在进程退出时给还没到终态的任务补 `cancelled` 快照
@@ -832,6 +918,7 @@ impl Translator {
     }
 
     fn on_init(&mut self, v: &Value, out: &mut Vec<Out>) {
+        self.account_switch_ask = false;
         // `init` 只在 CLI 开始处理一轮时发（第一条用户消息之前不发）。没有 turn 在跑却来了 init：CLI 自己开始了一轮
         // （后台任务结束后处理结果），它同样以 `result` 结束
         if !self.busy {
@@ -841,6 +928,20 @@ impl Translator {
             self.cancel_requested = false;
             self.reset_turn_tables();
             out.push(Out::Event(AgentEvent::TurnStarted));
+        }
+        self.init_seen = true;
+        self.awaiting_interjection = None;
+        let has = |cap: &str| v["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == cap));
+        let can_interject = INTERJECT_CAPABILITIES.into_iter().all(has);
+        self.can_interject = Some(can_interject);
+        for (msg, pending) in std::mem::take(&mut self.held_interjections) {
+            if can_interject {
+                self.interjections.push(pending);
+                out.push(Out::Reply(msg));
+            } else {
+                // 探测之后 CLI 换成了更老的版本：写进去就没法知道它什么时候被处理。daemon 在 turn 收尾时标「送达不确定」
+                tracing::warn!("claude: this CLI does not report message lifecycles, an interjection was dropped");
+            }
         }
         if let Some(m) = v.get("model").and_then(Value::as_str) {
             self.model = Some(m.to_string());
@@ -874,6 +975,32 @@ impl Translator {
             }
         }
         self.on_mcp_servers(v, out);
+    }
+
+    /// `command_lifecycle`：CLI 对每条带 `uuid` 的用户消息报 `queued` → `started` → `completed`，被丢掉的是 `cancelled`。
+    /// 只看我们登记过的插话；开 turn 的那条消息也有这些帧，忽略。
+    fn on_command_lifecycle(&mut self, v: &Value, out: &mut Vec<Out>) {
+        let Some(uuid) = v["command_uuid"].as_str() else { return };
+        let Some(at) = self.interjections.iter().position(|i| i.uuid == uuid) else { return };
+        match v["state"].as_str() {
+            None | Some("queued") => {}
+            Some("started" | "completed") => {
+                let read = self.interjections.remove(at);
+                self.awaiting_interjection = None;
+                out.push(Out::Event(AgentEvent::InterjectionRead { message_id: read.message_id }));
+            }
+            Some(_) => {
+                self.interjections.remove(at);
+                // 它是 CLI 接下来那一轮的唯一理由：没有它就不会再有 `result`，turn 在这里收尾
+                if self.interjections.is_empty() {
+                    if let Some(reason) = self.awaiting_interjection.take() {
+                        let reason = if self.cancel_requested { TurnDoneReason::Cancelled } else { reason };
+                        let usage = self.carry.take().unwrap_or_default();
+                        self.end_turn(reason, usage, out);
+                    }
+                }
+            }
+        }
     }
 
     /// 后台任务结束（`completed` / `failed` / `stopped` / `killed`）。只认我们标过 `background` 的调用：
@@ -1787,6 +1914,9 @@ impl Translator {
                 .unwrap_or_else(|| format!("Claude Code reported {subtype}"));
             let code = if self.rewinding && message.starts_with("No message found with message.uuid of:") {
                 "rewind_resume_rejected"
+            } else if self.asks_account_switch(&message) {
+                self.account_switch_ask = false;
+                process::ACCOUNT_SWITCH_REQUIRED
             } else {
                 code
             };
@@ -1841,12 +1971,29 @@ impl Translator {
                 self.carry = Some(usage);
                 self.advance_rewind_boundary();
                 self.reset_turn_tables();
+                self.init_seen = false;
                 out.push(Out::Write(msg));
                 return;
             }
             self.rewind_input = None;
             reason = TurnDoneReason::Cancelled;
         }
+        // 还有插话没进模型的上下文：CLI 接着为它单独跑一轮，那一轮的 `result` 才是这个 turn 的结束。回退点仍然是开 turn 的那条
+        // 消息，所以 `rewind_input`、`rewind_boundary` 和 `fork_message` 都留着。预算用完之后 CLI 不会再跑，照常收尾
+        if !self.interjections.is_empty() && reason != TurnDoneReason::Budget {
+            self.carry = Some(usage);
+            self.awaiting_interjection = Some(reason);
+            self.api_usage_limit = None;
+            return;
+        }
+        self.end_turn(reason, usage, out);
+    }
+
+    /// turn 收尾：记回退点，发 `TurnDone`。
+    fn end_turn(&mut self, reason: TurnDoneReason, usage: Usage, out: &mut Vec<Out>) {
+        self.held_interjections.clear();
+        self.interjections.clear();
+        self.awaiting_interjection = None;
         self.busy = false;
         self.agent_turn = false;
         self.cancel_requested = false;
@@ -1963,6 +2110,84 @@ impl Translator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn interjecting() -> Translator {
+        let mut t = Translator::new("/w", json!({}), Some("s".into()));
+        t.begin_turn();
+        t.feed(&json!({"type":"system","subtype":"init","session_id":"s","capabilities":INTERJECT_CAPABILITIES}));
+        assert!(matches!(t.submit_interjection(json!({}), "m1".into(), "u1".into()), Interjection::Write(_)));
+        t
+    }
+
+    fn round_ends(t: &mut Translator, input_tokens: u64) -> Vec<Out> {
+        t.feed(&json!({"type":"result","subtype":"success","usage":{"input_tokens":input_tokens}}))
+    }
+
+    fn message(t: &mut Translator, uuid: &str, state: &str) -> Vec<Out> {
+        t.feed(&json!({"type":"command_lifecycle","command_uuid":uuid,"state":state}))
+    }
+
+    fn done(out: &[Out]) -> Option<(TurnDoneReason, Option<u64>)> {
+        out.iter().find_map(|o| match o {
+            Out::Event(AgentEvent::Event(Event::TurnDone { reason, usage, .. })) => {
+                Some((*reason, usage.as_ref().and_then(|u| u.input_tokens)))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_turn_stays_open_while_an_interjection_is_waiting_for_its_own_round() {
+        let mut t = interjecting();
+        assert!(message(&mut t, "u1", "queued").is_empty());
+        assert!(round_ends(&mut t, 1).is_empty());
+        assert!(t.is_busy());
+        // 等待期间还能插话；CLI 先插进来的一轮（处理后台任务的结果）也不结束这个 turn
+        assert!(matches!(t.submit_interjection(json!({}), "m2".into(), "u2".into()), Interjection::Write(_)));
+        let init =
+            t.feed(&json!({"type":"system","subtype":"init","session_id":"s","capabilities":INTERJECT_CAPABILITIES}));
+        assert!(!init.iter().any(|o| matches!(o, Out::Event(AgentEvent::TurnStarted))));
+        assert!(round_ends(&mut t, 10).is_empty());
+        for (uuid, id) in [("u1", "m1"), ("u2", "m2")] {
+            let read = message(&mut t, uuid, "started");
+            assert_eq!(read, [Out::Event(AgentEvent::InterjectionRead { message_id: id.into() })]);
+            assert!(message(&mut t, uuid, "completed").is_empty());
+        }
+        assert_eq!(done(&round_ends(&mut t, 100)), Some((TurnDoneReason::Completed, Some(111))));
+        assert!(!t.is_busy());
+    }
+
+    #[test]
+    fn dropping_the_last_waiting_interjection_ends_the_turn() {
+        // 这一轮已经结束，取消赶在 CLI 为插话开下一轮之前：不会再有 `result`
+        let mut t = interjecting();
+        assert!(round_ends(&mut t, 7).is_empty());
+        t.mark_cancel_requested();
+        assert_eq!(done(&message(&mut t, "u1", "cancelled")), Some((TurnDoneReason::Cancelled, Some(7))));
+        assert!(!t.is_busy());
+
+        // 一轮还在跑的时候被丢掉：由那一轮的 `result` 收尾
+        let mut t = interjecting();
+        assert!(message(&mut t, "u1", "cancelled").is_empty());
+        assert!(!t.has_queued_interjections());
+        assert_eq!(done(&round_ends(&mut t, 7)), Some((TurnDoneReason::Completed, Some(7))));
+    }
+
+    #[test]
+    fn an_exhausted_budget_ends_the_turn_even_with_a_waiting_interjection() {
+        let mut t = interjecting();
+        let out = t.feed(&json!({"type":"result","subtype":"error_max_budget_usd","is_error":true}));
+        assert_eq!(done(&out).map(|(reason, _)| reason), Some(TurnDoneReason::Budget));
+        assert!(!t.has_queued_interjections());
+    }
+
+    #[test]
+    fn a_process_that_dies_forgets_waiting_interjections() {
+        let mut t = interjecting();
+        round_ends(&mut t, 1);
+        assert!(t.finish().died_mid_turn);
+        assert!(!t.has_queued_interjections());
+    }
 
     #[test]
     fn mirrored_workspace_tools_are_suppressed_including_subagents() {
@@ -2212,6 +2437,31 @@ mod tests {
         let mut other = frame(DENIED_SHELL);
         other["tool_name"] = json!("Bash");
         assert_eq!(notices(&t.feed(&other))[0].0, "permission_denied");
+    }
+
+    /// 只有续接中、`init` 之前的失败才可能是换了账号；之后的文字可能是模型写的，已经带了参数时也不会再是它。
+    #[test]
+    fn the_account_switch_refusal_is_only_recognized_before_init() {
+        let refusal = json!({"type":"result","subtype":"error_during_execution","is_error":true,
+            "errors":["add --allow-account-switch (same session)"]});
+        let code = |out: Vec<Out>| {
+            out.into_iter().find_map(|o| match o {
+                Out::Event(AgentEvent::Event(Event::Error { code, .. })) => Some(code),
+                _ => None,
+            })
+        };
+        let started = |ask: bool| {
+            let mut t = Translator::new("/w", json!({}), Some("s".into()));
+            t.set_account_switch_ask(ask);
+            t.submit_user_message(json!({}));
+            t
+        };
+        assert_eq!(code(started(true).feed(&refusal)).as_deref(), Some("account_switch_required"));
+        assert_eq!(code(started(false).feed(&refusal)).as_deref(), Some("agent_error"));
+        let mut t = started(true);
+        t.feed(&json!({"type":"system","subtype":"init","session_id":"s"}));
+        assert_eq!(code(t.feed(&refusal)).as_deref(), Some("agent_error"));
+        assert!(!t.asks_account_switch("--allow-account-switch"));
     }
 
     #[test]

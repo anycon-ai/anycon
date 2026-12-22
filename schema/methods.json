@@ -385,6 +385,24 @@
   },
   {
     "direction": "request",
+    "name": "session.allow_account_switch",
+    "params": "SessionIdParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "session.task_stop",
+    "params": "SessionTaskParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "session.task_output",
+    "params": "SessionTaskParams",
+    "result": "SessionTaskOutputResult"
+  },
+  {
+    "direction": "request",
     "name": "session.set_settings",
     "params": "SessionSetSettingsParams",
     "result": "SessionSetSettingsResult"

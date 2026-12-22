@@ -1,6 +1,8 @@
-// 镜像会话里「自动」模式被拒绝的说明：只在 autoUnavailable（镜像、会话在 auto、agent 的模式里已没有 auto）时给。
+// 镜像会话里「自动」模式被拒绝的说明：只在 autoUnavailable（镜像、会话在 auto、agent 的模式里已没有 auto）时给；
+// 换了登录账号、agent 不肯续接时的说明和「用现在的账号继续」。
 import { render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import type { ErrorBlock } from '../reducer'
 import { ErrorView } from './Messages'
@@ -35,5 +37,29 @@ describe('ErrorView for a rejected Auto mode', () => {
   it('does not appear for another error code', () => {
     render(<ErrorView block={error({ code: 'agent_error' })} autoUnavailable />)
     expect(screen.getByTestId('error-block')).not.toHaveTextContent('Auto mode is not available')
+  })
+})
+
+describe('ErrorView for a conversation from another account', () => {
+  const refused = error({ code: 'account_switch_required', message: 'To continue on the current sign-in, add --allow-account-switch' })
+
+  it('says what continuing shares, and offers it next to Retry', async () => {
+    const onRetry = vi.fn()
+    const onAllow = vi.fn()
+    render(<ErrorView block={refused} onRetry={onRetry} onAllowAccountSwitch={onAllow} />)
+    expect(screen.getByTestId('error-explained')).toHaveTextContent('the whole conversation, including files Claude has read, is shared with it')
+    await userEvent.click(screen.getByRole('button', { name: 'Use this account' }))
+    expect(onAllow).toHaveBeenCalledTimes(1)
+    expect(onRetry).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(onAllow).toHaveBeenCalledTimes(1)
+  })
+
+  it('has no such button for other errors, or where the turn cannot be retried', () => {
+    const { rerender } = render(<ErrorView block={error({ code: 'agent_exited' })} onRetry={() => {}} onAllowAccountSwitch={() => {}} />)
+    expect(screen.queryByTestId('error-allow-account')).toBeNull()
+    rerender(<ErrorView block={refused} onAllowAccountSwitch={() => {}} />)
+    expect(screen.queryByTestId('error-allow-account')).toBeNull()
   })
 })

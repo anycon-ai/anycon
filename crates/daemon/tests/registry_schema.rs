@@ -16,7 +16,8 @@ use anycon_daemon::judge::{JudgeReply, Usage};
 use anycon_daemon::testutil::{FakeHubLink, FakeJudgeBackend, TestClient, TestDaemon};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
 use anycon_protocol::{
-    DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, Event, NativeSession, SessionEvent, ToolCategory,
+    DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, Event, NativeSession, SessionEvent, TaskKind, TaskStatus,
+    ToolCategory,
 };
 use jsonschema::Validator;
 use serde_json::{json, Value};
@@ -370,6 +371,37 @@ async fn walk_session(w: &mut Walk<'_>) {
     )
     .await;
     wait_idle(w, &sid).await;
+    // ---- 单独停一个后台任务、读它的输出：任务由假 agent 报出来
+    let task = |status| {
+        AgentEvent::Event(Event::Task {
+            id: "walk-task".into(),
+            kind: TaskKind::Shell,
+            tool_id: None,
+            title: "npm run dev".into(),
+            status,
+            usage: None,
+            last_tool: None,
+            summary: None,
+            phases: vec![],
+            agents: vec![],
+        })
+    };
+    let handle = w.td.fake.last_handle();
+    handle.inject(task(TaskStatus::Running)).await;
+    let t = std::time::Instant::now();
+    loop {
+        let r = w.call(methods::SESSION_HISTORY, json!({ "session_id": sid, "limit": 200 })).await;
+        if r["events"].as_array().unwrap().iter().any(|e| e["event"]["type"] == "task") {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "the injected task never reached the history");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let of_task = json!({ "session_id": sid, "task_id": "walk-task" });
+    let r = w.call(methods::SESSION_TASK_OUTPUT, of_task.clone()).await;
+    assert_eq!(r["output"], "output of walk-task");
+    w.call(methods::SESSION_TASK_STOP, of_task).await;
+    handle.inject(task(TaskStatus::Cancelled)).await;
     let check = w.call(methods::SESSION_REWIND_CHECK, json!({ "session_id": sid, "message_id": "m2" })).await;
     assert_eq!(check["conversation"]["available"], true);
     assert_eq!(check["files"]["available"], true);
@@ -384,6 +416,8 @@ async fn walk_session(w: &mut Walk<'_>) {
     w.call(methods::SESSION_UNWATCH, json!({ "session_id": sid })).await;
     w.call(methods::SESSION_CANCEL, json!({ "session_id": sid })).await;
     w.call(methods::SESSION_RESTART, json!({ "session_id": sid })).await;
+    // 进程已经收掉：这时才有「下一次续接」可以确认
+    w.call(methods::SESSION_ALLOW_ACCOUNT_SWITCH, json!({ "session_id": sid })).await;
     w.call(methods::SESSION_SET_MARKS, json!({ "session_id": sid, "follow_up": true })).await;
     w.call(methods::SESSION_MARK_READ, json!({ "session_id": sid, "seq": 1 })).await;
     w.call(methods::SESSION_ARCHIVE, json!({ "session_id": sid })).await;
@@ -791,6 +825,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     w.call(methods::AGENT_LIST, json!({})).await;
     td.fake.fork_supported.store(true, std::sync::atomic::Ordering::SeqCst);
     td.fake.import_supported.store(true, std::sync::atomic::Ordering::SeqCst);
+    td.fake.task_control.store(true, std::sync::atomic::Ordering::SeqCst);
     w.call(methods::AGENT_LIST, json!({ "refresh": true })).await;
     w.call(methods::AGENT_DIAGNOSE, json!({ "id": "fake" })).await;
     w.call(methods::NODE_SET_AGENT_DEFAULTS, json!({ "agent": "fake", "mode": "yolo" })).await;

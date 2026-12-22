@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anycon_protocol::{
     AgentInfo, AttachmentRef, DiagnosticField, Event, ModelInfo, PermissionDetail, PermissionKind, PermissionOption,
-    SessionImportListResult, SessionSettings,
+    SessionImportListResult, SessionSettings, SessionTaskOutputResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -96,6 +96,9 @@ pub struct SpawnRequest {
     pub resume: Option<ResumeHandle>,
     /// 首次拉起时从这份 agent 会话快照分叉，与 resume 互斥。
     pub fork_from: Option<ResumeHandle>,
+    /// 用户刚刚确认过：这次续接可以把对话交给 agent 现在登录的账号（`Event::Error` 的 `account_switch_required`）。
+    /// 只对这一次拉起有效，不是设置。
+    pub allow_account_switch: bool,
     /// 探测结果（校验设置、取模型默认值用）。
     pub agent_info: Arc<AgentInfo>,
     /// 镜像运行的工作区。提供时，adapter 必须把所有文件和命令操作交给
@@ -681,6 +684,9 @@ pub trait Adapter: Send + Sync + 'static {
     }
 }
 
+/// [`AgentHandle::stop_task`] / [`AgentHandle::task_output`] 的返回值。
+pub type TaskReply<T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>;
+
 #[async_trait::async_trait]
 ///
 /// **不阻塞约定**：daemon 在等 `send` / `respond_permission` / `set_settings` / `cancel` 返回的期间**不读** `events()`。
@@ -704,6 +710,19 @@ pub trait AgentHandle: Send {
     /// 中断当前 turn，不杀进程。幂等。
     /// 镜像驱动在运行仍存活时会继续等待此操作，直到取消宽限期结束。
     async fn cancel(&mut self) -> Result<()>;
+
+    /// 停下一个后台任务（`Event::Task` 的 `id`），不影响正在跑的 turn 和别的任务。已经结束的任务也算成功。
+    /// `capabilities.task_control` 为 true 的 adapter 实现它和 [`AgentHandle::task_output`]。
+    ///
+    /// 返回的 future 不借用 handle：daemon 把它放到自己的任务里等，等回执期间照常收事件、处理取消。
+    fn stop_task(&self, _task_id: &str) -> TaskReply<()> {
+        Box::pin(std::future::ready(Err(AdapterError::Unsupported("this agent cannot stop a single task".into()))))
+    }
+
+    /// 读一个后台命令输出的结尾一段。没有输出可读的任务（子 agent、workflow）返回 `Unsupported`。
+    fn task_output(&self, _task_id: &str) -> TaskReply<SessionTaskOutputResult> {
+        Box::pin(std::future::ready(Err(AdapterError::Unsupported("this agent cannot read a task's output".into()))))
+    }
 
     /// 关闭进程（idle 超时、删除、daemon 退出）。先礼后兵：SIGINT → 5 秒 → SIGKILL。
     async fn shutdown(&mut self) -> Result<()>;

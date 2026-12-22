@@ -42,6 +42,7 @@ pub use profile::ANTIGRAVITY_ID;
 pub use registry::{registry_entry, registry_ids, validate_name, RegistryEntry, REGISTRY, RESERVED_NAMES};
 pub use workspace::{
     Mirror, PreflightReport, ISOLATION_ERROR as MIRROR_ISOLATION_ERROR, MODEL_REQUIRED as MIRROR_MODEL_REQUIRED,
+    UNCHECKED_ERROR as MIRROR_UNCHECKED_ERROR,
 };
 
 /// 一个 ACP agent。
@@ -169,10 +170,9 @@ impl Adapter for AcpAdapter {
             return Err(AdapterError::Spawn(format!("working directory does not exist: {}", req.cwd.display())));
         }
         let (pool, prompt) = if let Some(mirror) = mirrored {
-            let version = req.agent_info.version.as_deref().and_then(crate::common::parse_semver);
-            if let Some(check) = mirror.unsupported_check(req.config.command.as_deref(), version.as_ref()) {
-                tracing::warn!(agent = %self.id, check, "mirror launch check failed");
-                return Err(AdapterError::Unsupported("this ACP command or version does not support mirroring".into()));
+            if !mirror.supports(req.config.command.as_deref()) {
+                tracing::warn!(agent = %self.id, check = "command_override", "mirror launch check failed");
+                return Err(AdapterError::Unsupported("this ACP command does not support mirroring".into()));
             }
             // 单个运行独占进程，配置、cwd 和工作区 MCP 都不能与普通 ACP 会话共用。
             (Arc::new(conn::Pool::new()), Some(mirror.prepare(&req, &mut launch).await?))

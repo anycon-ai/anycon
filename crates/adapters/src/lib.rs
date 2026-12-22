@@ -85,6 +85,7 @@ mod tests {
                     config: AdapterConfig { enabled: true, ..Default::default() },
                     resume: None,
                     fork_from: None,
+                    allow_account_switch: false,
                     agent_info: Arc::new(info),
                     workspace: Some(WorkspaceBinding {
                         server: Default::default(),

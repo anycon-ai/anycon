@@ -203,6 +203,7 @@ impl Adapter for MockAdapter {
             resume: true,
             interrupt: true,
             interject: false,
+            task_control: false,
             attachments: crate::common::IMAGE_MIMES.iter().map(|m| m.to_string()).collect(),
             thinking_stream: true,
             usage: true,

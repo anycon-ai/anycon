@@ -59,6 +59,7 @@ async fn spawn_real(
         config: AdapterConfig { enabled: true, ..Default::default() },
         resume,
         fork_from: None,
+        allow_account_switch: false,
         agent_info: info,
     };
     adapter.spawn(req).await.expect("spawn real claude")
@@ -752,5 +753,141 @@ async fn real_workflow_and_mcp_elicitation() {
             eprintln!("cleaning up {}", dir.display());
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+}
+
+// ---------------------------------------------------------------- 插话
+
+#[tokio::test]
+#[ignore = "needs the real claude CLI and ANYCON_REAL_AGENT_TESTS=1"]
+async fn real_interjections_join_the_running_turn_and_are_dropped_by_cancel() {
+    if !enabled() {
+        eprintln!("skipped: set ANYCON_REAL_AGENT_TESTS=1");
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let cwd = project.path().canonicalize().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let adapter = ClaudeCodeAdapter::new();
+    let ctx = ProbeContext {
+        env: Arc::new(real_env()),
+        config: AdapterConfig { enabled: true, ..Default::default() },
+        deadline: Duration::from_secs(60),
+        cheap: false,
+        previous: None,
+        scratch_dir: scratch.path().to_path_buf(),
+    };
+    let info = Arc::new(adapter.probe(&ctx).await);
+    assert!(info.capabilities.interject, "this test needs a CLI that reports message lifecycles");
+    let settings = SessionSettings {
+        model: Some("claude-haiku-5-5".into()),
+        thinking: Some("low".into()),
+        mode: Some("bypassPermissions".into()),
+        ..Default::default()
+    };
+    let mut h = spawn_real(&adapter, info, &cwd, settings, None).await;
+    let say = |id: &str, text: &str, interject: bool| UserInput { message_id: id.into(), interject, ..input(text) };
+    let long = Duration::from_secs(120);
+    let is_call = |e: &AgentEvent| matches!(e, AgentEvent::Event(Event::ToolCall { .. }));
+
+    // 工具在跑的时候插话：并进这一轮，模型下一步就看到
+    h.send(say(
+        "first",
+        "Run `sleep 4; echo one` with Bash in the foreground. Then reply DONE plus any extra word I give you.",
+        false,
+    ))
+    .await
+    .unwrap();
+    let mut evs = tokio::time::timeout(long, collect_until(&mut h, is_call)).await.expect("a tool call");
+    h.send(say("extra", "The extra word is PINEAPPLE.", true)).await.unwrap();
+    evs.extend(tokio::time::timeout(long, collect_until(&mut h, is_turn_done)).await.expect("the end of the turn"));
+    eprintln!("interjected turn: {:?}", names(&evs));
+    assert!(names(&evs).contains(&"INTERJECTION_READ:extra".to_string()));
+    assert!(text_of(&evs).contains("PINEAPPLE"), "{}", text_of(&evs));
+
+    // 取消：还在排队的插话一起丢掉，不会再冒出一轮
+    h.send(say("second", "Run `sleep 30` with Bash in the foreground, then reply DONE.", false)).await.unwrap();
+    tokio::time::timeout(long, collect_until(&mut h, is_call)).await.expect("a tool call");
+    h.send(say("dropped", "Reply with the word MANGO.", true)).await.unwrap();
+    h.cancel().await.unwrap();
+    let evs = tokio::time::timeout(long, collect_until(&mut h, is_turn_done)).await.expect("the end of the turn");
+    eprintln!("cancelled turn: {:?}", names(&evs));
+    assert!(matches!(evs.last(), Some(AgentEvent::Event(Event::TurnDone { reason: TurnDoneReason::Cancelled, .. }))));
+    assert!(!names(&evs).contains(&"INTERJECTION_READ:dropped".to_string()));
+    let quiet = tokio::time::timeout(Duration::from_secs(4), h.events().recv()).await;
+    assert!(quiet.is_err(), "nothing runs after the cancelled turn: {quiet:?}");
+    assert!(!h.is_busy());
+
+    h.shutdown().await.unwrap();
+    let _ = collect_until(&mut h, is_exited).await;
+    if let Some(dir) = encoded_project_dir(&cwd) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// ---------------------------------------------------------------- 单独停一个后台任务、读输出
+
+#[tokio::test]
+#[ignore = "needs the real claude CLI and ANYCON_REAL_AGENT_TESTS=1"]
+async fn real_background_command_output_can_be_read_and_the_command_stopped() {
+    if !enabled() {
+        eprintln!("skipped: set ANYCON_REAL_AGENT_TESTS=1");
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let cwd = project.path().canonicalize().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let adapter = ClaudeCodeAdapter::new();
+    let ctx = ProbeContext {
+        env: Arc::new(real_env()),
+        config: AdapterConfig { enabled: true, ..Default::default() },
+        deadline: Duration::from_secs(60),
+        cheap: false,
+        previous: None,
+        scratch_dir: scratch.path().to_path_buf(),
+    };
+    let info = Arc::new(adapter.probe(&ctx).await);
+    assert!(info.capabilities.task_control, "this test needs a CLI with task control requests");
+    let settings = SessionSettings {
+        model: Some("claude-haiku-5-5".into()),
+        thinking: Some("low".into()),
+        mode: Some("bypassPermissions".into()),
+        ..Default::default()
+    };
+    let mut h = spawn_real(&adapter, info, &cwd, settings, None).await;
+    let long = Duration::from_secs(120);
+    h.send(input(
+        "Use Bash with run_in_background=true to run exactly: for i in $(seq 1 300); do echo tick-$i; sleep 1; done\n\
+         Do not read its output and do not wait for it. Then reply DONE.",
+    ))
+    .await
+    .unwrap();
+    let evs = tokio::time::timeout(long, collect_until(&mut h, is_turn_done)).await.expect("the end of the turn");
+    let id = evs
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::Event(Event::Task { id, kind: TaskKind::Shell, status: TaskStatus::Running, .. }) => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no running background command: {:?}", names(&evs)));
+
+    let out = h.task_output(&id).await.unwrap();
+    assert!(out.output.contains("tick-1"), "{out:?}");
+    assert!(!out.truncated && out.total_bytes == out.output.len() as u64, "{out:?}");
+    h.stop_task(&id).await.unwrap();
+    let ended = |e: &AgentEvent| matches!(e, AgentEvent::Event(Event::Task { id: t, status, .. }) if *t == id && *status != TaskStatus::Running);
+    let evs = tokio::time::timeout(Duration::from_secs(20), collect_until(&mut h, ended)).await.expect("it ends");
+    eprintln!("after the stop: {:?}", evs.last());
+    // 停下之后输出还在，而且不再增长
+    let first = h.task_output(&id).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(h.task_output(&id).await.unwrap(), first);
+
+    h.shutdown().await.unwrap();
+    let _ = collect_until(&mut h, is_exited).await;
+    if let Some(dir) = encoded_project_dir(&cwd) {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

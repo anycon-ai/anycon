@@ -254,6 +254,7 @@ impl Sessions {
                 config,
                 resume: Some(target.resume.clone()),
                 fork_from: None,
+                allow_account_switch: false,
                 agent_info: info,
             };
             // 和复制 scratch 互斥的操作也必须等文件恢复结束。worktree 操作另看 wt_busy。

@@ -43,6 +43,10 @@ pub const MIN_CLI_VERSION: &str = "2.1.0";
 pub const MIN_MIRROR_VERSION: &str = "2.1.332";
 /// 实测过 auto 模式审查器（`--permission-mode=auto` 的分类器、`permission_denied` 帧）的最早版本。
 pub const MIN_MIRROR_REVIEWER_VERSION: &str = "2.1.333";
+/// 实测过插话的最早版本：`init.capabilities` 带 `msg_lifecycle_v1` 和 `interrupt_cancel_queued_v1`。
+pub const MIN_INTERJECT_VERSION: &str = "2.1.332";
+/// 实测过单独停任务、读后台命令输出（`stop_task` / `get_task_output`）的最早版本。
+pub const MIN_TASK_CONTROL_VERSION: &str = "2.1.332";
 pub const INSTALL_HINT: &str = "npm install -g @anthropic-ai/claude-code";
 pub const UPGRADE_HINT: &str = "claude update";
 pub const LOGIN_HINT: &str = "run `claude` on the machine to log in";
@@ -240,8 +244,9 @@ pub fn capabilities() -> AgentCapabilities {
     AgentCapabilities {
         resume: true,
         interrupt: true,
-        // stream-json 里 turn 进行中收到的用户消息会排到下一个 turn。
+        // 这两项看 CLI 的版本，`run_probe` 里填
         interject: false,
+        task_control: false,
         // 图片：adapter 读 daemon 落盘的文件，转 base64 放进 stream-json 用户消息的 `image` block（ADR-35）
         attachments: crate::common::IMAGE_MIMES.iter().map(|m| m.to_string()).collect(),
         thinking_stream: true,
@@ -484,6 +489,8 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &CliModelsMemo
     info.modes = modes();
     info.options = options(&info.models);
     info.capabilities = capabilities();
+    info.capabilities.interject = version.as_ref().is_some_and(|v| version_at_least(v, MIN_INTERJECT_VERSION));
+    info.capabilities.task_control = version.as_ref().is_some_and(|v| version_at_least(v, MIN_TASK_CONTROL_VERSION));
     // 镜像运行只启动可执行文件，配置中的命令前缀参数不会传给它。
     info.capabilities.mirrorable =
         crate::common::workspace::mirrorable(&resolution, version.as_ref(), MIN_MIRROR_VERSION);

@@ -16,12 +16,14 @@ use serde_json::{json, Value};
 use toml_edit::{value, Array, DocumentMut, Item, Table};
 
 use super::rpc::{Incoming, RpcClient, RpcFailure};
-use crate::common::{version_at_least, JsonlChild};
+use crate::common::JsonlChild;
 
 pub const HOME_DIR: &str = "codex-home";
 pub(super) const HOME_ENV: &str = "CODEX_HOME";
 pub(super) const SERVER: &str = "workspace";
 pub const UNSUPPORTED_MIRROR: &str = "This version of Codex cannot be mirrored";
+/// 等工作区 server 就绪的上限。比握手的 30 秒短，超时的时候报出来的是 Codex 的原因。
+const SERVER_STARTUP_SECS: i64 = 20;
 const AUTH: &str = "auth.json";
 const CONFIG: &str = "config.toml";
 const FEATURES: &[(&str, bool)] = &[
@@ -32,6 +34,10 @@ const FEATURES: &[(&str, bool)] = &[
     ("skill_search", false),
     ("skill_catalog_deltas", false),
 ];
+/// 上游连功能一起删掉的开关：注册表里标 `removed` 或者已经没有这一项都行，还在用的版本照样要求关掉。
+/// 别的开关变成 `removed` 可能是功能转成了常开、关不掉，要先核对上游源码再加进来。
+/// `skill_search` 是影子排序和埋点，0.179 里已经删除。
+const RETIRED_FEATURES: &[&str] = &["skill_search"];
 const PATH_OVERRIDES: &[&str] = &[
     "CODEX_SQLITE_HOME",
     "CODEX_ROLLOUT_TRACE_ROOT",
@@ -90,38 +96,6 @@ pub(super) fn launch_env(env: &mut HashMap<String, String>, home: &Path, server:
 
 fn unsupported() -> AdapterError {
     AdapterError::UnsupportedVersion(UNSUPPORTED_MIRROR.into())
-}
-
-pub(super) fn verify_version(initialized: &Value) -> Result<()> {
-    // 探测结果可能缓存了更新前的版本。0.171 的 userAgent 以「客户端名/Codex 版本」开头。
-    let version = initialized["userAgent"]
-        .as_str()
-        .and_then(|agent| agent.split_ascii_whitespace().next())
-        .and_then(|prefix| prefix.rsplit_once('/'))
-        .and_then(|(_, version)| semver::Version::parse(version).ok());
-    let Some(version) = version else {
-        tracing::warn!(
-            agent = super::ID,
-            check = "version",
-            reason = "missing_or_invalid",
-            "mirror verification failed"
-        );
-        return Err(unsupported());
-    };
-    if !super::probe::tested_mirror_release(&version) || !version_at_least(&version, super::probe::MIN_MIRROR_VERSION) {
-        tracing::warn!(
-            agent = super::ID,
-            check = "version",
-            reason = "unsupported",
-            major = version.major,
-            minor = version.minor,
-            patch = version.patch,
-            prerelease = !version.pre.is_empty(),
-            "mirror verification failed"
-        );
-        return Err(unsupported());
-    }
-    Ok(())
 }
 
 pub(super) async fn verify_config(
@@ -206,6 +180,7 @@ fn verify_config_values(config: &Value, server: &WorkspaceServer) -> std::result
         ("mcp_servers.workspace.env_vars", workspace["env_vars"] == json!(env_var_names(server))),
         ("mcp_servers.workspace.env", workspace["env"].is_null()),
         ("mcp_servers.workspace.default_tools_approval_mode", workspace["default_tools_approval_mode"] == "approve"),
+        ("mcp_servers.workspace.required", workspace["required"] == true),
     ] {
         if !matches {
             return Err(Mismatch::Field(check));
@@ -224,15 +199,21 @@ fn verify_feature_list(data: &Value) -> std::result::Result<(), Mismatch> {
     let features = data.as_array().ok_or(Mismatch::Field("data"))?;
     for &(name, enabled) in FEATURES {
         let mut named = features.iter().filter(|feature| feature["name"] == name);
+        let retired = RETIRED_FEATURES.contains(&name);
         let Some(first) = named.next() else {
+            if retired {
+                continue;
+            }
             return Err(Mismatch::Feature { name, actual: None, reason: "missing" });
         };
         let mut matching = std::iter::once(first).chain(named).filter(|feature| feature["enabled"] == enabled);
         let Some(first_match) = matching.next() else {
             return Err(Mismatch::Feature { name, actual: first["enabled"].as_bool(), reason: "enabled" });
         };
-        if !std::iter::once(first_match).chain(matching).any(|feature| {
-            matches!(feature["stage"].as_str(), Some("stable" | "underDevelopment" | "experimental" | "beta"))
+        if !std::iter::once(first_match).chain(matching).any(|feature| match feature["stage"].as_str() {
+            Some("stable" | "underDevelopment" | "experimental" | "beta") => true,
+            Some("removed") => retired,
+            _ => false,
         }) {
             return Err(Mismatch::Feature { name, actual: Some(enabled), reason: "stage" });
         }
@@ -330,6 +311,9 @@ fn config(user_home: Option<&Path>, server: &WorkspaceServer) -> DocumentMut {
     mcp["command"] = value(server.command.to_string_lossy().into_owned());
     mcp["args"] = value(server.args.iter().map(String::as_str).collect::<Array>());
     mcp["default_tools_approval_mode"] = value("approve");
+    // 不设这一项时，server 没赶在第一次请求模型之前就绪，Codex 不会等它，那一轮就没有工作区工具。
+    mcp["required"] = value(true);
+    mcp["startup_timeout_sec"] = value(SERVER_STARTUP_SECS);
     mcp["env_vars"] = value(env_var_names(server).into_iter().collect::<Array>());
     let mut servers = Table::new();
     servers.set_implicit(true);
@@ -529,7 +513,7 @@ mod tests {
             "web_search": "disabled", "project_root_markers": [], "project_doc_max_bytes": 0,
             "skills": {"include_instructions": false, "bundled": {"enabled": false}},
             "mcp_servers": {"workspace": {"enabled": true, "command": "anycon", "args": ["workspace-mcp"],
-                "env_vars": [], "default_tools_approval_mode": "approve"}},
+                "env_vars": [], "default_tools_approval_mode": "approve", "required": true}},
             "features": FEATURES.iter().map(|&(name, enabled)| (name.to_owned(), json!(enabled))).collect::<serde_json::Map<_, _>>(),
         });
         assert_eq!(verify_config_values(&config, &server), Ok(()));
@@ -562,12 +546,25 @@ mod tests {
             Err(Mismatch::Feature { name: "shell_tool", actual: Some(true), reason: "enabled" })
         );
 
-        let mut list = features;
+        let mut list = features.clone();
         list[0]["stage"] = json!("removed");
         assert_eq!(
             verify_feature_list(&json!(list)),
             Err(Mismatch::Feature { name: "shell_tool", actual: Some(false), reason: "stage" })
         );
+
+        // 0.179 的样子：`skill_search` 的功能删掉了，开关标 `removed`；以后连这一项都没有也行，但不能是开着的
+        let at = FEATURES.iter().position(|&(name, _)| name == "skill_search").unwrap();
+        let mut list = features;
+        list[at]["stage"] = json!("removed");
+        assert_eq!(verify_feature_list(&json!(list)), Ok(()));
+        list[at]["enabled"] = json!(true);
+        assert_eq!(
+            verify_feature_list(&json!(list)),
+            Err(Mismatch::Feature { name: "skill_search", actual: Some(true), reason: "enabled" })
+        );
+        list.remove(at);
+        assert_eq!(verify_feature_list(&json!(list)), Ok(()));
     }
 
     fn no_link(_: &Path, _: &Path) -> io::Result<()> {

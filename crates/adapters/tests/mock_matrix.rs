@@ -43,6 +43,7 @@ fn request(info: Arc<AgentInfo>, settings: SessionSettings, resume: Option<Resum
         config: AdapterConfig { enabled: true, ..Default::default() },
         resume,
         fork_from: None,
+        allow_account_switch: false,
         agent_info: info,
     }
 }

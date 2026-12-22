@@ -31,7 +31,7 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
        --model=<m> [--effort=<e>] --permission-mode=<mode> [--dangerously-skip-permissions]
        [--append-system-prompt=S] [--max-turns=N] [--max-budget-usd=X]
        [--settings={"fastMode":true,"permissions":{"blockWritesOutsideWorkingDirectories":true}}]
-       (--resume=<agent_session_id> | --session-id=<新 uuid>)
+       (--resume=<agent_session_id> [--allow-account-switch] | --session-id=<新 uuid>)
 ```
 
 cwd = `req.cwd`；环境 = `req.env` **原样**（剔除 `ENV_STRIP` 即 `CLAUDECODE` 等「嵌套会话」标记现在只由 daemon 的 `env.rs` 做一次，adapter 不再剔；
@@ -112,7 +112,7 @@ stdin 上的用户消息，**没有附件时**和以前完全一样（`content` 
 ```
 
 - 校验在改任何状态**之前**做（出错没有半截的 turn，下一条正常消息仍是同一个 turn 计数）：`attachments` 与 `attachment_paths` 数量不一致 → `Protocol`；mime 不在上面四种里 → `Unsupported`；文件读不了（不存在、是目录、权限）→ `Io`（保留 `ErrorKind`，信息里带附件名，不带路径；路径写在 `tracing` 的 warn 里），绝不 panic。
-- `interject = true` 照旧 `Unsupported`（带不带图都是），turn 进行中收到的消息也是 `Unsupported`，两种情况都不读文件。
+- 插话（`interject = true`）同样带图。没有可插的 turn 时返回 `TurnEnded`；turn 进行中收到不带 `interject` 的消息是 `Unsupported`；两种情况都不读文件。
 - **一行可能有好几 MiB**（base64 比原文件大 1/3）：stdin 这一侧没有行长限制（`JsonlChild` 的写任务对整行 `write_all`），只有 **stdout** 单行有 8 MiB 上限。用例 `a_multi_mib_image_goes_through_stdin_in_one_line`（6 MiB 文件 → 8 MiB 的一行，fake 收到后字节完全一致）。一条输入里的图片 base64 合计超过 30 MiB（`MAX_IMAGES_BASE64`，按文件大小算、先于读内容）→ `Unsupported`，不写 stdin：Anthropic 的请求体上限是 32 MB，超了的图一旦进了 Claude Code 的会话历史，之后每个 turn 都会带着它失败。上游还有两层（ADR-35「2026-10 修订」）：daemon 每个附件默认 ≤ 10 MiB、每条消息合计 ≤ 20 MiB、积压合并成一个 turn 时附件累计超过 20 个或 20 MiB 就分到下一个 turn；Web 把图缩到长边 ≤ 2 000 px（一次请求里超过 20 张图时 Anthropic 要求每张 ≤ 2 000 px）、单张通常 ≤ 1.5 MiB、一条消息合计 ≤ 15 MiB。
 - **已知限制**：图进了 Claude Code 的会话历史之后，每个 turn 都会随历史重发。一个会话里累计的图很多时（按单张约 1 MiB 算几十张），整段历史可能超过请求体上限，之后的 turn 失败，只能新开会话——这一点 anycon 控制不了（Claude Code 自己的压缩 / 裁剪策略决定）。
 - **不开 `--replay-user-messages`**，所以 CLI 不会把用户消息（连同 base64）再从 stdout 回显出来；就算回显，`translate` 的 `on_user` 也只处理 `tool_result` block，`image` / `text` 一概跳过，不会变成事件。
@@ -316,7 +316,7 @@ MCP server 在工具调用中途可以向用户要输入（`elicitation/create`�
 
 ## 取消、改设置、关闭
 
-- `cancel`：发 `control_request interrupt`（实测回执 `{still_queued: []}`），**3 秒内没有 `result` 就补 SIGINT**。实测的 interrupt 结果：一条 `user` 消息 `[Request interrupted by user]`，随后 `result { subtype: error_during_execution, is_error: true, terminal_reason: aborted_streaming }`，用量和费用都是 0；进程不退出，之后还能继续发消息。我们据此发 `TurnDone { reason: cancelled }`。SIGINT 兜底若让进程退了，补一个 cancelled 的 `TurnDone` 再 `Exited`（不带错误）。
+- `cancel`：发 `control_request interrupt`（实测回执 `{still_queued: []}`；有插话在排队时带 `cancel_queued: true`，见「插话」），**3 秒内没有 `result` 就补 SIGINT**。实测的 interrupt 结果：一条 `user` 消息 `[Request interrupted by user]`，随后 `result { subtype: error_during_execution, is_error: true, terminal_reason: aborted_streaming }`，用量和费用都是 0；进程不退出，之后还能继续发消息。我们据此发 `TurnDone { reason: cancelled }`。SIGINT 兜底若让进程退了，补一个 cancelled 的 `TurnDone` 再 `Exited`（不带错误）。
 - `set_settings(settings)`：**`settings` 是完整的目标设置**（daemon 一直传合并后的整份设置，不是增量），没给的字段 = 清除、回到 `config.default_*` / `AgentInfo` 默认（或「没有」）：
   `model: None` → `set_model` 回默认模型（没有任何默认可回就发 `model: null`，让 CLI 用它自己的默认）；`thinking: None` → 配置默认 / 模型默认；`mode: None` → 配置默认 / `default`；
   `system_prompt_append` / `max_turns` / `max_budget_usd` 为 `None`、`options.fast_mode` / `options.block_outside_writes` / `options.no_push` / `options.chrome` / `options.advisor_model` 缺省、`env` 为空 → 清除（`restart_required`）。步骤：
@@ -331,10 +331,43 @@ MCP server 在工具调用中途可以向用户要输入（`elicitation/create`�
   所以读任务只管读、分类、处理回执，事件进一个**不限长的内部队列**，由另一个任务往有界的 `events()` 通道（256）里送。旧实现读任务自己 `send().await` 有界通道，
   输出密集时通道一满就读不到回执，`set_settings` 要等到 15 秒超时（`cancel` 不等回执，不受影响）。用例：`claude_process.rs::control_requests_are_not_blocked_by_thousands_of_unread_events`、
   `cancel_under_a_flood_still_ends_with_a_cancelled_turn`（fake 输出 5000 条 delta、测试不读事件）。
-- **插话**：`capabilities.interject = false`，`UserInput.interject = true` 一律 `Unsupported`（也绝不借此开新 turn）；turn 进行中收到 `interject = false` 的消息同样 `Unsupported`（daemon 自己排队），只有 CLI 自己开的那一轮例外：消息暂存到这一轮结束（见「后台任务与 CLI 自己开的 turn」）。
+- **turn 进行中收到 `interject = false` 的消息**：`Unsupported`（daemon 自己排队），只有 CLI 自己开的那一轮例外：消息暂存到这一轮结束（见「后台任务与 CLI 自己开的 turn」）。`interject = true` 见下面「插话」。
 - `shutdown`：关 stdin → 等 300 ms → SIGINT → 5 秒 → SIGKILL（进程组）；claude 退出后残留在进程组里的进程也会被清掉。实测关 stdin 后有时 100 ms 内就退出，有时 1.5 秒还没退，所以需要后面两步。进行中的 turn 会先补 `TurnDone(cancelled)`。`Exited.error` 只在非预期退出时有值，带 stderr 末尾；预期内（我们要求关闭 / 取消）为空。turn 中途非预期退出会在 `Exited` 之前发一个 `Error { code: agent_exited, recoverable: true }`。
 - 句柄不经 `shutdown` 被丢弃时（`Drop`）会关 stdin 并对整个进程组 SIGKILL，不留孤儿。
 - `--resume` 一个不存在的会话：stderr `No conversation found with session ID: …`，stdout 一条 `error_during_execution` 的 `result`，退出码 1；对应 `Error` + `Exited{code: 1, error: …stderr…}`。第一次 `--session-id` 拉起就在启动阶段退出的会话（2.1.325 实测：`--advisor=<无效模型>` 退出码 1）没有写下任何对话，之后 `--resume` 同一个 id 就是这个错误，所以靠 `launch_args.conversation_started` 避开（见上面「`launch_args` 不参与解析」）。
+
+## 插话
+
+`capabilities.interject` 从 CLI 2.1.332 起为 true（`MIN_INTERJECT_VERSION`）。turn 进行中直接把用户消息写进 stdin，每条带自己的 `uuid`。
+
+**实测**（2.1.332、2.1.345、2.1.354 行为一致，haiku 5.5，2026-12-22）：
+
+- CLI 对每条带 `uuid` 的用户消息发 `{"type":"command_lifecycle","command_uuid":<uuid>,"state":"queued" | "started" | "completed" | "cancelled"}`。`init.capabilities` 里有 `msg_lifecycle_v1` 和 `interrupt_cancel_queued_v1`（`initialize` 的回执里没有这两项）。
+- 模型还有下一步时，消息在工具结果之后、下一次请求模型之前并进当前这一轮，这时发 `started`。adapter 据此发 `InterjectionRead`。
+- 模型已经在写最后的回答时并不进去：先来这一轮的 `result`，然后是这条消息的 `started`、新的 `init` 和第二个 `result`。`result.queued_turn_count` 这时仍是 0，不能用它判断后面还有没有一轮。
+- 不带 `cancel_queued` 的 `interrupt` 只停下当前这一轮，排队的消息接着自己跑一轮。带上它，排队的消息先收到 `cancelled`，然后是回执 `{"still_queued":[],"cancelled":[<uuid>]}` 和被打断的 `result`。
+
+**做法**：
+
+- 没有进行中的 turn、取消已经发出、或者有一条暂存的用户消息时，`send` 返回 `TurnEnded`，daemon 把消息放回队列。绝不借插话开新 turn。
+- 这一轮的 `init` 之前收到的插话先留在 adapter 里，`init` 到了再写：更早写进去的消息会和开 turn 的那条排在一起，各跑各的一轮。
+- `result` 到了还有没 `started` 的插话：不发 `TurnDone`，等 CLI 为它跑的那一轮结束，几轮的用量加在一起报。回退点仍是开 turn 的那条消息，插话没有自己的回退点。预算用完（`error_max_budget_usd`）的除外，照常收尾。
+- 取消时只在有插话排队的情况下带 `cancel_queued`：开 turn 的那条消息还没开始处理时带上它，那条消息会被直接丢掉，不会有 `result`。
+- 探测之后 CLI 被换成更老的版本：`init` 没报这两项能力，之前收到的插话丢弃（daemon 在 turn 收尾时标「送达不确定」），之后的返回 `TurnEnded`。
+
+## 单独停一个后台任务、读输出
+
+`capabilities.task_control` 从 CLI 2.1.332 起为 true（`MIN_TASK_CONTROL_VERSION`）。两个控制请求都不用先声明什么。
+
+**实测**（2.1.332、2.1.345、2.1.354 行为一致，haiku 5.5，2026-12-22）：
+
+| 请求 | 回执 |
+|---|---|
+| `{"subtype":"stop_task","task_id":…}` | 成功 `{}`。**不认识的 id 也回成功**，所以任务在不在由 daemon 自己的任务表判断 |
+| `{"subtype":"get_task_output","task_id":…}` | `{"output","total_bytes","truncated"}`：最后 8 KiB 原文，带终端控制序列；命令在跑时和结束之后都能读。子 agent 和 workflow 回错误 `get_task_output: no shell or Monitor task with that task_id in this session`，adapter 转成 `Unsupported` |
+
+- 停下后台命令之后 CLI 不会自己再跑一轮；空闲时停下后台子 agent，CLI 会接着自己跑一轮（没有 turn 时的 `system/init`，照常变成 `TurnStarted`）。
+- `initialize` 里的 `perTaskStopAffordance` 我们**不声明**。没有声明时，`interrupt` 把后台子 agent 一起停掉，之后没有别的动静；声明之后，子 agent 在 `interrupt` 之后继续跑，要另外发 `stop_task`，而且停下它又会让 CLI 自己再跑一轮。「取消」要能停下整个会话（理由见 [daemon.md § 7.6](../../../../docs/spec/daemon.md#76-取消)）。
 
 ## `initialize` 控制请求
 
@@ -382,6 +415,8 @@ adapter 还没有用到下面这些，记下来给以后的改动用：
 
 ## 未验证 / 假设
 
+- **换了登录账号之后的拒绝**（`--allow-account-switch`，2.1.341 的更新日志写着逐步放开）：在这台机器上没有触发过，参数和提示的文字取自 2.1.354 的二进制。它写在 `result` 里还是只写 stderr 不清楚，两种都认（`Translator::asks_account_switch`、`read_loop` 的收尾）；`SDKStartupFailureReason` 里没有对应的值。CLI 换了说法就认不出来，退回普通的 `agent_error` / `agent_exited`。续接之后会不会再问一次也没有验证。
+
 - 内置表里 4.6 系列的 `off` 与 `MAX_THINKING_TOKENS=0`、各模型的 `min_cli_version`（目前都是 2.1.0，机制已就位）。
 - Bash 工具的**默认**超时（2 分钟）到了之后命令转到后台继续跑（2.1.311 的更新日志）：结果里有没有 `backgroundTaskId` 没有实测。显式给了 `timeout` 的（2.1.316 实测 `timeout: 2000`）是被杀掉，结果 `Exit code 143\nCommand timed out after 2s`，不转后台。
 - 多选题的 `", "` 连接。
@@ -397,6 +432,7 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
 ```
 
 `real_probe_is_ready`（不花 token）、`real_pong_permission_cancel_and_resume`（haiku 5.5、low，4 个很短的 turn，约几美分）和 `real_image_attachment_is_understood`（haiku 5.5、low，1 个带图的 turn，约一美分以内；只跑它：`ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters --test real_claude -- --ignored real_image --nocapture`）。2026-10-11 本机结果（下面是前两个用例；图片用例 `real_image_attachment_is_understood` 通过的标准：输出里 `image turn events` 一行的 `text=` 含 `red`，`image turn done` 一行是 `reason=Completed`）：
+`real_interjections_join_the_running_turn_and_are_dropped_by_cancel`（haiku 5.5、low，2 个 turn）和 `real_background_command_output_can_be_read_and_the_command_stopped`（haiku 5.5、low，1 个 turn，另外真的在后台跑一个命令）需要 CLI 2.1.332 以上。
 
 - 探测 Ready：2.1.293，路径 `~/.nvm/…/bin/claude`，认证 `claude.ai`，14 个模型。
 - pong：`reply with the single word pong` → `text_delta "pong"`、`turn_done completed`，usage `in 2 / out 4 / cache_read 11946 / cache_write 9942`，cost ≈ 0.0021；无思考事件（low）。测试自己按 daemon 的做法剔除 `CLAUDECODE` 等标记（adapter 不再剔）。
@@ -414,8 +450,10 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
   对照：resume 时 settings 仍带值 → argv 有值，取的是 settings 的而不是 launch_args 的）和 `resume_passes_resume_flag_and_keeps_session_id`。
 - 图片附件：`input.rs` 的单元测试（消息形状、读文件、各种坏输入）；`claude_process.rs` 的 `plain_text_messages_keep_the_string_content`、
   `images_go_into_the_stdin_message_as_content_blocks_images_first`、`an_image_only_message_has_no_text_block`、`a_multi_mib_image_goes_through_stdin_in_one_line`、
-  `bad_attachments_are_refused_before_anything_is_sent`、`interjecting_with_images_is_still_unsupported`（fake 把收到的 stdin 行记进日志，测试对照形状和 base64）；
+  `bad_attachments_are_refused_before_anything_is_sent`、`interjections_carry_images_and_a_plain_send_is_refused_during_a_turn`（fake 把收到的 stdin 行记进日志，测试对照形状和 base64）；
   `claude_translate.rs` 的 `echoed_user_messages_with_images_never_become_events`、`tool_result_images_are_replaced_by_a_placeholder_in_the_event`；`claude_probe.rs` 断言 `capabilities.attachments`。
+- 插话：`translate.rs` 的单元测试；`claude_process.rs` 的 `an_interjection_*`、`cancelling_also_drops_the_interjections_claude_has_not_taken`、`a_cli_without_message_lifecycles_takes_no_interjections`
+  （fake-claude 的 `FAKE_CLAUDE_LIFECYCLE=1` 模拟 `command_lifecycle`，fixture 里的 `__FOLD__` 表示排队的消息在这里并进当前这一轮）；真实 CLI 用例 `real_interjections_join_the_running_turn_and_are_dropped_by_cancel`（haiku 5.5，2 个很短的 turn）。
 - Task / Activity / Notice / 上下文用量 / elicitation（`claude_translate.rs`）：`real_recording_workflow`、`real_recording_workflow_that_fails`（`real_workflow*.jsonl`，整条回放，逐条核对快照）、
   `workflow_agents_are_mapped_state_by_state_and_merged_across_frames`（各种 `state`、乱序、缺 `workflow_phase`、没带 `workflow_progress` 的帧、终态后的帧、终态不一致的通知）、`task_kinds_titles_and_sources`、
   `subagent_progress_carries_usage_last_tool_and_summary`、`foreground_tasks_only_get_snapshots_once_they_move_to_the_background`、`a_resumed_task_starts_over_and_late_frames_of_the_previous_run_are_ignored`、`only_the_latest_finished_tasks_are_remembered`；

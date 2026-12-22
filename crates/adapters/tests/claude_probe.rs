@@ -173,7 +173,7 @@ async fn ready_when_installed_and_logged_in() {
 
     let c = &info.capabilities;
     assert!(c.resume && c.interrupt && c.thinking_stream && c.usage && c.structured_output && c.env);
-    assert!(!c.interject);
+    assert!(!c.interject, "2.1.293 does not report message lifecycles");
     // 图片附件：四种，不多不少（ADR-35）
     assert_eq!(c.attachments, vec!["image/png", "image/jpeg", "image/gif", "image/webp"]);
 }
@@ -636,6 +636,16 @@ async fn oneshot_requires_a_verified_version() {
         let info = ClaudeCodeAdapter::new().probe(&s.ctx()).await;
         assert_eq!(info.status, AgentStatus::Ready);
         assert_eq!(info.capabilities.oneshot, supported, "{version}");
+    }
+}
+
+#[tokio::test]
+async fn interjecting_and_task_control_need_a_recent_version() {
+    for (version, expected) in [("2.1.331", false), ("2.1.332", true), ("2.2.0", true), ("unknown", false)] {
+        let s = Setup::with_claude_on_path().var("FAKE_CLAUDE_VERSION_TEXT", version).var("FAKE_CLAUDE_INIT", "error");
+        let report = probe::run_probe(&s.ctx(), false, &CliModelsMemoCell::default()).await;
+        assert_eq!(report.info.capabilities.interject, expected, "{version}");
+        assert_eq!(report.info.capabilities.task_control, expected, "{version}");
     }
 }
 

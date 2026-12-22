@@ -22,6 +22,10 @@ Environment (all optional)
   FAKE_CLAUDE_INIT          how `initialize` is answered: models (default: the recorded `models[]` in
                             fixtures/claude/real_initialize.json) | error | nomodels | nocommands (no `commands` key, like an old CLI) | hang | exit
   FAKE_CLAUDE_INIT_FILE     answer `initialize` with the models and commands of this recorded control_response instead
+  FAKE_CLAUDE_LIFECYCLE=1   behave like CLI 2.1.332+: list the message capabilities in `init`, report `command_lifecycle` frames
+                            for every user message, and honour `cancel_queued` on `interrupt`
+A fixture line `__FOLD__` takes the user messages queued so far into the running turn (the real CLI does it after a tool
+result). Messages that are not taken start a turn of their own after the `result`.
 A fixture line `__WORKSPACE_CALL__` calls the workspace MCP server and echoes its result.
 A fixture line `__HOLD__` keeps the turn open until the client interrupts it.
 A fixture line `__NOWAIT__` makes the next `control_request` line go out without waiting for its answer (the real CLI
@@ -107,6 +111,21 @@ if flag_value("--rewind-files"):
         print("A tracked path was skipped", file=sys.stderr)
     sys.exit(0)
 
+# 换了登录账号之后不肯续接：`result` 里报，或者只写 stderr（真实 CLI 用哪一种没有观察到）
+switch = env.get("FAKE_CLAUDE_ACCOUNT_SWITCH")
+if switch and flag_value("--resume") is not None and "--allow-account-switch" not in sys.argv:
+    text = ("This conversation was started on a different account. To continue on the current sign-in, "
+            "add --allow-account-switch (same session) or --fork-session (a copy)")
+    sys.stdin.readline()
+    if switch == "result":
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "duration_ms": 0, "is_error": True,
+                          "num_turns": 0, "session_id": flag_value("--resume"), "total_cost_usd": 0, "usage": {},
+                          "errors": [text]}), flush=True)
+    else:
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
+    sys.exit(1)
+
 if flag_value("--resume") is not None and env.get("FAKE_CLAUDE_RESUME_FAIL") == "1":
     sid = flag_value("--resume")
     sys.stderr.write(f"No conversation found with session ID: {sid}\n")
@@ -127,6 +146,7 @@ if env.get("FAKE_CLAUDE_BIG_LINE"):
 
 delay = int(env.get("FAKE_CLAUDE_DELAY_MS", "0")) / 1000.0
 crash_after = int(env.get("FAKE_CLAUDE_CRASH_AFTER", "0"))
+lifecycle = env.get("FAKE_CLAUDE_LIFECYCLE") == "1"
 ignore_interrupt = env.get("FAKE_CLAUDE_IGNORE_INTERRUPT") == "1"
 
 turns = []
@@ -155,7 +175,7 @@ def reader():
 threading.Thread(target=reader, daemon=True).start()
 
 FIXTURE_SID = "11111111-2222-3333-4444-555555555555"
-state = {"pending_turns": 0, "abort": False, "emitted": 0, "session_id": FIXTURE_SID, "control_responses": 0}
+state = {"queued": [], "abort": False, "emitted": 0, "session_id": FIXTURE_SID, "control_responses": 0}
 # like the real CLI, echo the session id we were launched with
 for flag in ("--resume", "--session-id"):
     if flag_value(flag):
@@ -179,6 +199,12 @@ def emit(line):
         os._exit(3)
 
 
+def message_state(uuid, name):
+    if lifecycle:
+        emit(json.dumps({"type": "command_lifecycle", "command_uuid": uuid, "state": name,
+                         "session_id": state["session_id"]}))
+
+
 def ack(request_id, response=None, error=None, error_code=None):
     if error is None:
         body = {"subtype": "success", "request_id": request_id}
@@ -198,7 +224,13 @@ def handle_control_request(msg):
     if sub == "interrupt":
         if ignore_interrupt:
             return
-        ack(rid, {"still_queued": []})
+        if lifecycle and req.get("cancel_queued"):
+            cancelled, state["queued"] = state["queued"], []
+            for uuid in cancelled:
+                message_state(uuid, "cancelled")
+            ack(rid, {"still_queued": [], "cancelled": cancelled})
+        else:
+            ack(rid, {"still_queued": list(state["queued"])})
         state["abort"] = True
     elif sub == "set_model":
         if "bogus" in (req.get("model") or ""):
@@ -212,6 +244,14 @@ def handle_control_request(msg):
             ack(rid, error="Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions", error_code="bypass_not_launched")
         else:
             ack(rid, {"mode": req.get("mode")})
+    elif sub == "stop_task":
+        # an unknown task is answered with success as well, like the real CLI
+        ack(rid, {})
+    elif sub == "get_task_output":
+        if req.get("task_id") == "shell":
+            ack(rid, {"output": "tick 1\ntick 2\n", "total_bytes": 9000, "truncated": True, "task_id": "shell"})
+        else:
+            ack(rid, error="get_task_output: no shell or Monitor task with that task_id in this session")
     elif sub == "rewind_files":
         mode = env.get("FAKE_CLAUDE_REWIND")
         if mode == "legacy":
@@ -271,7 +311,8 @@ def process(item):
     log({"kind": "stdin", "msg": msg})
     t = msg.get("type")
     if t == "user":
-        state["pending_turns"] += 1
+        state["queued"].append(msg.get("uuid"))
+        message_state(msg.get("uuid"), "queued")
     elif t == "control_request":
         handle_control_request(msg)
     elif t == "control_response":
@@ -340,6 +381,11 @@ def replay(lines):
                 poll()
                 time.sleep(0.01)
             continue
+        if line == "__FOLD__":
+            taken, state["queued"] = state["queued"], []
+            for uuid in taken:
+                message_state(uuid, "started")
+            continue
         if line == "__WORKSPACE_CALL__":
             workspace_call()
             continue
@@ -358,6 +404,8 @@ def replay(lines):
             return
         if delay:
             time.sleep(delay)
+        if lifecycle and '"subtype":"init"' in line:
+            line = json.dumps({**json.loads(line), "capabilities": ["interrupt_cancel_queued_v1", "msg_lifecycle_v1"]})
         emit(line.replace(FIXTURE_SID, state["session_id"]))
         if line.startswith("{") and '"type":"control_request"' in line:
             if no_wait:
@@ -379,8 +427,8 @@ def replay_auto_turns():
 while True:
     process(q.get())
     poll()
-    while state["pending_turns"] > 0:
-        state["pending_turns"] -= 1
+    while state["queued"]:
+        message_state(state["queued"].pop(0), "started")
         if turn_index < len(turns):
             lines = turns[turn_index]
             turn_index += 1

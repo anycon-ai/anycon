@@ -63,6 +63,7 @@ fn capabilities(caps: &AgentCaps, profile: Profile) -> AgentCapabilities {
         interrupt: true,
         // 通用 ACP v1 没有「往进行中的 turn 里插话」；Antigravity 有自己的 prompt 接管语义
         interject: profile == Profile::Antigravity,
+        task_control: false,
         attachments: if caps.prompt_capabilities.image {
             IMAGE_MIMES.iter().map(|m| m.to_string()).collect()
         } else {
@@ -307,12 +308,9 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         );
         return report;
     };
-    let mirror = registry_entry(id).and_then(|entry| entry.mirror);
-    let mirrorable = |version: Option<&str>| {
-        mirror.is_some_and(|mirror| {
-            mirror.supports(ctx.config.command.as_deref(), version.and_then(parse_semver).as_ref())
-        })
-    };
+    let mirrorable = registry_entry(id)
+        .and_then(|entry| entry.mirror)
+        .is_some_and(|mirror| mirror.supports(ctx.config.command.as_deref()));
     report.info.path = Some(path.to_string_lossy().into_owned());
     report.info.version = parse_semver(&version_line).map(|v| v.to_string());
     report.version_output = Some(version_line.clone()).filter(|v| !v.is_empty());
@@ -325,7 +323,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
                 let mut info = prev.clone();
                 info.probed_at_ms = now_ms();
                 info.enabled = true;
-                info.capabilities.mirrorable = mirrorable(info.version.as_deref());
+                info.capabilities.mirrorable = mirrorable;
                 report.info = info;
                 report
                     .notes
@@ -474,7 +472,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         }
     }
     report.info.capabilities = capabilities(&caps, profile);
-    report.info.capabilities.mirrorable = mirrorable(report.info.version.as_deref());
+    report.info.capabilities.mirrorable = mirrorable;
     if report.info.status == AgentStatus::Ready {
         report.info.models = options::models(&state);
         report.info.modes = options::modes(&state);

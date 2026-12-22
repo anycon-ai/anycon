@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anycon_adapters::codex::{self, CodexAdapter, MIRROR_HOME_DIR};
+use anycon_adapters::codex::{CodexAdapter, MIRROR_HOME_DIR};
 use anycon_agent_api::{
     Adapter, AdapterConfig, AgentEvent, AgentHandle, ProbeContext, ResumeHandle, SpawnRequest, WorkspaceBinding,
     WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContent, WorkspaceContext, WorkspaceServer,
@@ -124,11 +124,7 @@ impl Fixture {
                 scratch_dir: dir.path().into(),
             })
             .await;
-        assert!(
-            info.capabilities.mirrorable,
-            "a mirror-tested Codex starting at {} is required",
-            codex::probe::MIN_MIRROR_VERSION
-        );
+        assert!(info.capabilities.mirrorable, "{:?}", info.issue);
 
         #[cfg(unix)]
         let wrapper = {
@@ -223,6 +219,7 @@ impl Fixture {
             agent_info: Arc::new(info),
             resume: None,
             fork_from: None,
+            allow_account_switch: false,
             workspace: Some(WorkspaceBinding {
                 review: None,
                 tools,

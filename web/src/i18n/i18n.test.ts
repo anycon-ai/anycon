@@ -28,6 +28,7 @@ import { OAUTH_ERROR_CODES, OAUTH_PROVIDERS } from '@/lib/oauth'
 import { SCENES } from '@/features/onboarding/diagram'
 import type { PairErrorCode } from '@/transport/client'
 import type { NodeConnState } from '@/transport/connection'
+import type { Unreachable } from '@/lib/unreachable'
 import en from './en.json'
 import zh from './zh.json'
 
@@ -81,7 +82,8 @@ describe('i18n', () => {
   // 动态拼出来的 key：用 Record<联合类型, true> 让编译器保证枚举完整
   it('covers every value of the enums used to build dynamic keys', () => {
     const agentStatus: Record<AgentStatus, true> = { ready: true, loading: true, disabled: true, not_installed: true, not_authenticated: true, unsupported_version: true, error: true }
-    const sessionStatus: Record<SessionStatus | 'offline', true> = { queued: true, starting: true, running: true, waiting_permission: true, idle: true, ended: true, error: true, interrupted: true, offline: true }
+    const sessionStatus: Record<SessionStatus, true> = { queued: true, starting: true, running: true, waiting_permission: true, idle: true, ended: true, error: true, interrupted: true }
+    const unreachable: Record<Unreachable, true> = { hub: true, connecting: true, node: true, rejected: true }
     const nodeConn: Record<NodeConnState, true> = { hub_disconnected: true, hub_connecting: true, hub_authed: true, peer_offline: true, noise_handshaking: true, ready: true, noise_failed: true }
     const subagentActivity: Record<SubagentActivity, true> = { running: true, background: true, done: true, error: true, stopped: true }
     // 后台任务（`task` 事件）：任务状态、workflow 里 agent 的状态都是拼 key 用的
@@ -198,6 +200,8 @@ describe('i18n', () => {
       ...Object.keys(agentStatus).map((k) => `agent.status.${k}`),
       ...Object.keys(sessionStatus).map((k) => `status.session.${k}`),
       ...Object.keys(nodeConn).map((k) => `status.node.${k}`),
+      ...Object.keys(unreachable).map((k) => `status.unreachable.${k}`),
+      ...Object.keys(unreachable).filter((k) => k !== 'node').flatMap((k) => [`unreachable.${k}`, `errors.unreachable.${k}`]),
       ...Object.keys(subagentActivity).map((k) => `info.subagentState.${k}`),
       ...Object.keys(taskStatus).map((k) => `task.status.${k}`),
       ...Object.keys(agentState).map((k) => `task.agentState.${k}`),

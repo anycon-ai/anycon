@@ -9,8 +9,9 @@ import { baseName, joinPath } from '@/features/files/paths'
 import type { DiffAgainst, DiffFile, PullRequestInfo, SessionSyncBaseResult, SessionWorktree } from '@/protocol'
 import { copyText } from '@/lib/clipboard'
 import { formatBytes } from '@/lib/format'
+import { unreachableText } from '@/lib/unreachable'
 import { safeHttpUrl } from '@/lib/url'
-import { useGitEntry } from '@/stores/git'
+import { useGitEntry, type GitFetchError } from '@/stores/git'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu'
@@ -130,7 +131,7 @@ export function ChangesTab({ nodeId, sessionId, worktree, running, offline, arch
     <div className="space-y-4" data-testid="changes-tab">
       {entry.error && !status ? (
         <div className="space-y-2" data-testid="git-error" data-reason={entry.error.reason}>
-          <p className="text-sm text-danger">{gitFetchErrorText(entry.error.reason, entry.error.code, t)}</p>
+          <p className="text-sm text-danger">{gitFetchErrorText(entry.error, t)}</p>
           <Button size="md" variant="outline" icon={<RefreshCw className="size-4" />} onClick={refresh} disabled={offline} data-testid="git-retry">
             {t('git.retry')}
           </Button>
@@ -282,10 +283,10 @@ export function ChangesTab({ nodeId, sessionId, worktree, running, offline, arch
   )
 }
 
-function gitFetchErrorText(reason: string, code: string, t: TFunction): string {
+function gitFetchErrorText({ reason, code, conn }: GitFetchError, t: TFunction): string {
   const text = t(`git.errors.${reason}`, { defaultValue: '' })
   if (text) return text
-  if (code === 'offline' || code === 'undeliverable' || reason === 'offline' || reason === 'undeliverable') return t('errors.nodeOffline')
+  if (code === 'offline' || code === 'undeliverable' || reason === 'offline' || reason === 'undeliverable') return unreachableText(t, conn ?? 'peer_offline', 'errors.nodeOffline')
   if (reason === 'timeout') return t('errors.timeout')
   return t('git.errors.generic')
 }

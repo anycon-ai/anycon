@@ -6,6 +6,7 @@ import type { Event, SessionSummary } from '@/protocol'
 import { diffFile, ev, gitProject, gitStatus, mockAgent, nodeEntry, nodeInfo, project, resetSeq, summary, worktree } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
+import type { NodeConnState } from '@/transport/connection'
 import { setRpc } from '@/transport/instance'
 import { resetDrafts } from '@/stores/drafts'
 import { useGit } from '@/stores/git'
@@ -39,7 +40,7 @@ interface Seed {
   status?: ReturnType<typeof gitStatus>
   projects?: ReturnType<typeof project>[]
   noWorktreeCapability?: boolean
-  conn?: 'ready' | 'peer_offline'
+  conn?: NodeConnState
 }
 
 function seed({ summary: over = {}, events = [], status = gitStatus(), projects = [gitProject('app', { branch: 'main' })], noWorktreeCapability, conn = 'ready' }: Seed = {}): void {
@@ -76,6 +77,30 @@ beforeEach(() => {
   resetDrafts()
 })
 afterEach(() => setRpc(null))
+
+describe('SessionPage: the status chip while the node cannot be used', () => {
+  it.each([
+    ['hub_disconnected', 'hub', 'No hub connection'],
+    ['hub_connecting', 'connecting', 'Connecting'],
+    ['noise_handshaking', 'connecting', 'Connecting'],
+    ['peer_offline', 'node', 'Node offline'],
+  ] as const)('%s reads as “%s”, and only once in the header', async (conn, reason, label) => {
+    seed({ conn, summary: { status: 'running' } })
+    render(<SessionPage sessionId={SID} />)
+    const chip = await screen.findByTestId('session-status')
+    expect(chip).toHaveTextContent(new RegExp(`^${label}$`))
+    expect(chip.querySelector('[data-status]')).toHaveAttribute('data-status', reason)
+    expect(screen.queryByTestId('node-status')).toBeNull()
+  })
+
+  it('goes back to the session status once the node is ready', async () => {
+    seed({ conn: 'hub_disconnected', summary: { status: 'running' } })
+    render(<SessionPage sessionId={SID} />)
+    expect(await screen.findByTestId('session-status')).toHaveTextContent('No hub connection')
+    act(() => useNodes.getState().setConn(NODE, 'ready'))
+    expect(screen.getByTestId('session-status')).toHaveAttribute('data-status', 'running')
+  })
+})
 
 describe('SessionPage: the branch chip', () => {
   it('shows ⑂ branch ← base with ahead / behind / uncommitted once the status is in, above the input on the right', async () => {

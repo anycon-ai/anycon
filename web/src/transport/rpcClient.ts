@@ -2,6 +2,7 @@
 // 一个 `data` 信封 = 一条 JSON-RPC 消息；发送由注入的 sender 负责（加密 + 信封 + 发给 hub）。
 import type { ErrorCode, RpcError } from '@/protocol'
 import { RPC_TIMEOUT_MS } from '@/lib/constants'
+import type { NodeConnState } from './connection'
 import { decodeRpc, encodeRpc, isRpcNotification, isRpcResponse, makeRequest, type RpcMessage } from './wire'
 
 export type RpcFailKind = 'rpc' | 'timeout' | 'undeliverable' | 'offline' | 'closed' | 'too_large'
@@ -21,6 +22,8 @@ export class RpcCallError extends Error {
     message: string,
     public readonly rpc?: RpcError,
     public readonly closeReason?: RpcCloseReason,
+    /** `offline` 时那一刻的连接状态：是这个浏览器连不上 hub，还是节点真的离线（`lib/unreachable.ts`）。 */
+    public readonly conn?: NodeConnState,
   ) {
     super(message)
     this.name = 'RpcCallError'

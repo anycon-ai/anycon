@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, Bell, CloudOff, RefreshCw, ShieldQuestion, WifiOff } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -16,7 +17,7 @@ import { Button, buttonClass } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import type { NodeConnState } from '@/transport/connection'
 import { SupportEmailAction } from '@/features/help/SupportEmailLink'
-import { pickBanner, type BannerKind } from './banner'
+import { HUB_DOWN_GRACE_MS, pickBanner, type BannerKind } from './banner'
 
 const toneOf: Record<BannerKind, 'danger' | 'warning' | 'info'> = {
   hub_reconnecting: 'danger',
@@ -33,11 +34,24 @@ const toneOf: Record<BannerKind, 'danger' | 'warning' | 'info'> = {
   update: 'info',
 }
 
+/** 从 `since` 起断开已满 `HUB_DOWN_GRACE_MS`。 */
+function useDownLong(since: number | null): boolean {
+  const [passed, setPassed] = useState<number | null>(null)
+  useEffect(() => {
+    if (since === null) return
+    const id = setTimeout(() => setPassed(since), Math.max(0, since + HUB_DOWN_GRACE_MS - Date.now()))
+    return () => clearTimeout(id)
+  }, [since])
+  return since !== null && passed === since
+}
+
 export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; nodeConn: NodeConnState | null }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const hub = useHub((s) => s.snapshot)
   const started = useHub((s) => s.started)
+  const hubConnectedOnce = useHub((s) => s.connectedOnce)
+  const hubDownLong = useDownLong(useHub((s) => s.downSince))
   const updateReady = useUi((s) => s.updateReady)
   const applyUpdate = useUi((s) => s.applyUpdate)
   const storageError = useUi((s) => s.storageError)
@@ -55,7 +69,7 @@ export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; node
 
   const notificationsPrompt = useNotificationsPrompt()
 
-  const kind = pickBanner({ hubPhase: hub.phase, hubIdle: hub.idle, hubAttempt: hub.attempt, hubHalt: hub.halt, started, nodeConn, unsent, storageError, notificationsPrompt, updateReady, enrollRequests: pending.length })
+  const kind = pickBanner({ hubPhase: hub.phase, hubIdle: hub.idle, hubAttempt: hub.attempt, hubConnectedOnce, hubDownLong, hubHalt: hub.halt, started, nodeConn, unsent, storageError, notificationsPrompt, updateReady, enrollRequests: pending.length })
   if (!kind) return null
 
   const tone = toneOf[kind]

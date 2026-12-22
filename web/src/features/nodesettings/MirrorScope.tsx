@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentInfo, AgentListResult, MirrorScopeGetParams, MirrorScopeGetResult, MirrorScopeSetParams, PeerDevice } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { cleanHintText } from '@/lib/hint'
+import { unreachableText } from '@/lib/unreachable'
 import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { RemoteChecks } from './RemoteChecks'
@@ -24,6 +25,7 @@ export function MirrorScope({ nodeId, device, online, onClose }: { nodeId: strin
   const requester = device.device_id
   const name = cleanHintText(device.name) || requester
   const loaded = data !== null
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
   const checksSupported = useNodes((s) => s.byId[nodeId]?.info?.capabilities.mirror_checks === true)
   useEffect(() => {
     if (!online || loaded) return
@@ -56,7 +58,7 @@ export function MirrorScope({ nodeId, device, online, onClose }: { nodeId: strin
   return (
     <Dialog open className="[overflow-wrap:anywhere]" onOpenChange={(open) => !open && !busy && onClose()} title={t('mirror.scope.title', { name })} description={t('mirror.scope.description')} closeLabel={t('common.close')}>
       <div className="space-y-3">
-        {!online ? <p role="status" className="text-sm text-fg-muted">{t('errors.nodeOffline')}</p> : null}
+        {!online ? <p role="status" className="text-sm text-fg-muted">{unreachableText(t, conn, 'errors.nodeOffline')}</p> : null}
         {error ? (
           <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
             {error}

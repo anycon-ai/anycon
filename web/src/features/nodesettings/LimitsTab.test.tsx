@@ -1,10 +1,12 @@
 // 节点设置 →「限制」（web.md § 4.8，ADR-43）：按 node.get_config 渲染可编辑的表单，保存时一次 node.set_config，错误逐项显示。
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import i18n from '@/i18n'
 import type { ConfigChange, ConfigItem, NodeSetConfigParams } from '@/protocol'
 import { nodeEntry, nodeInfo } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
+import type { NodeConnState } from '@/transport/connection'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { useUi } from '@/stores/ui'
@@ -45,7 +47,7 @@ function serve(): void {
   }
 }
 
-function node(conn: 'ready' | 'peer_offline' = 'ready'): void {
+function node(conn: NodeConnState = 'ready'): void {
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, conn }) }, order: [NODE], loaded: true })
 }
 
@@ -357,7 +359,9 @@ describe('node settings: the Limits tab and an offline node', () => {
   it('does not ask an offline node and says so', async () => {
     node('peer_offline')
     render(<LimitsTab nodeId={NODE} />)
-    expect(await screen.findByTestId('limits-offline')).toBeInTheDocument()
+    expect(await screen.findByTestId('limits-offline')).toHaveTextContent(/The node is offline/)
+    act(() => node('hub_disconnected'))
+    expect(screen.getByTestId('limits-offline')).toHaveTextContent(i18n.t('unreachable.hub'))
     expect(rpc.methods()).toEqual([])
     expect(screen.queryByTestId('limits-save')).toBeNull()
   })

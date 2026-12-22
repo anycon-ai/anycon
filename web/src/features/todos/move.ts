@@ -32,10 +32,12 @@ import i18n from '@/i18n'
 import { resolveNodeParam, shortNodeId } from '@/lib/ids'
 import { navigateTo } from '@/lib/navigate'
 import { cleanHintText } from '@/lib/hint'
+import { unreachableReason } from '@/lib/unreachable'
 import { toast, useUi } from '@/stores/ui'
 import { outboxErrorText } from './ui/errors'
 
-export type MoveBlock = 'offlineSource' | 'offlineTarget' | 'syncingSource' | 'syncingTarget' | 'queued' | 'unreviewed' | 'draft' | 'unsupported' | 'copyDeleting'
+/** `notConnected`：没连上，但不能说节点离线（这个浏览器连不上 hub、还在连接）。 */
+export type MoveBlock = 'offlineSource' | 'offlineTarget' | 'notConnected' | 'syncingSource' | 'syncingTarget' | 'queued' | 'unreviewed' | 'draft' | 'unsupported' | 'copyDeleting'
 
 /**
  * 现在能不能移：能返回 null，不能返回原因（界面据此说明为什么）。`target` 还没选时只查和这一项自己有关的。
@@ -49,11 +51,13 @@ export function moveBlock(item: Pick<ViewTodo, 'node_id' | 'id' | 'unsynced' | '
   const d = useDrafts.getState().drafts[draftKey(item.node_id, item.id)]
   if (d && dirtyFields(d).length > 0) return 'draft'
   if (item.unsynced || st.outbox.some((r) => r.node_id === item.node_id && r.id === item.id)) return 'queued'
-  if (nodes[item.node_id]?.conn !== 'ready') return 'offlineSource'
+  const source = unreachableReason(nodes[item.node_id]?.conn)
+  if (source) return source === 'node' ? 'offlineSource' : 'notConnected'
   if (nodes[item.node_id]?.synced !== true) return 'syncingSource'
   if (target !== undefined) {
     if (!nodeSupportsTodo(target)) return 'unsupported'
-    if (nodes[target]?.conn !== 'ready') return 'offlineTarget'
+    const there = unreachableReason(nodes[target]?.conn)
+    if (there) return there === 'node' ? 'offlineTarget' : 'notConnected'
     if (nodes[target]?.synced !== true) return 'syncingTarget'
   }
   return null

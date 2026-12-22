@@ -12,6 +12,7 @@ import { Button } from '@/ui/Button'
 import { Input } from '@/ui/Field'
 import { cleanHintText } from '@/lib/hint'
 import { uuid } from '@/lib/ids'
+import { unreachableText } from '@/lib/unreachable'
 import { toast } from '@/stores/ui'
 import { declaresNoPush } from '@/features/todos/dispatch'
 import type { ViewTodo } from '@/features/todos/types'
@@ -117,7 +118,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
   const links = useMirrorLinks(item.node_id, online && (mirrorUsed || remoteChecks))
   const quota = bound === undefined ? [] : quotaHints(roles.flatMap((role) => (role.agent ? [role.agent] : [])), links, bound)
   const needsConfirmation = roles.some((role) => !role.noPush && !role.allowPush)
-  const blocked = !online ? t('dispatch.blocked.offline') : !project ? t('dispatch.blocked.noProject') : !worktreeReady ? t('flows.worktreeRequired') : !agents.length ? t('dispatch.blocked.noAgent') : null
+  const blocked = !online ? unreachableText(t, entry?.conn, 'dispatch.blocked.offline') : !project ? t('dispatch.blocked.noProject') : !worktreeReady ? t('flows.worktreeRequired') : !agents.length ? t('dispatch.blocked.noAgent') : null
   const requirements = usePrerequisites(item.node_id, flow, project, online, !!rejectedJudge && rejectedJudge === entry?.info, links, busy)
   const canStart = flow && requirements.ready && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid
 

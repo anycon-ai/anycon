@@ -176,9 +176,10 @@ describe('writing', () => {
 
   it('does not send anything when the node is offline', async () => {
     useNodes.setState({ byId: { [N]: nodeEntry({ id: N, name: 'alpha', info: info(true), conn: 'peer_offline' }) }, order: [N], loaded: true })
-    expect(await addRule(N, { text: 'x' })).toEqual({ ok: false, fail: { kind: 'offline' } })
-    expect(await updateRule(N, 'a', { status: 'active' }, 1)).toEqual({ ok: false, fail: { kind: 'offline' } })
-    expect(await deleteRule(N, 'a', 1)).toEqual({ ok: false, fail: { kind: 'offline' } })
+    const fail = { kind: 'offline', conn: 'peer_offline' }
+    expect(await addRule(N, { text: 'x' })).toEqual({ ok: false, fail })
+    expect(await updateRule(N, 'a', { status: 'active' }, 1)).toEqual({ ok: false, fail })
+    expect(await deleteRule(N, 'a', 1)).toEqual({ ok: false, fail })
     expect(rpc.calls).toEqual([])
   })
 

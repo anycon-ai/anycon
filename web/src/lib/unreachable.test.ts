@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import i18n from '@/i18n'
 import { RpcCallError } from '@/transport/rpcClient'
 import { describeError } from './errors'
-import { unreachableReason, unreachableText } from './unreachable'
+import { unreachableLabel, unreachableReason, unreachableText } from './unreachable'
 
 const t = i18n.t.bind(i18n)
 
@@ -24,6 +24,15 @@ describe('unreachableText', () => {
     expect(unreachableText(t, 'hub_disconnected', 'fork.offline')).toBe(i18n.t('unreachable.hub'))
     expect(unreachableText(t, 'noise_handshaking', 'fork.offline')).toBe(i18n.t('unreachable.connecting'))
     expect(unreachableText(t, 'noise_failed', 'fork.offline')).toBe(i18n.t('unreachable.rejected'))
+  })
+})
+
+describe('unreachableLabel', () => {
+  it('is the short form of the same reasons', () => {
+    expect(unreachableLabel(t, 'peer_offline')).toBe('Node offline')
+    expect(unreachableLabel(t, 'hub_disconnected')).toBe('No hub connection')
+    expect(unreachableLabel(t, 'hub_connecting')).toBe('Connecting')
+    expect(unreachableLabel(t, 'noise_failed')).toBe('Not recognized')
   })
 })
 

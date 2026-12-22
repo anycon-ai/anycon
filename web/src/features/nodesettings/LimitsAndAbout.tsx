@@ -10,6 +10,8 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { formatBytes, formatDateTime, formatDuration, formatRelative } from '@/lib/format'
 import { cleanHintText } from '@/lib/hint'
 import { warnOnError } from '@/lib/log'
+import { unreachableText } from '@/lib/unreachable'
+import type { NodeConnState } from '@/transport/connection'
 import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
@@ -66,7 +68,7 @@ export function AboutTab({ nodeId }: { nodeId: string }) {
             <AboutRow label={t('nodeSettings.aboutDisk')}>{formatBytes(stats.disk_free_bytes)}</AboutRow>
           </>
         ) : null}
-        <UpdateRow info={info} nodeId={nodeId} online={entry.conn === 'ready'} />
+        <UpdateRow info={info} nodeId={nodeId} conn={entry.conn} />
         <div className="flex flex-wrap gap-2 px-4 py-3">
           <Button variant="outline" size="sm" disabled={entry.conn !== 'ready'} onClick={() => setLogsOpen(true)} data-testid="logs-open">
             {t('nodeSettings.logs.open')}
@@ -98,8 +100,9 @@ function validUpdate(info: NodeInfo | undefined): { latest: string; url: string 
  * 「更新」一行：节点的更新检查（ADR-57）知道有更新的版本时，显示版本号和发布页链接。没有已知新版本时写明这一点；
  * 旧 daemon 的 `node.info` 不区分「已是最新」和「检查关着」（详情在节点的 `anycon doctor` 里），新 daemon 用 `update.check_disabled` 区分。
  */
-function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeId: string; online: boolean }) {
+function UpdateRow({ info, nodeId, conn }: { info: NodeInfo | undefined; nodeId: string; conn: NodeConnState }) {
   const { t, i18n } = useTranslation()
+  const online = conn === 'ready'
   const u = validUpdate(info)
   const status = info?.update
   const [pending, setPending] = useState(false)
@@ -233,7 +236,7 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
             {/* 原因和离线说明也是进度的一部分，同样播报；按钮和命令不在 live 区里 */}
             <div aria-live="polite" className="space-y-1.5 empty:hidden">
               {status.reason ? <p>{reasonText(status.reason)}</p> : null}
-              {busy && !online ? <p>{t('nodeSettings.update.offlineProgress')}</p> : null}
+              {busy && !online ? <p>{unreachableText(t, conn, 'nodeSettings.update.offlineProgress')}</p> : null}
             </div>
             {status.last_rollback && status.phase !== 'rolled_back' ? (
               <p className="text-warning">

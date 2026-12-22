@@ -14,6 +14,7 @@ import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { cleanHintText } from '@/lib/hint'
 import { shortNodeId, uuid } from '@/lib/ids'
 import { navigateTo } from '@/lib/navigate'
+import { unreachableText } from '@/lib/unreachable'
 import { readyAgents, useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
@@ -192,7 +193,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     }
   }
 
-  const blockText = block === 'mirrorUnavailable' && agent ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled') : block === 'offline' ? t('dispatch.blocked.offline') : block === 'noAgent' ? t('dispatch.blocked.noAgent') : block === 'noProject' ? t('dispatch.blocked.noProject') : block === 'gitPending' ? t('dispatch.blocked.gitPending') : block === 'noPushUnsupported' ? t('dispatch.blocked.noPush', { agent: cleanHintText(agent?.label) || agent?.id || '' }) : block === 'rulesLoading' ? t('dispatch.blocked.rulesLoading') : null
+  const blockText = block === 'mirrorUnavailable' && agent ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled') : block === 'offline' ? unreachableText(t, entry?.conn, 'dispatch.blocked.offline') : block === 'noAgent' ? t('dispatch.blocked.noAgent') : block === 'noProject' ? t('dispatch.blocked.noProject') : block === 'gitPending' ? t('dispatch.blocked.gitPending') : block === 'noPushUnsupported' ? t('dispatch.blocked.noPush', { agent: cleanHintText(agent?.label) || agent?.id || '' }) : block === 'rulesLoading' ? t('dispatch.blocked.rulesLoading') : null
   const unreviewed = item.unreviewed && !isHumanSource(item.source)
 
   const projectField = (

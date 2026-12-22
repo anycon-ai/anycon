@@ -287,7 +287,7 @@ it('chooses the node inside the new flow dialog when several are selected', asyn
   const dialog = await screen.findByRole('dialog', { name: 'New flow' })
   const select = within(dialog).getByRole('combobox', { name: 'Node' })
   expect(select).toHaveAttribute('data-value', node)
-  await waitForOption(userEvent, select, 'Other · The node is offline.')
+  await waitForOption(userEvent, select, 'Other · Node offline')
   await chooseOption(userEvent, select, other)
   expect(within(dialog).getByRole('button', { name: 'Create a blank flow' })).toBeDisabled()
 })

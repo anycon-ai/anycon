@@ -10,6 +10,7 @@ import { enqueueRuleSync, groupPeers, forgetRuleSyncNode, propagateRule, resetRu
 import { toast } from '@/stores/ui'
 import i18n from '@/i18n'
 import { newRuleId } from './validate'
+import type { NodeConnState } from '@/transport/connection'
 
 /** `rule.changed` 之后隔多久重读一份（预算和 `last_injected_ms`）。 */
 export const REFRESH_DELAY_MS = 400
@@ -75,7 +76,8 @@ export const nodeReady = (nodeId: string): boolean => useNodes.getState().byId[n
 
 /** 一次写失败的原因（界面把它翻成一句话，见 `ui/errors.ts`）。 */
 export type RuleFail =
-  | { kind: 'offline' }
+  /** `conn`：没发出去时的连接状态，说清是连不上 hub 还是节点离线。 */
+  | { kind: 'offline'; conn?: NodeConnState }
   /** 这条规则在你读到之后被改过（别的设备）：`current` 是现在的样子（读不到就是 null，规则已经被删了）。 */
   | { kind: 'changed'; current: Rule | null }
   | { kind: 'over_budget'; bytes?: number; cap?: number }
@@ -94,7 +96,8 @@ export type RuleResult = { ok: true; rule: Rule } | { ok: false; fail: RuleFail 
 
 async function classify(nodeId: string, id: string | null, e: unknown): Promise<RuleFail> {
   if (!(e instanceof RpcCallError)) return { kind: 'failed' }
-  if (e.kind !== 'rpc') return { kind: e.kind === 'offline' ? 'offline' : 'link' }
+  if (e.kind === 'offline') return { kind: 'offline', conn: e.conn }
+  if (e.kind !== 'rpc') return { kind: 'link' }
   const reason = e.reason
   switch (e.code) {
     case 'invalid':
@@ -121,7 +124,7 @@ async function classify(nodeId: string, id: string | null, e: unknown): Promise<
 }
 
 async function send<R>(nodeId: string, id: string | null, run: () => Promise<R>): Promise<{ ok: true; value: R } | { ok: false; fail: RuleFail }> {
-  if (!nodeReady(nodeId)) return { ok: false, fail: { kind: 'offline' } }
+  if (!nodeReady(nodeId)) return { ok: false, fail: { kind: 'offline', conn: useNodes.getState().byId[nodeId]?.conn } }
   try {
     return { ok: true, value: await run() }
   } catch (e) {

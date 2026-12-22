@@ -106,7 +106,8 @@ export async function loadFlowRun(nodeId: string, id: string, gateSeq?: number, 
 }
 
 function requireFlow(nodeId: string): void {
-  if (!supportsFlow(nodeId) || useNodes.getState().byId[nodeId]?.conn !== 'ready') throw new RpcCallError('offline', 'Flow node is offline')
+  const conn = useNodes.getState().byId[nodeId]?.conn
+  if (!supportsFlow(nodeId) || conn !== 'ready') throw new RpcCallError('offline', 'Flow node is not ready', undefined, undefined, conn)
 }
 
 async function applyRunAction(nodeId: string, id: string, send: () => Promise<FlowRun>): Promise<void> {

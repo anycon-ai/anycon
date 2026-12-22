@@ -115,6 +115,14 @@ describe('setting a node’s group', () => {
     expect(within(rowOf(HOME)).getByTestId('manage-group-save')).toBeDisabled()
     expect(within(rowOf(HOME)).getByText(/Offline: not changed/)).toBeInTheDocument()
   })
+
+  it('does not call a node offline while this browser has no hub connection', () => {
+    useNodes.getState().patch(HOME, { conn: 'hub_disconnected' })
+    render(<ManageSpacesDialog />)
+    expect(within(rowOf(HOME)).getByTestId('manage-group-save')).toBeDisabled()
+    expect(within(rowOf(HOME)).getByText(/Not connected: not changed/)).toBeInTheDocument()
+    expect(within(rowOf(HOME)).queryByText(/Offline/)).toBeNull()
+  })
 })
 
 describe('renaming a space', () => {

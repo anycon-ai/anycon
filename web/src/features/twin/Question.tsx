@@ -6,13 +6,15 @@ import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Textarea } from '@/ui/Field'
 import { describeError } from '@/lib/errors'
+import { unreachableLabel } from '@/lib/unreachable'
 import { AlwaysDoThis } from '@/features/rules/ui/AlwaysDoThis'
 import { openAfterTwinAnswer } from '@/features/rules/followUp'
 import { answerTwin } from './service'
 
 export function TwinQuestionForm({ nodeId, question, armed = true }: { nodeId: string; question: TwinQuestion; armed?: boolean }) {
   const { t } = useTranslation()
-  const online = useNodes((s) => s.byId[nodeId]?.conn === 'ready')
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const online = conn === 'ready'
   const [answer, setAnswer] = useState('')
   const [always, setAlways] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -61,7 +63,7 @@ export function TwinQuestionForm({ nodeId, question, armed = true }: { nodeId: s
               {t('twin.answer')}
             </Button>
           </form>
-          {!online ? <p>{t('twin.offline')}</p> : null}
+          {!online ? <p>{unreachableLabel(t, conn)}</p> : null}
         </>
       ) : (
         <p className="whitespace-pre-wrap">{question.status === 'answered' ? question.answer : t('twin.questionVoid')}</p>

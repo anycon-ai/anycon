@@ -237,6 +237,15 @@ describe('permission requests', () => {
     useNodes.setState({ byId: { [A]: nodeEntry({ id: A, name: 'alpha' }), [B]: nodeEntry({ id: B, name: 'beta' }) } })
   })
 
+  it('does not call the node offline while this browser has no hub connection', () => {
+    useNodes.setState({ byId: { [A]: nodeEntry({ id: A, name: 'alpha', conn: 'hub_disconnected' }), [B]: nodeEntry({ id: B, name: 'beta' }) } })
+    seed({ pending: [req('one')], sessions: [sess({ id: 'f', status: 'error' })] })
+    render(<InboxPage />)
+    expect(screen.getByTestId('inbox-cached-note')).toHaveTextContent(/^Not connected to alpha/)
+    expect(screen.getAllByTestId('inbox-cached')[0]).toHaveAttribute('title', 'This is what alpha last reported.')
+    expect(screen.getByTestId('permission-option-allow')).toBeDisabled()
+  })
+
   it('does not label data from an online node', () => {
     seed({ pending: [req('one')] })
     render(<InboxPage />)

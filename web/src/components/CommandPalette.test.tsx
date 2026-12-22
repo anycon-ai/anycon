@@ -200,7 +200,7 @@ describe('command palette — conversation search', () => {
     await settle(300)
     expect(searches().map((c) => c.nodeId)).toEqual([NODE])
     expect(screen.getAllByTestId('palette-hit')).toHaveLength(1)
-    expect(screen.getByTestId('palette-skipped')).toHaveTextContent('Not searched (offline or not unlocked): desktop and nas.')
+    expect(screen.getByTestId('palette-skipped')).toHaveTextContent('Not searched (not connected or not unlocked): desktop and nas.')
     // 提示在这一组的最下面（结果列表的最后一行，在 listbox 外面）
     expect(screen.getByTestId('palette-results').lastElementChild).toBe(screen.getByTestId('palette-skipped'))
     expect(screen.getByRole('listbox')).not.toContainElement(screen.getByTestId('palette-skipped'))

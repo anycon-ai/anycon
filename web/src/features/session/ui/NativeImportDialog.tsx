@@ -7,6 +7,8 @@ import type { TFunction } from 'i18next'
 import { agentDisplayLabel, mirrorAgentProblem } from '@/features/mirror/agent'
 import { describeErrorIn } from '@/lib/errors'
 import { formatDateTime, formatRelative } from '@/lib/format'
+import { unreachableText } from '@/lib/unreachable'
+import { useNodes } from '@/stores/nodes'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
 import { RadioChoices } from '@/ui/Choice'
@@ -27,6 +29,7 @@ interface Props {
 
 export function NativeImportDialog({ nodeId, nodeParam, project, agents, offline, onClose, onImported }: Props) {
   const { t } = useTranslation()
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
   const [agentId, setAgentId] = useState('')
   const [saving, setSaving] = useState(false)
   const agent = agents.find((a) => a.id === agentId && !a.host)
@@ -43,7 +46,7 @@ export function NativeImportDialog({ nodeId, nodeParam, project, agents, offline
       testId="native-import-dialog"
     >
       <div className="space-y-4">
-        {offline ? <p role="status" className="text-sm text-fg-muted">{t('nativeImport.offline')}</p> : (
+        {offline ? <p role="status" className="text-sm text-fg-muted">{unreachableText(t, conn, 'nativeImport.offline')}</p> : (
           <>
             {agent ? (
               <label className="block space-y-1 text-sm">

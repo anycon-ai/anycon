@@ -7,6 +7,7 @@ import { caseInsensitiveHost, defaultProjectName, nameClash, projectNameProblem 
 import { describeError, describeErrorIn } from '@/lib/errors'
 import { managedSuffix } from '@/lib/remoteSettings'
 import { useNodeParam } from '@/lib/nav'
+import { unreachableText } from '@/lib/unreachable'
 import type { NewProjectMode } from '@/stores/newProject'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
@@ -81,7 +82,7 @@ export function NewProjectDialog({
   const rootUnavailable = showRoots && chosenRoot?.available === false
   // 节点离线、或者它不管理 workspace（`capabilities.workspace = false`）：这里建不了项目
   const usable = (id: string): boolean => byId[id]?.conn === 'ready' && byId[id]?.info?.capabilities.workspace !== false
-  const unusableReason = !byId[nodeId] || byId[nodeId]?.conn !== 'ready' ? t('project.nodeOffline') : !usable(nodeId) ? t('project.nodeNoWorkspace') : null
+  const unusableReason = !byId[nodeId] || byId[nodeId]?.conn !== 'ready' ? unreachableText(t, byId[nodeId]?.conn, 'project.nodeOffline') : !usable(nodeId) ? t('project.nodeNoWorkspace') : null
 
   useEffect(() => {
     if (open) setMode(initialMode)

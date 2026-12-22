@@ -154,8 +154,9 @@ export function AppShell() {
           </aside>
         </div>
       ) : (
-        <Drawer side="left" open={drawerOpen} onOpenChange={setDrawer} title={t('sidebar.menu')} closeLabel={t('common.close')}>
+        <Drawer side="left" open={drawerOpen} onOpenChange={setDrawer} title={t('sidebar.menu')} ownClose>
           <Sidebar
+            drawer
             nodeId={activeNode}
             onNavigate={() => setDrawer(false)}
             onSearch={() => {

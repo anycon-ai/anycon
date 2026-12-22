@@ -80,7 +80,7 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
   )
 }
 
-/** `bare` 对话框里自己摆的关闭按钮：外观和点击区同右上角那个（28px，粗指针上 44px），不绝对定位。 */
+/** `bare` 对话框、`ownClose` 抽屉里自己摆的关闭按钮：外观和点击区同右上角那个（28px，粗指针上 44px），不绝对定位。 */
 export function DialogClose({ label, className }: { label: string; className?: string }) {
   return (
     <RDialog.Close aria-label={label} className={cn(closeButton, 'relative shrink-0', className)}>
@@ -93,8 +93,11 @@ export function DialogClose({ label, className }: { label: string; className?: s
  * 从侧边滑出的抽屉（左栏 / 右栏）。它渲染在 portal 里、不在外壳里面，外壳让出的左右安全区管不到它：
  * 贴着屏幕的那一边自己让出安全区（横屏 iPhone 的刘海），另一边不贴屏幕边、不用让。
  */
-/** `width`：默认 22rem；「待处理」页在平板上从右边滑出的详情更宽。 */
-export function Drawer({ side, open, onOpenChange, title, children, closeLabel = 'Close', className, width = 'w-[min(22rem,88vw)]', onCloseAutoFocus }: Omit<Common, 'description' | 'hideTitle' | 'size'> & { side: 'left' | 'right'; className?: string; width?: string; /** 关掉时的焦点归还：调用方自己放焦点时 `preventDefault()`。 */ onCloseAutoFocus?: (e: Event) => void }) {
+/**
+ * `width`：默认 22rem；「待处理」页在平板上从右边滑出的详情更宽。
+ * `ownClose`：不画右上角的关闭按钮，内容自己在第一排摆一个 `DialogClose`（手机的左栏：关闭按钮不单独占一排）。
+ */
+export function Drawer({ side, open, onOpenChange, title, children, closeLabel = 'Close', className, width = 'w-[min(22rem,88vw)]', ownClose, onCloseAutoFocus }: Omit<Common, 'description' | 'hideTitle' | 'size'> & { side: 'left' | 'right'; className?: string; width?: string; ownClose?: boolean; /** 关掉时的焦点归还：调用方自己放焦点时 `preventDefault()`。 */ onCloseAutoFocus?: (e: Event) => void }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
@@ -113,9 +116,11 @@ export function Drawer({ side, open, onOpenChange, title, children, closeLabel =
           <VisuallyHidden.Root>
             <RDialog.Title>{title}</RDialog.Title>
           </VisuallyHidden.Root>
-          <RDialog.Close aria-label={closeLabel} className={cn(closeButton, side === 'left' ? 'right-2 top-2' : closeAtScreenRight)}>
-            <X className="size-4" aria-hidden />
-          </RDialog.Close>
+          {ownClose ? null : (
+            <RDialog.Close aria-label={closeLabel} className={cn(closeButton, side === 'left' ? 'right-2 top-2' : closeAtScreenRight)}>
+              <X className="size-4" aria-hidden />
+            </RDialog.Close>
+          )}
           {children}
         </RDialog.Content>
       </RDialog.Portal>

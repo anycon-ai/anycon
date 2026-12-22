@@ -184,6 +184,7 @@
     "children_other": "{{count}} 个子会话",
     "childrenWorking": "运行中",
     "childrenRunning_other": "{{count}} 个子会话在跑",
+    "accountMenu": "账号菜单，{{name}}",
     "accountSettings": "账号设置",
     "admin": "管理",
     "signOut": "退出登录",

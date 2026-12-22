@@ -36,8 +36,9 @@ import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { navHere, navPress, navRow } from '@/ui/navRow'
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu'
 import { Chip } from '@/ui/Misc'
+import { DialogClose } from '@/ui/Overlay'
 import { Logo } from './Logo'
 import { SpaceSwitcher } from './SpaceSwitcher'
 import { RemoveDeviceDialog } from './RemoveDeviceDialog'
@@ -128,8 +129,24 @@ function SidebarPinIcon({ pinned }: { pinned: boolean }) {
  * `pin`：宽屏左栏才传，Logo 旁边多一个钉住 / 取消钉住按钮。
  * 自上而下：Logo、节点过滤（空间切换）和搜索、导航（「待处理」「清单」，它们只算勾选的节点，所以放在过滤器下面）、会话树、
  * Twin 入口（Twin、规则和流程的入口，带 Twin 的状态）、账号菜单。手机上同一个左栏放在抽屉里（`onNavigate` 关抽屉）。
+ * `drawer`：在手机的抽屉里。内容和顺序不变，只少占固定的高度，让会话树多滚一些（ADR-88）：没有 Logo 那一行，关闭按钮放进节点过滤
+ * 那一排；导航和会话树一起滚；Twin 入口和账号菜单合成一行。必须渲染在 `Drawer ownClose` 里（关闭按钮是 Radix 的）。
  */
-export function Sidebar({ nodeId, onNavigate, onSearch, pin }: { nodeId: string | undefined; onNavigate?: () => void; onSearch?: () => void; pin?: { pinned: boolean; onToggle: () => void } }) {
+export function Sidebar({ nodeId, onNavigate, onSearch, pin, drawer }: { nodeId: string | undefined; onNavigate?: () => void; onSearch?: () => void; pin?: { pinned: boolean; onToggle: () => void }; drawer?: boolean }) {
+  const { t } = useTranslation()
+  if (drawer) {
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-bg-subtle" data-testid="sidebar">
+        <SpaceRow nodeId={nodeId} onNavigate={onNavigate} onSearch={onSearch} className="border-b border-border pt-3" end={<DialogClose label={t('common.close')} className="self-center" />} />
+        {/* 抽屉每次打开都重新挂载、从顶上开始，所以导航和它的个数一打开总看得见，往下滚时才让出位置 */}
+        <div className="min-h-0 flex-1 overflow-y-auto pt-2" data-testid="sidebar-scroll">
+          <SidebarNav onNavigate={onNavigate} />
+          <SessionTree nodeId={nodeId} onNavigate={onNavigate} />
+        </div>
+        <DrawerFooter onNavigate={onNavigate} />
+      </div>
+    )
+  }
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg-subtle" data-testid="sidebar">
       {/* 细指针下这一行和顶栏一样高（--header-h），下沿和右边顶栏的分隔线对齐 */}
@@ -141,8 +158,8 @@ export function Sidebar({ nodeId, onNavigate, onSearch, pin }: { nodeId: string 
       </div>
       <SpaceRow nodeId={nodeId} onNavigate={onNavigate} onSearch={onSearch} />
       <SidebarNav onNavigate={onNavigate} />
-      <SessionTree nodeId={nodeId} onNavigate={onNavigate} />
-      <TwinEntry onNavigate={onNavigate} />
+      <SessionTree nodeId={nodeId} onNavigate={onNavigate} className="min-h-0 flex-1 overflow-y-auto" />
+      <TwinBar onNavigate={onNavigate} />
       <AccountFooter onNavigate={onNavigate} />
     </div>
   )
@@ -213,45 +230,70 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 /**
  * 左栏底部的 Twin 入口：Twin、规则和流程用同一排标签（`TwinRulesTabs`），不各占一行导航。
  * 有节点支持 Twin 时点了去 Twin 页，第二行是勾选节点合起来的状态（处理中、等你、是否暂停）；只支持规则时这一行就是「规则」。
- * 没有节点支持时不显示。在这几页上标 `aria-current`。
+ * 没有节点支持时不显示（`useTwinEntryAvailable`）。在这几页上标 `aria-current`。
  */
-function TwinEntry({ onNavigate }: { onNavigate?: () => void }) {
+function TwinEntry({ onNavigate, className }: { onNavigate?: () => void; className?: string }) {
   const { t } = useTranslation()
   const twin = useTwinAvailable()
   const rules = useRulesAvailable()
-  const flows = useLibraryNodes().length > 0
   const summary = useTwinSummary()
   const path = useRouterState({ select: (s) => s.location.pathname })
-  if (!twin && !rules && !flows) return null
   const current = path === '/flows' || path.startsWith('/flows/') || path === '/rules' || path === '/twin' || path.startsWith('/twin/')
   // Twin 有自己的图标（Blend：两个交叠的圆），不和 agent 共用 Bot（web/DESIGN.md「品牌与图标」）
   const Icon = twin ? Blend : rules ? ScrollText : Workflow
   return (
+    <Link to={twin ? '/twin' : rules ? '/rules' : '/flows'} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-testid="sidebar-twin" className={cn(row, current && here, className)}>
+      <Icon className="size-4 shrink-0 text-fg-muted" aria-hidden />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{twin ? t('twin.title') : rules ? t('rules.title') : t('flows.title')}</span>
+        {twin && summary ? (
+          <span className="block truncate text-xs font-normal text-fg-muted" data-testid="sidebar-twin-summary">
+            {summary.text}
+            {summary.offline ? ` · ${t('twin.offline')}` : ''}
+          </span>
+        ) : null}
+      </span>
+    </Link>
+  )
+}
+
+/** 勾选的节点里有没有支持 Twin、规则或流程的：都没有就不放 Twin 入口。 */
+function useTwinEntryAvailable(): boolean {
+  const twin = useTwinAvailable()
+  const rules = useRulesAvailable()
+  const flows = useLibraryNodes().length > 0
+  return twin || rules || flows
+}
+
+/** 桌面左栏里 Twin 入口自己占一行，在账号菜单上面。 */
+function TwinBar({ onNavigate }: { onNavigate?: () => void }) {
+  if (!useTwinEntryAvailable()) return null
+  return (
     <div className="border-t border-border px-2 py-2" data-testid="sidebar-twin-bar">
-      <Link to={twin ? '/twin' : rules ? '/rules' : '/flows'} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-testid="sidebar-twin" className={cn(row, current && here)}>
-        <Icon className="size-4 shrink-0 text-fg-muted" aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate">{twin ? t('twin.title') : rules ? t('rules.title') : t('flows.title')}</span>
-          {twin && summary ? (
-            <span className="block truncate text-xs font-normal text-fg-muted" data-testid="sidebar-twin-summary">
-              {summary.text}
-              {summary.offline ? ` · ${t('twin.offline')}` : ''}
-            </span>
-          ) : null}
-        </span>
-      </Link>
+      <TwinEntry onNavigate={onNavigate} />
     </div>
   )
 }
 
-/** Logo 下面的一排：节点过滤（空间切换）、新建项目、搜索。 */
-function SpaceRow({ nodeId, onNavigate, onSearch }: { nodeId: string | undefined; onNavigate?: () => void; onSearch?: () => void }) {
+/** 手机抽屉的最后一行：左边是 Twin 入口，右边是账号头像（名字和设备挪到菜单顶上）。没有 Twin 入口时就是完整的账号菜单那一行。 */
+function DrawerFooter({ onNavigate }: { onNavigate?: () => void }) {
+  if (!useTwinEntryAvailable()) return <AccountFooter onNavigate={onNavigate} />
+  return (
+    <div className="flex items-center gap-1 border-t border-border p-2 pb-safe-2" data-testid="sidebar-twin-bar">
+      <TwinEntry onNavigate={onNavigate} className="min-w-0 flex-1" />
+      <AccountMenu onNavigate={onNavigate} compact />
+    </div>
+  )
+}
+
+/** Logo 下面的一排：节点过滤（空间切换）、新建项目、搜索。手机抽屉里它是第一排，`end` 是排在最后的关闭按钮。 */
+function SpaceRow({ nodeId, onNavigate, onSearch, className, end }: { nodeId: string | undefined; onNavigate?: () => void; onSearch?: () => void; className?: string; end?: ReactNode }) {
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
   const { selected } = useNodeFilter()
   const newProject = useNewProjectAction(nodeId, selected, onNavigate)
   return (
-    <div className="flex items-stretch gap-2 px-3 pb-2">
+    <div className={cn('flex items-stretch gap-2 px-3 pb-2', className)}>
       <div className="min-w-0 flex-1">
         <SpaceSwitcher onNavigate={onNavigate} />
       </div>
@@ -265,15 +307,16 @@ function SpaceRow({ nodeId, onNavigate, onSearch }: { nodeId: string | undefined
           <Search className="size-4" />
         </Button>
       ) : null}
+      {end}
     </div>
   )
 }
 
 /**
- * 会话树：左栏的中间部分，占满剩下的高度、自己滚动。
+ * 会话树：左栏的中间部分。桌面上占满剩下的高度、自己滚动（`className`）；手机抽屉里和导航一起滚，由外面的容器滚。
  * Recent、项目树（带「完成后提醒」小旗和未读小红点）、临时会话照旧。
  */
-function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNavigate?: () => void }) {
+function SessionTree({ nodeId, onNavigate, className }: { nodeId: string | undefined; onNavigate?: () => void; className?: string }) {
   const { t } = useTranslation()
   const nodes = useNodes((s) => s.byId)
   const order = useNodes((s) => s.order)
@@ -303,7 +346,7 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
   return (
     // 自己滚动的容器会裁掉画在外面的焦点环（第一行的上沿）：里面的焦点环都画在元素内侧
     <MixedAgentsContext.Provider value={mixedAgents}>
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 [&_:focus-visible]:-outline-offset-2" aria-label={t('sidebar.sessions')}>
+      <nav className={cn('px-2 pb-2 [&_:focus-visible]:-outline-offset-2', className)} aria-label={t('sidebar.sessions')}>
         {selected.length > 0 ? (
           <>
             {recent.length > 0 ? (
@@ -423,7 +466,10 @@ export function SidebarRail({ nodeId, onSearch, onPin, ...rest }: { nodeId: stri
 function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, activeProject, onNavigate }: { nodeParam: string; nodeName?: string; group: NodeProjectGroup; activeNode?: string; activeSession?: string; activeProject?: string; onNavigate?: () => void }) {
   const { t } = useTranslation()
   const { name } = group
-  const [open, setOpen] = useState(true)
+  // 收起了哪些项目记在这个浏览器里：手机的抽屉关上就卸载，只放在组件里的话每次打开又全部展开
+  const collapseKey = `${group.nodeId}:${name}`
+  const open = usePrefs((s) => !s.sidebarCollapsed.includes(collapseKey))
+  const setCollapsed = usePrefs((s) => s.setSidebarCollapsed)
   const [all, setAll] = useState(false)
   // 子会话挂在父会话那一行下面，下面的分组和条数上限都只看顶层行
   const { top, children } = useMemo(() => nestSessions(group.sessions), [group.sessions])
@@ -449,7 +495,7 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
     <div>
       <div className={cn('group flex items-center rounded-md', projectHere && 'bg-bg-hover')}>
         {/* 展开按钮紧挨着项目链接：至少 24px，触屏上 44px，不靠伸出去的点击区（会盖住旁边的链接） */}
-        <button type="button" aria-label={open ? t('sidebar.collapse') : t('sidebar.expand')} aria-expanded={open} className={cn('grid size-6 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44)} onClick={() => setOpen((v) => !v)}>
+        <button type="button" aria-label={open ? t('sidebar.collapse') : t('sidebar.expand')} aria-expanded={open} className={cn('grid size-6 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44)} onClick={() => setCollapsed(collapseKey, open)}>
           {open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
         </button>
         <Link
@@ -603,7 +649,17 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, at
   )
 }
 
+/** 左栏最下面的账号那一行。底边距取 0.5rem 和安全区的较大值：单写 `pb-safe` 会把 `p-2` 的底边距盖成 0，按钮贴着左栏底边。 */
 export function AccountFooter({ onNavigate }: { onNavigate?: () => void }) {
+  return (
+    <div className="border-t border-border p-2 pb-safe-2">
+      <AccountMenu onNavigate={onNavigate} />
+    </div>
+  )
+}
+
+/** 账号菜单和它打开的对话框。触发按钮平时占满一行（头像、名字、设备）；`compact` 时只有头像，名字和设备写在菜单顶上。 */
+function AccountMenu({ onNavigate, compact }: { onNavigate?: () => void; compact?: boolean }) {
   const { t } = useTranslation()
   const me = useMe()
   const navigate = useNavigate()
@@ -633,23 +689,42 @@ export function AccountFooter({ onNavigate }: { onNavigate?: () => void }) {
     toast.info(t('sidebar.signedOutKept'))
   }
 
-  // 底边距取 0.5rem 和安全区的较大值：单写 `pb-safe` 会把 `p-2` 的底边距盖成 0，账户按钮贴着侧栏底边
+  const name = me.data?.display_name ?? '…'
+  const avatar = (
+    <span className="grid size-7 shrink-0 place-items-center rounded-full bg-accent-subtle text-accent-text">
+      <User className="size-4" aria-hidden />
+    </span>
+  )
   return (
-    <div className="border-t border-border p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <>
       <Menu>
         <MenuTrigger asChild>
-          <button type="button" data-testid="account-menu" className={cn('flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-bg-hover', press)}>
-            <span className="grid size-7 shrink-0 place-items-center rounded-full bg-accent-subtle text-accent-text">
-              <User className="size-4" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{me.data?.display_name ?? '…'}</span>
-              <span className="block truncate text-xs text-fg-subtle">{hub.deviceName}</span>
-            </span>
-            <ChevronDown className="size-4 text-fg-subtle" />
-          </button>
+          {compact ? (
+            <button type="button" data-testid="account-menu" aria-label={t('sidebar.accountMenu', { name })} className={cn('grid size-9 shrink-0 place-items-center rounded-md hover:bg-bg-hover', press, coarse44)}>
+              {avatar}
+            </button>
+          ) : (
+            <button type="button" data-testid="account-menu" className={cn('flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-bg-hover', press)}>
+              {avatar}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{name}</span>
+                <span className="block truncate text-xs text-fg-subtle">{hub.deviceName}</span>
+              </span>
+              <ChevronDown className="size-4 text-fg-subtle" />
+            </button>
+          )}
         </MenuTrigger>
-        <MenuContent align="start" className="w-64">
+        {/* 顶上多了名字和设备两行，默认的最大高度（24rem）装不下最后一项的说明 */}
+        <MenuContent align={compact ? 'end' : 'start'} className={cn('w-64', compact && 'max-h-[80dvh]')}>
+          {compact ? (
+            <>
+              <MenuLabel>
+                <span className="block truncate text-sm text-fg">{name}</span>
+                <span className="block truncate font-normal">{hub.deviceName}</span>
+              </MenuLabel>
+              <MenuSeparator />
+            </>
+          ) : null}
           <MenuItem icon={<Settings className="size-4" />} onSelect={() => { onNavigate?.(); void navigate({ to: '/settings' }) }}>
             {t('sidebar.accountSettings')}
           </MenuItem>
@@ -704,6 +779,6 @@ export function AccountFooter({ onNavigate }: { onNavigate?: () => void }) {
           location.replace('/login')
         }}
       />
-    </div>
+    </>
   )
 }

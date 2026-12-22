@@ -146,6 +146,22 @@ test.describe.serial('happy path', () => {
     await expect(thinking).toHaveAttribute('data-value', 'high')
     await page.getByTestId('option-thinking-thumb').press('ArrowLeft')
     await expect(thinking).toHaveAttribute('data-value', 'low')
+    // 鼠标按住滑块拖到最高档再松手：要提交（拉满时滑块里的圆点会重新挂载，不能丢指针捕获）；再拖回 low
+    const dragThumb = async (to: 'left' | 'right'): Promise<void> => {
+      const thumb = (await page.getByTestId('option-thinking-thumb').boundingBox())!
+      const slider = (await page.getByTestId('option-thinking-slider').boundingBox())!
+      const y = thumb.y + thumb.height / 2
+      await page.mouse.move(thumb.x + thumb.width / 2, y)
+      await page.mouse.down()
+      await page.mouse.move(to === 'right' ? slider.x + slider.width - 2 : slider.x + 2, y, {
+        steps: 8,
+      })
+      await page.mouse.up()
+    }
+    await dragThumb('right')
+    await expect(thinking).toHaveAttribute('data-value', 'high')
+    await dragThumb('left')
+    await expect(thinking).toHaveAttribute('data-value', 'low')
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('option-thinking-slider')).toHaveCount(0)
 

@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - When your browser loses its connection to the hub, the session page no longer says "Node offline". It now shows "No hub connection" or "Connecting", and says "Node offline" only when the hub reports that the node is offline. The new session form and "nothing was sent" errors make the same distinction.
 - The red "disconnected from the hub" banner now appears about two seconds after the connection drops and stays until it is back. Before, it could stay hidden while a reconnect attempt hung.
+- Dragging the thinking level slider to the highest level now applies it. Before, the slider showed the highest level, but closing the picker went back to the previous one. Clicking the slider was not affected.
 
 ## [0.6.4] - 2026-12-22
 

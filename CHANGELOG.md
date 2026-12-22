@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Agent and model are now picked in one place when you start a session or hand a to-do to an agent. Agent logos are in a column on the left, with that agent's models and thinking level on the right. Switching back to an agent keeps what you had picked for it.
+- Agents are shown with their own logos instead of letters in the sidebar, session lists and the info panel.
+
 ### Fixed
 
 - Dragging the thinking level slider to the highest level now applies it. Before, the slider showed the highest level, but closing the picker went back to the previous one. Clicking the slider was not affected.

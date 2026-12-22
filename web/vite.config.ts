@@ -50,7 +50,7 @@ export default defineConfig({
     wasmFallback(),
     themeHtml(),
     // dist/THIRD-PARTY-LICENSES.txt。service worker 单独构建，CSS 里的 preflight 来自 Tailwind，这几个包要显式列出。
-    thirdPartyLicenses({ extra: ['tailwindcss', 'workbox-expiration', 'workbox-precaching', 'workbox-routing', 'workbox-strategies'] }),
+    thirdPartyLicenses({ extra: ['tailwindcss', 'workbox-expiration', 'workbox-precaching', 'workbox-routing', 'workbox-strategies'], vendored: true }),
     tanstackRouter({ target: 'react', autoCodeSplitting: true, routesDirectory: './src/routes', generatedRouteTree: './src/routeTree.gen.ts' }),
     react(),
     tailwindcss(),

@@ -57,7 +57,7 @@ describe('sidebar session rows', () => {
     const first = rowOf('First')
     const second = rowOf('Second')
     expect(first.querySelector('[data-agent-glyph="mock"]')).not.toBeNull()
-    expect(second.querySelector('[data-agent-glyph="codex"]')).toHaveTextContent('Cx')
+    expect(second.querySelector('svg[data-agent-glyph="codex"] path')).not.toBeNull()
     expect(second.querySelector('[data-agent-glyph]')).toHaveAttribute('aria-hidden')
     expect(within(second).getByText('Codex')).toHaveClass('sr-only')
   })

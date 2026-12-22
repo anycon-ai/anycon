@@ -6,6 +6,7 @@
 // 包的来源：主构建里真正进了 chunk 的模块（打包器输出的 `chunk.modules`，Vite 8 起是 Rolldown），加上 `extra` 列出的、不在主构建模块图里的包
 // （service worker 是 vite-plugin-pwa 单独构建的；CSS 里有 Tailwind 的 preflight），连同它们的运行时依赖。
 // workspace 包（@anycon/protocol 等）不在 node_modules 里，不计入。
+// 直接抄进源码的第三方素材（`src/components/agentLogos.ts` 的图形）没有对应的包，由 `VENDORED` 列出，许可证原文在 `scripts/licenses/`。
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +14,9 @@ import type { Plugin } from 'vite'
 
 const FILE_NAME = 'THIRD-PARTY-LICENSES.txt'
 const LICENSE_FILE = /^(licen[cs]e|copying|notice)([.-]|$)/i
+
+/** 抄进 `src/` 的第三方素材。 */
+const VENDORED = [{ id: '@lobehub/icons-static-svg@1.107.0', license: 'MIT', repo: 'https://github.com/lobehub/lobe-icons', file: 'lobehub-icons.txt' }]
 
 interface PackageJson {
   name?: string
@@ -54,7 +58,7 @@ function addWithDependencies(roots: Set<string>, root: string): void {
   }
 }
 
-function render(roots: Set<string>): string {
+function render(roots: Set<string>, vendored: typeof VENDORED): string {
   const entries = [...roots].map((root) => {
     const pkg = readPackageJson(root)
     const license = typeof pkg.license === 'string' ? pkg.license : (pkg.license?.type ?? 'UNKNOWN')
@@ -65,6 +69,9 @@ function render(roots: Set<string>): string {
       .map((f) => readFileSync(join(root, f), 'utf8').trim())
     return { id: `${pkg.name ?? root}@${pkg.version ?? '?'}`, license, repo, texts }
   })
+  for (const { file, ...rest } of vendored) {
+    entries.push({ ...rest, texts: [readFileSync(fileURLToPath(new URL(`./licenses/${file}`, import.meta.url)), 'utf8').trim()] })
+  }
   entries.sort((a, b) => a.id.localeCompare(b.id))
   const header = [
     'THIRD-PARTY SOFTWARE NOTICES (Web UI)',
@@ -86,8 +93,8 @@ function render(roots: Set<string>): string {
   return [...header, ...sections].join('\n')
 }
 
-/** `extra`：不在主构建模块图里、但会被打进产物的包名（从 web/ 目录解析）。 */
-export function thirdPartyLicenses({ extra = [] }: { extra?: string[] } = {}): Plugin {
+/** `extra`：不在主构建模块图里、但会被打进产物的包名（从 web/ 目录解析）。`vendored`：产物里有没有抄进 `src/` 的素材。 */
+export function thirdPartyLicenses({ extra = [], vendored = false }: { extra?: string[]; vendored?: boolean } = {}): Plugin {
   return {
     name: 'anycon-third-party-licenses',
     apply: 'build',
@@ -108,7 +115,7 @@ export function thirdPartyLicenses({ extra = [] }: { extra?: string[] } = {}): P
         if (!root) this.error(`third-party licenses: package ${name} not found from ${webDir}`)
         addWithDependencies(roots, root)
       }
-      this.emitFile({ type: 'asset', fileName: FILE_NAME, source: render(roots) })
+      this.emitFile({ type: 'asset', fileName: FILE_NAME, source: render(roots, vendored ? VENDORED : []) })
     },
   }
 }

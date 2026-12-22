@@ -42,11 +42,12 @@ function mount(agents: AgentInfo[] = [mockAgent({ capabilities: caps(['image/png
   return render(<NewSessionForm nodeId={NODE} project="app" />)
 }
 const createParams = () => rpc.calls.find((c) => c.method === 'session.create')?.params as SessionCreateParams | undefined
-/** 在 agent 下拉里选一个（下拉只在有多个可用 agent 时才有）。 */
+/** 换 agent：在模型弹层左边那一列里点（只在有多个可用 agent 时才有），选完收起弹层。 */
 async function pickAgent(id: string) {
-  await userEvent.click(screen.getByTestId('new-session-agent'))
-  await userEvent.click(await screen.findByTestId(`new-session-agent-${id}`))
-  await waitFor(() => expect(screen.getByTestId('new-session-agent')).toHaveAttribute('data-value', id))
+  await userEvent.click(screen.getByTestId('option-model'))
+  await userEvent.click(await screen.findByTestId(`option-agent-${id}`))
+  await waitFor(() => expect(screen.getByTestId('option-model')).toHaveAttribute('data-agent', id))
+  await userEvent.keyboard('{Escape}')
 }
 
 beforeEach(async () => {

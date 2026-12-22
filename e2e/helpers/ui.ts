@@ -327,6 +327,20 @@ export async function chooseOption(
   if (value !== null) await expect(trigger).toHaveAttribute('data-value', value, opts)
 }
 
+/**
+ * 派发对话框里换 agent。agent 和模型在同一个弹层里，左边一列是 agent；只有一个 agent 时没有这一列（触发器上没有 `data-agent`）。
+ */
+export async function chooseDispatchAgent(page: Page, agent: string): Promise<void> {
+  const trigger = page.getByTestId('dispatch-model')
+  await expect(trigger).toBeVisible()
+  if ((await trigger.getAttribute('data-agent')) === null) return
+  await trigger.click()
+  await page.getByTestId(`dispatch-agent-${agent}`).click()
+  await expect(trigger).toHaveAttribute('data-agent', agent)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('dispatch-model-popover')).toHaveCount(0)
+}
+
 /** 下拉当前选中的值（触发器上的 `data-value`）。 */
 export async function expectChosen(
   trigger: Locator,

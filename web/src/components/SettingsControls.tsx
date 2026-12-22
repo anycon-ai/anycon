@@ -12,7 +12,7 @@ import { Input } from '@/ui/Field'
 import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@/ui/Menu'
 import { Chip, Switch } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
-import { ModelThinkingControl } from './ModelThinkingControl'
+import { ModelThinkingControl, type AgentChoices } from './ModelThinkingControl'
 import { ComposerSlotsContext } from './composerSlots'
 import { Select, SelectOption } from '@/ui/Select'
 
@@ -29,6 +29,8 @@ export function DangerousDefaultHint({ agent, mode }: { agent: AgentInfo; mode: 
 
 export interface SettingsControlsProps {
   agent: AgentInfo
+  /** 还能换 agent 时（新建会话、派发）给：agent 和模型在同一个弹层里选。 */
+  agents?: AgentChoices
   value: Selection
   onChange: (next: Selection, info?: { thinkingAdjusted?: boolean }) => void
   /** 整体禁用（离线）。 */
@@ -45,8 +47,6 @@ export interface SettingsControlsProps {
   layout?: 'inline' | 'stacked'
   /** 调用方自己的控件：内联时放在左组最前面，堆叠时放在最上面。 */
   left?: ReactNode
-  /** 调用方自己的控件（新建会话的 agent）：内联时放在右组最前面（模型之前），堆叠时紧跟 `left`。 */
-  right?: ReactNode
   /**
    * 点了某个斜杠命令：调用方把它放进草稿（`known` 是这个 agent 的全部命令名，草稿开头已有其中之一时换掉它）。
    * 不给就不显示「斜杠命令」控件（节点设置、派发、信息面板用不到）。不受 `disabled` 影响：离线只拦发送，看说明、改草稿照常。
@@ -77,9 +77,9 @@ export function optionTrigger(stacked: boolean, pending = false): string {
 
 /**
  * 模型 / 思考 / 权限模式 / 更多选项。全部由 AgentInfo 驱动，不内置 agent 知识（spec/web.md § 5）。
- * 内联布局：左组 `[left][权限][更多]`，右组 `[right][模型 + 思考]` 靠右；堆叠布局从上到下排。
+ * 内联布局：左组 `[left][权限][更多]`，右组 `[（agent +）模型 + 思考]` 靠右；堆叠布局从上到下排。
  */
-export function SettingsControls({ agent, value, onChange, disabled, disabledReason, pending, dangerousForbidden, customKey, idPrefix, layout = 'inline', left, right, onInsertCommand }: SettingsControlsProps) {
+export function SettingsControls({ agent, agents, value, onChange, disabled, disabledReason, pending, dangerousForbidden, customKey, idPrefix, layout = 'inline', left, onInsertCommand }: SettingsControlsProps) {
   const { t } = useTranslation()
   const [pendingDanger, setPendingDanger] = useState<ModeInfo | null>(null)
   const [customOpen, setCustomOpen] = useState(false)
@@ -116,10 +116,11 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
   const modeText = mode?.label ?? value.mode ?? t('options.mode')
   const modeRisk = mode?.risk === 'dangerous' || mode?.risk === 'safe' ? `, ${t(`options.risk.${mode.risk}`)}` : ''
 
-  // 模型 + 思考等级：内联是一个按钮、一个弹层；堆叠是模型按钮加铺开的滑块
+  // （agent +）模型 + 思考等级：内联是一个按钮、一个弹层；堆叠是模型按钮加铺开的滑块
   const modelThinkingEl = (
     <ModelThinkingControl
       agent={agent}
+      agents={agents}
       value={value}
       onChange={onChange}
       stacked={stacked}
@@ -217,7 +218,6 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
       {stacked ? (
         <>
           {left}
-          {right}
           {modelThinkingEl}
           {modeEl}
           {moreEl}
@@ -234,7 +234,6 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
             {commandsEl}
           </div>
           <div className={slots ? 'ml-auto flex max-w-full items-center justify-end gap-1' : 'ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1'}>
-            {right}
             {modelThinkingEl}
             {slots?.end}
           </div>

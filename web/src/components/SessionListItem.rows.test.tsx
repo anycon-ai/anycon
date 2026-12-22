@@ -33,7 +33,7 @@ describe('session list rows', () => {
       </SessionList>,
     )
     const meta = screen.getByTestId('session-list-meta')
-    expect(meta.querySelector('[data-agent-glyph="codex"]')).toHaveTextContent('Cx')
+    expect(meta.querySelector('svg[data-agent-glyph="codex"] path')).not.toBeNull()
     expect(meta).toHaveTextContent('gpt-6')
     expect(within(meta).getByTestId('session-list-project')).toHaveTextContent('app')
     expect(within(meta).getByTestId('session-list-branch')).toHaveTextContent('anycon/fix')

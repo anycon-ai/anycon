@@ -2170,6 +2170,8 @@
     "model": "模型",
     "thinking": "思考",
     "modelAndThinking": "模型和思考",
+    "agentAndModel": "Agent 和模型",
+    "noModelList": "这个 agent 没有报告模型列表，会用它自己的默认模型。",
     "mode": "权限模式",
     "more": "更多",
     "moreChanged": "更多，{{count}} 项已更改",

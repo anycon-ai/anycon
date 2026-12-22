@@ -3419,7 +3419,7 @@ opencode acp --pure
 | agent | macOS | Linux | Windows |
 |---|---|---|---|
 | Claude Code | 对接层已写，真实 CLI 的测试通过（§ 29.4） | 没有 | 没有 |
-| Codex | 对接层已写，真实 Codex 的测试通过（0.171.0；0.179.0 只用假模型服务测过拉起和一轮）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
+| Codex | 对接层已写，真实 Codex 的测试通过（已登录，0.171.0 和 0.179.0）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
 | OpenCode | 对接层已写，真实 OpenCode 的测试通过（1.19.6，MiniMax-M4）：缺省全部拒绝、只放行工作区工具，拉起前预检（§ 29.4） | 同一组真实测试通过（Ubuntu 26.04，x86_64，1.19.6，MiniMax-M4） | 没有 |
 
 工作区 server 和三种 agent 的对接层都已写，各自的真实 agent 测试在 macOS 上通过；OpenCode 的在 Linux 上也通过了。Claude Code 和 Codex 在 Linux、三种 agent 在 Windows 上还没有跑过（要在那台机器上登录）。

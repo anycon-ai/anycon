@@ -187,6 +187,7 @@
     "childrenWorking": "Running",
     "childrenRunning_one": "{{count}} sub-session running",
     "childrenRunning_other": "{{count}} sub-sessions running",
+    "accountMenu": "Account menu, {{name}}",
     "accountSettings": "Account settings",
     "admin": "Admin",
     "signOut": "Sign out",

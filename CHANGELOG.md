@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [0.6.4] - 2026-12-21
+## [0.6.4] - 2026-12-22
 
 ### Added
 
@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Hub (`multi` mode): `ANYCON_QUOTA_DAEMONS` now defaults to 2 nodes per account instead of 3, the same limit as the public hub's free plan. If you run a `multi` hub and want to keep 3, set it to `3`. Nodes that are already paired stay connected.
+- On phones, the sidebar has much more room to scroll. Inbox and To-dos now scroll together with your sessions, the logo row is gone, and your account is an icon next to Twin at the bottom.
+- Projects you collapse in the sidebar stay collapsed when you reopen the sidebar or reload the page.
 - The model picker shows the thinking level as text without the Anycon icon.
 - When a repeating to-do with "close automatically" is closed, the sessions it started are now archived too. A worktree without uncommitted changes is deleted with them, and the conversation stays viewable. Sessions that are still running, or have a message waiting, are left alone.
 - In the sidebar, the "From the to-do list" group shows the latest 5 sessions, with a "Show N more" button for the rest, like the sessions you start by hand. The session you are viewing is always listed.

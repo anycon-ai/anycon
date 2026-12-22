@@ -73,6 +73,8 @@ export interface PrefsState {
   sidebarRecent: boolean
   /** 左栏项目下面，从清单项派出的会话收成一行「来自清单 N」；默认开，外观设置里可以关（spec/web.md § 3）。 */
   sidebarFoldTodo: boolean
+  /** 左栏里收起的项目（`${nodeId}:${project}`）；默认都展开。手机的抽屉每次关上就卸载，不存下来的话再打开又全部展开。 */
+  sidebarCollapsed: string[]
   lastNode: string | null
   /** 「记一项」上次记到哪个节点（多个节点支持清单时的缺省，spec/web.md § 4.12.1）。 */
   lastTodoNode: string | null
@@ -94,13 +96,14 @@ export interface PrefsState {
   /** key = `${nodeId}:${project}`：这个浏览器在这个项目上次选的工作位置（ADR-34）。 */
   lastWorkspace: Record<string, SessionWorkspaceMode>
   customModels: Record<string, string[]>
-  set: (patch: Partial<Omit<PrefsState, 'set' | 'setLastUsed' | 'setLastWorkspace' | 'addCustomModel' | 'setInfoCollapsed' | 'setTwinCollapsed' | 'setAgentCollapsed'>>) => void
+  set: (patch: Partial<Omit<PrefsState, 'set' | 'setLastUsed' | 'setLastWorkspace' | 'addCustomModel' | 'setInfoCollapsed' | 'setTwinCollapsed' | 'setAgentCollapsed' | 'setSidebarCollapsed'>>) => void
   setLastUsed: (key: string, value: Candidate) => void
   setLastWorkspace: (key: string, mode: SessionWorkspaceMode) => void
   addCustomModel: (key: string, model: string) => void
   setInfoCollapsed: (key: string, collapsed: boolean) => void
   setTwinCollapsed: (nodeId: string, collapsed: boolean) => void
   setAgentCollapsed: (key: string, collapsed: boolean) => void
+  setSidebarCollapsed: (key: string, collapsed: boolean) => void
 }
 
 /** 这个浏览器在这次页面加载之前有没有存过偏好（有 = 老用户）。读不了 localStorage 时当作新用户：宁可不打扰。 */
@@ -169,6 +172,7 @@ export const usePrefs = create<PrefsState>()(
       sidebarSpace: null,
       sidebarRecent: true,
       sidebarFoldTodo: true,
+      sidebarCollapsed: [],
       lastNode: null,
       lastTodoNode: null,
       lastTodoNodeBySpace: {},
@@ -201,6 +205,11 @@ export const usePrefs = create<PrefsState>()(
         set((s) => {
           if (s.agentCollapsed.includes(key) === collapsed) return s
           return { agentCollapsed: collapsed ? [...s.agentCollapsed, key] : s.agentCollapsed.filter((k) => k !== key) }
+        }),
+      setSidebarCollapsed: (key, collapsed) =>
+        set((s) => {
+          if (s.sidebarCollapsed.includes(key) === collapsed) return s
+          return { sidebarCollapsed: collapsed ? [...s.sidebarCollapsed, key] : s.sidebarCollapsed.filter((k) => k !== key) }
         }),
     }),
     {
@@ -243,6 +252,7 @@ export const usePrefs = create<PrefsState>()(
         sidebarSpace: s.sidebarSpace,
         sidebarRecent: s.sidebarRecent,
         sidebarFoldTodo: s.sidebarFoldTodo,
+        sidebarCollapsed: s.sidebarCollapsed,
         lastNode: s.lastNode,
         lastTodoNode: s.lastTodoNode,
         lastTodoNodeBySpace: s.lastTodoNodeBySpace,

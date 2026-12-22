@@ -154,6 +154,10 @@ test.describe.serial('待处理', () => {
       timeout: CONNECT_TIMEOUT,
     })
     await expect(drawer.getByTestId('node-switcher')).toBeVisible()
+    // 固定的只有顶上和底下各一行，导航和会话树一起滚（ADR-88）：滚动区至少占抽屉的四分之三
+    const drawerBox = (await drawer.boundingBox())!
+    const scrollBox = (await drawer.getByTestId('sidebar-scroll').boundingBox())!
+    expect(scrollBox.height / drawerBox.height).toBeGreaterThan(0.75)
     await drawer
       .getByRole('link', { name: /run permission/i })
       .first()

@@ -2,12 +2,15 @@
 // 拉取、防抖在 features/worktree/git.ts。
 import { create } from 'zustand'
 import type { PullRequestInfo, SessionGitStatus } from '@/protocol'
+import type { NodeConnState } from '@/transport/connection'
 
 /** 拉取失败的原因：daemon 的 `data.reason`（`not_git`、`worktree_missing`…），没有就是错误码；`code` 是错误码本身。 */
 export interface GitFetchError {
   code: string
   reason: string
   message: string
+  /** 没发出去（`offline`）时的连接状态：连不上 hub 还是节点离线。 */
+  conn?: NodeConnState
 }
 
 export interface GitEntry {

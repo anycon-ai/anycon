@@ -14,6 +14,14 @@ describe('pickBanner', () => {
     expect(pickBanner({ ...base, hubPhase: 'hub_connecting', hubAttempt: 0 })).toBeNull()
     expect(pickBanner({ ...base, hubPhase: 'hub_connecting', hubAttempt: 2 })).toBe('hub_reconnecting')
   })
+  it('once the page has been connected, only the time since the drop counts', () => {
+    // 强制重连会把失败次数清零；网络不通时连接一直停在「正在连」，红条也要出来
+    const retrying = { ...base, hubPhase: 'hub_connecting' as const, hubAttempt: 0, hubConnectedOnce: true }
+    expect(pickBanner({ ...retrying, hubDownLong: true })).toBe('hub_reconnecting')
+    expect(pickBanner({ ...retrying, hubDownLong: false })).toBeNull()
+    expect(pickBanner({ ...retrying, hubPhase: 'hub_disconnected', hubAttempt: 1, hubDownLong: false })).toBeNull()
+    expect(pickBanner({ ...retrying, hubIdle: true, hubDownLong: true })).toBeNull()
+  })
   it('does not flash reconnecting before the transport starts', () => {
     expect(pickBanner({ ...base, started: false, hubPhase: 'hub_disconnected' })).toBeNull()
   })

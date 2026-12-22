@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Fixed
+
+- When your browser loses its connection to the hub, the session page no longer says "Node offline". It now shows "No hub connection" or "Connecting", and says "Node offline" only when the hub reports that the node is offline. The new session form and "nothing was sent" errors make the same distinction.
+- The red "disconnected from the hub" banner now appears about two seconds after the connection drops and stays until it is back. Before, it could stay hidden while a reconnect attempt hung.
+
 ## [0.6.4] - 2026-12-22
 
 ### Added

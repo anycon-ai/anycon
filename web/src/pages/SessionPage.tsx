@@ -9,6 +9,7 @@ import { Composer, type ComposerOptionsControl } from '@/components/Composer'
 import { autoModeUnavailable, localizeAgentMode } from '@/features/mirror/agent'
 import { PageHeader } from '@/components/PageHeader'
 import { ConnectionIcon, SessionStatusIcon, sessionTone } from '@/components/StatusDot'
+import { connectionTone } from '@/components/useConnectionLabel'
 import { attachmentSupport } from '@/features/attachments/support'
 import { sessionWorkDir } from '@/features/files/paths'
 import { discardRefs, restoreAttachments } from '@/features/attachments/composerUploads'
@@ -53,6 +54,7 @@ import { SessionFilesProvider, useSessionFiles } from '@/features/session/ui/Loc
 import { WorkDirContext } from '@/features/session/ui/workDirContext'
 import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFilesContext'
 import { describeError, describeMarkError } from '@/lib/errors'
+import { unreachableReason, unreachableText } from '@/lib/unreachable'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { useIsPhone, useMediaQuery } from '@/lib/useMediaQuery'
 import { usePageTitle } from '@/lib/pageTitle'
@@ -191,6 +193,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 主 turn 结束后 agent 进程里还在跑的后台任务（后台 subagent、后台命令）。旧 daemon 不发这个字段，按 0 处理
   const backgroundTasks = summary?.background_tasks ?? 0
   const offline = entry?.conn !== 'ready'
+  // 没就绪不等于节点离线：可能是这个浏览器连不上 hub，也可能还在连接
+  const unreachable = unreachableReason(entry?.conn)
   // 已归档的会话不能 `send`（daemon 回 `invalid` / `archived`）：输入框换成「已归档 · 取消归档」，也不再给「重试这一轮」
   const archived = !!summary?.archived
   const agent = entry?.agents.find((a) => a.id === summary?.agent)
@@ -362,12 +366,12 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 分支 chip 宽屏放在输入框上方靠右，窄屏和其他选项一起在「⚙」底部弹层里；点了切到「改动」
   const branchChip = () => (gitAvailable ? <BranchChip worktree={worktree} status={gitStatus} onOpen={openChanges} /> : null)
   const uncommitted = gitStatus?.uncommitted ?? 0
-  const forkReason = offline ? t('fork.offline')
+  const forkReason = offline ? unreachableText(t, entry.conn, 'fork.offline')
     : !agent?.capabilities?.fork ? t('fork.agentUnsupported')
     : running ? t('fork.busy')
     : undefined
   const showRewind = entry.info?.capabilities.session_rewind && (agent?.capabilities?.rewind || agent?.capabilities?.rewind_files)
-  const rewindDisabledReason = offline ? t('rewind.offline')
+  const rewindDisabledReason = offline ? unreachableText(t, entry.conn, 'rewind.offline')
     : running || backgroundTasks > 0 || allPending.length > 0 || (view?.queuedMessages ?? 0) > 0 ? t('rewind.reasons.busy')
     : undefined
   const showFork = !!summary && !!entry.info?.capabilities.session_fork
@@ -381,7 +385,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           value={selection}
           onChange={onChange}
           disabled={offline}
-          disabledReason={t('options.offlineLocked')}
+          disabledReason={unreachableText(t, entry.conn, 'options.offlineLocked')}
           pending={pendingSettings}
           dangerousForbidden={entry.dangerousForbidden}
           customKey={`${nodeId}:${agent.id}`}
@@ -520,8 +524,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         <SelectionCapture />
         <PageHeader
           root
-          // 手机上节点状态不单独显示：节点不在线时会话状态点本身就是「离线」
-          showNodeStatus={!phone}
+          // 手机上不单独显示节点状态；没连上时会话状态 chip 说的就是原因，也不再说一遍
+          showNodeStatus={!phone && !unreachable}
           crumbs={[
             { label: entry.name, nodeStatus: true, to: { to: '/n/$node', params: { node: nodeParam } } },
             ...(project ? [{ label: project, to: { to: '/n/$node/p/$project', params: { node: nodeParam, project } } }] : []),
@@ -546,9 +550,9 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                   {modeLabel(dangerousMode.id)}
                 </Chip>
               ) : null}
-              {offline ? (
-                <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} icon={<ConnectionIcon conn="peer_offline" />} className="shrink-0">
-                  <span data-status="offline">{t('status.session.offline')}</span>
+              {unreachable ? (
+                <Chip tone={connectionTone(entry.conn)} testId="session-status" dataState={entry.conn} dotOnMobile title={unreachableText(t, entry.conn, 'status.unreachable.node')} icon={<ConnectionIcon conn={entry.conn} />} className="shrink-0">
+                  <span data-status={unreachable}>{t(`status.unreachable.${unreachable}`)}</span>
                 </Chip>
               ) : (
                 // 状态各有各的形状（手机上 chip 只剩这个图标），不只靠颜色区分
@@ -774,7 +778,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                       )
                     }
                     options={agent ? options : undefined}
-                    attachments={attachSupport ? { nodeId, accept: attachSupport.images, files: attachSupport.files, limits: attachSupport.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
+                    attachments={attachSupport ? { nodeId, accept: attachSupport.images, files: attachSupport.files, limits: attachSupport.limits, disabledReason: offline ? unreachableText(t, entry.conn, 'composer.attachOffline') : undefined } : undefined}
                     focusToken={focusToken}
                     autoFocus
                     onStop={() => void cancelTurn(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}

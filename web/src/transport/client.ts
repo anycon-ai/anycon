@@ -82,6 +82,8 @@ export interface HubSnapshot {
   phase: HubPhase
   /** 当前没有节点需要 hub。 */
   idle?: boolean
+  /** 页面在后台，连接是我们主动断开的（spec/web.md § 7），不是断线。 */
+  suspended?: boolean
   halt: HubHalt
   attempt: number
   retryInMs: number | null
@@ -439,6 +441,7 @@ export class AnyconClient {
     return {
       phase: this.hubMachine.phase,
       idle: !this.needsHub(),
+      suspended: this.suspended,
       halt: this.hubMachine.halt ?? (this.hasDisplacedNode() ? 'superseded' : null),
       attempt: this.hubMachine.attempt,
       retryInMs: this.hubMachine.retryInMs,
@@ -590,13 +593,24 @@ export class AnyconClient {
     await this.deps.storage.deleteNode(nodeId)
   }
 
+  /**
+   * 链路没就绪、请求发不出去：带上这一刻的连接状态，界面才说得清是连不上 hub 还是节点离线（`lib/errors.ts`）。
+   * 状态还是 `ready` 却发不出去，是连接正在关、状态还没更新：当作还在连接，不怪节点。
+   */
+  private offlineError(nodeId: string, method: string): RpcCallError {
+    const conn = this.nodeConn(nodeId)
+    return new RpcCallError('offline', `${method}: node link not ready`, undefined, undefined, conn === 'ready' ? 'noise_handshaking' : conn)
+  }
+
   async request<R = unknown>(nodeId: string, method: string, params: unknown = {}, timeoutMs?: number): Promise<R> {
     const link = this.activeLink(nodeId)
     if (!link) {
       if (!this.links.has(nodeId)) throw new Error(`unknown node ${nodeId}`)
-      throw new RpcCallError('offline', `${method}: node link not ready`)
+      throw this.offlineError(nodeId, method)
     }
-    const result = await link.request<R>(method, params, timeoutMs)
+    const result = await link.request<R>(method, params, timeoutMs).catch((e: unknown) => {
+      throw e instanceof RpcCallError && e.kind === 'offline' ? this.offlineError(nodeId, method) : e
+    })
     if (method === 'node.info' && this.activeLink(nodeId) === link) this.reconcileDirectInfo(nodeId, result as NodeInfo)
     return result
   }

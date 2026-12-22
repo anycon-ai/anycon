@@ -4,6 +4,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { PreviewPort, PreviewSetPortAllowedParams, PreviewSetPortAllowedResult } from '@/protocol'
 import { describeError } from '@/lib/errors'
+import { unreachableText } from '@/lib/unreachable'
 import { useIsWide } from '@/lib/useMediaQuery'
 import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
@@ -66,6 +67,7 @@ export interface PreviewViewProps {
  */
 export function PreviewView({ nodeId, sessionId, template, offline }: PreviewViewProps) {
   const { t } = useTranslation()
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
   const wide = useIsWide()
   const ports = usePreviewPorts(nodeId, sessionId, !offline)
   const [selected, setSelected] = useState<number | null>(null)
@@ -353,7 +355,7 @@ export function PreviewView({ nodeId, sessionId, template, offline }: PreviewVie
         </form>
       ) : null}
 
-      {offline ? <Notice testId="preview-offline">{t('preview.offline')}</Notice> : null}
+      {offline ? <Notice testId="preview-offline">{unreachableText(t, conn, 'preview.offline')}</Notice> : null}
       {ports.detection === 'unavailable' ? <Notice testId="preview-detection-hint">{t('preview.detectionUnavailable')}</Notice> : null}
       {portsFailed ? <Notice testId="preview-ports-error">{t('preview.portsError', { error: describeError(ports.error, t) })}</Notice> : null}
       {error !== null && frame ? (

@@ -119,8 +119,13 @@
       "ended": "Ended",
       "error": "Error",
       "interrupted": "Interrupted",
-      "background": "Running in background",
-      "offline": "Node offline"
+      "background": "Running in background"
+    },
+    "unreachable": {
+      "hub": "No hub connection",
+      "connecting": "Connecting",
+      "node": "Node offline",
+      "rejected": "Not recognized"
     },
     "node": {
       "hub_disconnected": "Disconnected",
@@ -132,8 +137,13 @@
       "noise_failed": "Not recognized"
     }
   },
+  "unreachable": {
+    "hub": "This browser cannot reach the hub, so it does not know whether the node is online. Check your network.",
+    "connecting": "Still connecting. Try again in a moment.",
+    "rejected": "This node does not recognize this browser. Pair it again."
+  },
   "banner": {
-    "hubReconnecting": "Disconnected from the hub. Reconnecting…",
+    "hubReconnecting": "This browser is disconnected from the hub. Reconnecting… New messages stay on this device.",
     "retryNow": "Retry now",
     "superseded": "This browser is connected in another tab. Only one tab can hold the connection.",
     "useHere": "Use this tab",
@@ -3689,6 +3699,11 @@
   },
   "errors": {
     "nodeOffline": "The node is offline. Nothing was sent.",
+    "unreachable": {
+      "hub": "This browser cannot reach the hub. Nothing was sent. Check your network.",
+      "connecting": "Still connecting. Nothing was sent. Try again in a moment.",
+      "rejected": "This node does not recognize this browser. Nothing was sent."
+    },
     "linkCodeNotPaired": "{{node}} is not connected to the hub as a paired device. Pair it with your account and try again.",
     "timeout": "The node did not answer in time.",
     "connectionLost": "The connection was lost.",
@@ -4012,6 +4027,7 @@
     "messageQueued": "Queued. It will be sent after this turn.",
     "messageFailed": "Could not send the message.",
     "messageUnsent": "The node is offline. The message is saved and will be sent when it is back.",
+    "messageUnsentNotConnected": "Not connected yet. The message is saved and will be sent once connected.",
     "view": "Compare",
     "viewBase": "Against base",
     "viewBaseNamed": "Against {{base}}",

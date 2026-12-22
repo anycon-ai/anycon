@@ -26,7 +26,7 @@ const generation = new Map<string, number>()
 
 function toFetchError(e: unknown): GitFetchError {
   if (e instanceof RpcCallError && e.kind === 'rpc') return { code: e.code ?? 'internal', reason: e.reason ?? e.code ?? 'internal', message: e.message }
-  return { code: e instanceof RpcCallError ? e.kind : 'internal', reason: e instanceof RpcCallError ? e.kind : 'internal', message: e instanceof Error ? e.message : String(e) }
+  return { code: e instanceof RpcCallError ? e.kind : 'internal', reason: e instanceof RpcCallError ? e.kind : 'internal', message: e instanceof Error ? e.message : String(e), conn: e instanceof RpcCallError ? e.conn : undefined }
 }
 
 async function fetchOnce(nodeId: string, sessionId: string, includePr: boolean): Promise<void> {

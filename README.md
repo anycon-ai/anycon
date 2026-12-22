@@ -202,7 +202,7 @@ These are the key points. The full text is in [docs/privacy.md](docs/privacy.md)
 
 ```bash
 docker run -d --name anycon-hub -p 127.0.0.1:8900:8900 -v anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:0.6.3
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:0.6.4
 docker logs anycon-hub
 ```
 
@@ -215,7 +215,7 @@ The hub prints the admin token once on first start. This example uses a TLS reve
 - `anycon service install` registers a launchd agent on macOS, a systemd user service on Linux, and a scheduled task on Windows that starts the daemon at logon without a console window.
 - Self-update (macOS and Linux, installed with the script) downloads the release from GitHub, verifies its build provenance offline, waits until no session is running, and rolls back the binary and any database migration if the new version fails to start. It is off while running as root. An existing standalone binary without the installer's marker joins after you confirm a local `anycon update`. See [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查).
 - Each [GitHub release](https://github.com/anycon-ai/anycon/releases) also carries the prebuilt binaries, with checksums and build provenance.
-- The hub image is built for `linux/amd64` and `linux/arm64` and tagged `<version>` (e.g. `0.6.3`), `<major>.<minor>` (`0.6`), and `latest`. Pin a version in production.
+- The hub image is built for `linux/amd64` and `linux/arm64` and tagged `<version>` (e.g. `0.6.4`), `<major>.<minor>` (`0.6`), and `latest`. Pin a version in production.
 - From source: `cargo install --path crates/cli --locked` in a clone (needs a current stable Rust toolchain; on Windows also `cargo install --path crates/windows-launcher --locked` for the console-less launcher the service uses), and `docker build -f docker/hub.Dockerfile -t anycon-hub .` for the hub image.
 
 </details>

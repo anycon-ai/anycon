@@ -733,10 +733,12 @@ html[data-font='lg'] {
   background: var(--accent-text);
   animation-delay: 40ms;
 }
-/* 扫过填充的光：同信息面板的 token-sweep，渐变宽 300%，从左边界外走到右边界外，播完不留痕 */
+/* 扫过填充的光：同信息面板的 token-sweep，渐变宽 300%，从左边界外走到右边界外，播完不留痕。
+   不接指针事件：挪开最后一档时它会卸掉，按在它上面开始的拖动会丢掉指针捕获 */
 .thinking-max-sheen {
   position: absolute;
   inset: 0;
+  pointer-events: none;
   background-image: linear-gradient(100deg, transparent 38%, rgb(255 255 255 / 0.7) 50%, transparent 62%);
   background-size: 300% 100%;
   background-repeat: no-repeat;

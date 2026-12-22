@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Fixed
+
+- Dragging the thinking level slider to the highest level now applies it. Before, the slider showed the highest level, but closing the picker went back to the previous one. Clicking the slider was not affected.
+
 ## [0.6.4] - 2026-12-22
 
 ### Added

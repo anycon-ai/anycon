@@ -294,7 +294,8 @@ function ThinkingSlider({ choices, value, onPick, disabled, pending, idPrefix }:
           </Slider.Track>
           <Slider.Thumb aria-label={t('options.thinking')} aria-valuetext={shownText} className="relative block size-7.5 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid={`${idPrefix}-thinking-thumb`}>
             {/* 圆点和下面的火花是兄弟节点，key 要带前缀区分：同一个 key 时 React 卸不干净，拉回来后会多留一个圆点 */}
-            <span key={bursting ? `core-${burst}` : 'rest'} className={cn('block size-full rounded-full border border-fg-subtle bg-white shadow-sm forced-colors:border-[ButtonText] forced-colors:bg-[Canvas]', atMax && 'thinking-max-core', bursting && 'thinking-max-pop')} />
+            {/* 圆点不接指针事件：Radix 把指针捕获设在按到的那个元素上，圆点拉满时换 key 重新挂载，捕获会跟着丢，松手就不提交了 */}
+            <span key={bursting ? `core-${burst}` : 'rest'} className={cn('pointer-events-none block size-full rounded-full border border-fg-subtle bg-white shadow-sm forced-colors:border-[ButtonText] forced-colors:bg-[Canvas]', atMax && 'thinking-max-core', bursting && 'thinking-max-pop')} />
             {bursting ? (
               <span key={`burst-${burst}`} className="thinking-max-burst" aria-hidden>
                 {SPARKS.map((a, i) => (

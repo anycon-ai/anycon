@@ -7,6 +7,7 @@ import { OwnerPasswordDialog } from '@/features/nodesettings/OwnerPasswordDialog
 import { describeError } from '@/lib/errors'
 import { cleanHintText } from '@/lib/hint'
 import { useNodeParam } from '@/lib/nav'
+import { unreachableLabel, unreachableReason, unreachableText } from '@/lib/unreachable'
 import { useNodes, type NodeEntry } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Dot, Spinner, Switch } from '@/ui/Misc'
@@ -59,7 +60,7 @@ export function MirrorLinks({ node }: { node: NodeEntry }) {
           <Button size="sm" disabled={!online} onClick={refresh}>{t('todos.retry')}</Button>
         </div>
       ) : !links && online ? <Spinner /> : null}
-      {!online ? <p className="text-sm text-fg-muted">{t('errors.nodeOffline')}</p> : null}
+      {!online ? <p className="text-sm text-fg-muted">{unreachableText(t, node.conn, 'errors.nodeOffline')}</p> : null}
       {links?.length === 0 ? <p className="text-sm text-fg-muted">{t('mirror.none')}</p> : null}
       {added ? <LinkAdded link={links?.find((link) => link.node_id === added.node_id) ?? added} /> : null}
       <ul className="space-y-2">
@@ -95,13 +96,17 @@ function LinkRow({ nodeId, link, offline, enabled, onRemove, onTrustChanged, onT
   const { t } = useTranslation()
   const status = link.status
   const online = !offline && link.online
+  // 这个浏览器没连上节点（不是节点离线）时，那一头在不在线也不知道：不说它离线
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const reason = unreachableReason(conn)
+  const unknown = offline && reason !== null && reason !== 'node' ? unreachableLabel(t, conn) : null
   const unavailable = !enabled ? 'target_off' : !online ? 'host_offline' : status?.paused ? 'source_paused' : undefined
   return (
     <li className="space-y-2 rounded-md border border-border p-3" data-testid="mirror-link">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="min-w-0 truncate font-medium">{cleanHintText(link.name) || link.node_id}</span>
-          <span className="inline-flex items-center gap-1 text-sm text-fg-muted"><Dot tone={online ? 'success' : 'neutral'} />{online ? t('devices.online') : t('devices.offline')}</span>
+          <span className="inline-flex items-center gap-1 text-sm text-fg-muted"><Dot tone={online ? 'success' : 'neutral'} />{unknown ?? (online ? t('devices.online') : t('devices.offline'))}</span>
         </div>
         <Button size="sm" variant="outline-danger" disabled={offline} onClick={onRemove}>{t('mirror.disconnect')}</Button>
       </div>
@@ -117,7 +122,7 @@ function LinkRow({ nodeId, link, offline, enabled, onRemove, onTrustChanged, onT
             return (
               <li key={agent.id} className="flex flex-wrap items-baseline gap-x-2">
                 <span className="min-w-0 truncate font-medium">{cleanHintText(agent.label) || agent.id}</span>
-                <span className="text-fg-muted">{problem ?? t('agent.status.ready')}</span>
+                <span className="text-fg-muted">{unknown ?? problem ?? t('agent.status.ready')}</span>
               </li>
             )
           })}
@@ -138,7 +143,8 @@ function TrustControl({ nodeId, link, offline, enabled, onChanged, onFailed }: {
   const name = cleanHintText(link.name) || link.node_id
   const trusted = link.trust_reviewer === true
   // 离线时什么都不能改；`[mirror] target` 关着只挡打开，关掉照常
-  const reason = offline ? t('mirror.trust.offline') : !trusted && !enabled ? t('mirror.targetOff') : null
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const reason = offline ? unreachableText(t, conn, 'mirror.trust.offline') : !trusted && !enabled ? t('mirror.targetOff') : null
   const noReviewer = !!link.status && !link.status.agents.some((agent) => agent.reviewer === true)
   const baseId = `mirror-trust-${link.node_id}`
   const label = t('mirror.trust.label', { name })
@@ -222,9 +228,10 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
   const submitting = useRef(false)
   const peer = byId[picked]
   const blocked = peer ? mirrorCandidateBlock(peer, links) : null
-  const unavailable = blocked ? t(`mirror.blocked.${blocked}`)
+  const unavailable = blocked === 'offline' ? unreachableText(t, peer?.conn, 'mirror.blocked.offline')
+    : blocked ? t(`mirror.blocked.${blocked}`)
     : !peer ? t(picked ? 'mirror.errors.candidateUnpaired' : 'mirror.errors.pickRequired')
-    : node.conn !== 'ready' ? t('errors.nodeOffline')
+    : node.conn !== 'ready' ? unreachableText(t, node.conn, 'errors.nodeOffline')
     : node.info?.mirror_target !== true ? t('mirror.targetOff')
     : null
   const peerIds = order.filter((id) => id !== node.id && byId[id])
@@ -272,7 +279,7 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
                   <input type="radio" name="mirror-peer" className="mt-1 shrink-0" disabled={!!block} checked={picked === id} onChange={() => { setPicked(id); setError('') }} />
                   <span className="min-w-0">
                     <span className="block truncate">{cleanHintText(entry.name) || id}</span>
-                    {block ? <span className="block text-fg-muted">{t(`mirror.blocked.${block}`)}</span> : null}
+                    {block ? <span className="block text-fg-muted">{block === 'offline' ? unreachableText(t, entry.conn, 'mirror.blocked.offline') : t(`mirror.blocked.${block}`)}</span> : null}
                   </span>
                 </label>
               )

@@ -31,3 +31,8 @@ export function unreachableText(t: TFunction, conn: NodeConnState | undefined, n
   const reason = unreachableReason(conn)
   return reason === null || reason === 'node' ? t(nodeKey) : t(`unreachable.${reason}`)
 }
+
+/** 短标签（状态行、下拉项后缀）：「未连接 hub」「连接中」「节点离线」「不被识别」。只在节点没就绪时调用。 */
+export function unreachableLabel(t: TFunction, conn: NodeConnState | undefined): string {
+  return t(`status.unreachable.${unreachableReason(conn) ?? 'node'}`)
+}

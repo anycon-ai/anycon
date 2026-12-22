@@ -13,6 +13,7 @@ import { describeError } from '@/lib/errors'
 import { cleanHintText } from '@/lib/hint'
 import { useNodeParam } from '@/lib/nav'
 import { useNow } from '@/lib/useNow'
+import { unreachableText } from '@/lib/unreachable'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { useEnroll } from '@/stores/enroll'
@@ -51,7 +52,8 @@ export function DevicesTab({ nodeId, mirrorDevice, onClearMirrorDevice }: { node
   })
   const supportsDirect = useNodes((s) => s.byId[nodeId]?.info?.capabilities.direct === true)
   const devices = useNodes((s) => s.byId[nodeId]?.devices)
-  const offline = useNodes((s) => s.byId[nodeId]?.conn !== 'ready')
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const offline = conn !== 'ready'
   const self = useHub((s) => s.snapshot.deviceId)
   const [loading, setLoading] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -163,7 +165,7 @@ export function DevicesTab({ nodeId, mirrorDevice, onClearMirrorDevice }: { node
         <Link className="text-accent-text underline" to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'limits' }}>{t('mirror.openLimits')}</Link>
       </p> : null}
       {mirrorDevice && !linkedMirror && (loaded || offline) ? (
-        <p role="status" className="text-sm text-fg-muted">{t(offline ? 'errors.nodeOffline' : 'mirror.scope.deviceMissing')}</p>
+        <p role="status" className="text-sm text-fg-muted">{offline ? unreachableText(t, conn, 'errors.nodeOffline') : t('mirror.scope.deviceMissing')}</p>
       ) : null}
       <ul className="space-y-2" data-testid="device-list">
         {(devices ?? []).map((d) => (

@@ -5,6 +5,7 @@ import { Link } from '@tanstack/react-router'
 import { Ellipsis } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNodeParam } from '@/lib/nav'
+import { unreachableText } from '@/lib/unreachable'
 import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
@@ -25,7 +26,7 @@ export function ExtractMenu({ nodeId, sessionId, children }: { nodeId: string; s
   const managed = node?.info?.capabilities.judge_backends === true
   const offline = node?.conn !== 'ready'
   const running = state?.kind === 'running'
-  const hint = !configured ? t(managed ? 'rules.extract.not_configuredManaged' : 'rules.extract.not_configured') : offline ? t('rules.extract.offline') : undefined
+  const hint = !configured ? t(managed ? 'rules.extract.not_configuredManaged' : 'rules.extract.not_configured') : offline ? unreachableText(t, node?.conn, 'rules.extract.offline') : undefined
   const message = state?.kind === 'done' ? extractResultText(state.run, t) : state?.kind === 'error' ? extractRejectedText(state.error, t, managed) : state ? t(`rules.extract.${state.kind}`) : ''
   return (
     <>

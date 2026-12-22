@@ -7,6 +7,7 @@ import type { TwinRun, TwinSkipReason } from '@/protocol'
 import { shortNodeId } from '@/lib/ids'
 import { formatDateTime, formatDay, formatTime } from '@/lib/format'
 import { describeError } from '@/lib/errors'
+import { unreachableLabel } from '@/lib/unreachable'
 import { useNodes } from '@/stores/nodes'
 import { useTodos } from '@/features/todos/store'
 import { Button } from '@/ui/Button'
@@ -232,10 +233,10 @@ function RunLine({ nodeId, run, open }: { nodeId: string; run: TwinRun; open: bo
   )
 }
 /**
- * 勾选的、支持 Twin 的节点合起来的一句状态：处理中几项、等你几项、开着 / 关着 / 暂停；`offline` 是有这样的节点不在线。
+ * 勾选的、支持 Twin 的节点合起来的一句状态：处理中几项、等你几项、开着 / 关着 / 暂停；`unreachable` 是有这样的节点没连上时的原因（有真的离线的就说离线）。
  * 没有这样的节点时是 null。左栏底部的 Twin 入口和清单页、Twin 页顶上的状态条共用。
  */
-export function useTwinSummary(): { text: string; offline: boolean } | null {
+export function useTwinSummary(): { text: string; unreachable: string | null } | null {
   const { t } = useTranslation()
   const ids = useTwinNodeIds()
   const twins = useTwin((s) => s.nodes)
@@ -252,7 +253,9 @@ export function useTwinSummary(): { text: string; offline: boolean } | null {
           ? t('twin.off')
           : t('twin.on')
   const counts = t('twin.summary', { working: values.reduce((n, v) => n + v.working.length, 0), waiting: values.reduce((n, v) => n + v.waiting.length, 0) })
-  return { text: `${counts} · ${state}`, offline: ids.some((id) => nodes[id]?.conn !== 'ready') }
+  const down = ids.map((id) => nodes[id]?.conn).filter((conn) => conn !== 'ready')
+  const unreachable = down.length ? unreachableLabel(t, down.includes('peer_offline') ? 'peer_offline' : down[0]) : null
+  return { text: `${counts} · ${state}`, unreachable }
 }
 /**
  * 清单页和（多个节点时）Twin 页顶上的状态条：一行写状态、今天的用量和「一起暂停」，窄了才折行。
@@ -289,7 +292,7 @@ export function TwinStatusBar({ className }: { className?: string }) {
           judges: values.reduce((n, v) => n + v.today.judge_calls, 0),
         })}
       </span>
-      {summary.offline ? <span>{t('twin.offline')}</span> : null}
+      {summary.unreachable ? <span>{summary.unreachable}</span> : null}
       {allPaused ? null : (
         <Button size="sm" variant="outline" className="ml-auto" disabled={busy || !ids.some((id) => nodes[id]?.conn === 'ready')} onClick={() => void pause()}>
           {t('twin.pauseAll')}

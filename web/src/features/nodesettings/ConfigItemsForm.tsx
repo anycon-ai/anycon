@@ -4,6 +4,7 @@ import type { TFunction } from 'i18next'
 import type { AgentListResult, ConfigItem, NodeConfigResult, NodeGetConfigParams, NodeSetConfigParams, OwnerConfirm } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { warnOnError } from '@/lib/log'
+import { unreachableText } from '@/lib/unreachable'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { refreshNodeInfo } from '@/features/spaces/manage'
@@ -249,7 +250,7 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey,
     <div className="space-y-6" data-testid={`${prefix}-tab`}>
       {offline ? (
         <p className="text-sm text-fg-subtle" data-testid={`${prefix}-offline`}>
-          {t('nodeSettings.limits.offline')}
+          {unreachableText(t, entry?.conn, 'nodeSettings.limits.offline')}
         </p>
       ) : null}
       {load.status === 'loading' && !offline ? <Skeleton className="h-40 w-full" /> : null}

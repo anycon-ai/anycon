@@ -32,7 +32,7 @@ export function TwinTab({ nodeId }: { nodeId: string }) {
   const value = entry?.value
   const manage = canManageJudge(node.info)
   const refetchKey = (node.info?.judge?.backends ?? []).map((b) => b.name).join('|')
-  const state = twinHeadLabel(t, twinHead(node, entry), remoteSettings(node.info))
+  const state = twinHeadLabel(t, twinHead(node, entry), node.conn, remoteSettings(node.info))
 
   return (
     <div className="space-y-6" data-testid="twin-tab">

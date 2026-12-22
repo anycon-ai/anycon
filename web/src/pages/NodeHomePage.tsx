@@ -12,6 +12,7 @@ import { readyAgents } from '@/stores/nodes'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { nodeSystemLabel } from '@/lib/nodeSystem'
 import { usePageTitle } from '@/lib/pageTitle'
+import { unreachableReason, unreachableText } from '@/lib/unreachable'
 import { usePrefs } from '@/stores/prefs'
 import { useSessions } from '@/stores/sessions'
 import { Button, buttonClass } from '@/ui/Button'
@@ -112,7 +113,7 @@ export function NodeHomePage() {
               ) : !entry.projectsLoaded ? (
                 // 离线且没有缓存：不能说「没有项目」，只是现在看不到
                 <p className="text-sm text-fg-subtle" data-testid="projects-unavailable">
-                  {t('node.projectsOffline')}
+                  {unreachableText(t, entry.conn, 'node.projectsOffline')}
                 </p>
               ) : projects.length === 0 ? (
                 <Card className="p-2">
@@ -197,7 +198,7 @@ export function NodeHomePage() {
             )}
           </section>
 
-          {offline && sessions.length > 0 ? <Chip tone="warning">{t('node.cachedHint')}</Chip> : null}
+          {offline && sessions.length > 0 ? <Chip tone="warning">{t(unreachableReason(entry.conn) === 'node' ? 'node.cachedHint' : 'node.cachedHintNotConnected')}</Chip> : null}
         </div>
       </div>
       <NewProjectDialog nodeId={nodeId} open={newOpen} onOpenChange={setNewOpen} initialMode={newMode} />

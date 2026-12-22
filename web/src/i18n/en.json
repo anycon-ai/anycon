@@ -755,7 +755,9 @@
     },
     "cached": "Cached",
     "cachedHint": "{{node}} is offline. This is what it last reported.",
+    "cachedHintPlain": "This is what {{node}} last reported.",
     "cachedBody": "{{node}} is offline. This is what it last reported, so it may be out of date. You can answer once the node is back.",
+    "cachedBodyNotConnected": "Not connected to {{node}}. This is what it last reported, so it may be out of date. You can answer once connected.",
     "open": "Open",
     "openSession": "Open session",
     "archive": "Archive",
@@ -1025,7 +1027,7 @@
     "emptyBody": "Add one with the + button, or press C.",
     "pickOne": "Select a to-do to see its details.",
     "gone": "This to-do no longer exists.",
-    "cached": "Showing the last known to-dos of {{nodes}} (cached). Changes you make are kept and sent when the node is back.",
+    "cached": "Showing the last known to-dos of {{nodes}} (cached). Changes you make are kept and sent once the node is connected.",
     "notSynced": "Not synced",
     "notSaved": "Not saved",
     "byAgent": "Added by an agent",
@@ -1364,7 +1366,8 @@
     "result": {
       "changed": "Changed.",
       "unchanged": "Already set.",
-      "offline": "Offline: not changed. Try again when it is back."
+      "offline": "Offline: not changed. Try again when it is back.",
+      "notConnected": "Not connected: not changed. Try again once connected."
     },
     "errors": {
       "too_long": "The group name is too long (at most 40 characters).",
@@ -1426,6 +1429,7 @@
         "syncingSource": "This node is still syncing after reconnecting. Try again in a moment.",
         "syncingTarget": "{{node}} is still syncing after reconnecting. Try again in a moment.",
         "copyDeleting": "The copy on the other node is being deleted. Wait for it to finish.",
+        "notConnected": "Not connected right now, so the to-do cannot be moved. Try again once connected.",
         "offlineSource": "This node is offline, so the to-do cannot be moved now.",
         "offlineTarget": "{{node}} is offline, so the to-do cannot be moved there now.",
         "queued": "This to-do has changes that are not sent yet. Wait until they are synced, then try again.",
@@ -1471,7 +1475,7 @@
     "noContentMatch": "No matches in conversations.",
     "minChars": "Type at least 2 characters to search conversations.",
     "failed": "Could not search {{names}}.",
-    "skipped": "Not searched (offline or not unlocked): {{names}}.",
+    "skipped": "Not searched (not connected or not unlocked): {{names}}.",
     "results": "Results",
     "resultCount_one": "{{count}} result",
     "resultCount_other": "{{count}} results"
@@ -1588,6 +1592,7 @@
     "recent": "Recent sessions",
     "recentEmpty": "Nothing here yet.",
     "cachedHint": "Showing cached data while the node is offline",
+    "cachedHintNotConnected": "Not connected, showing cached data",
     "viewLabel": "Project view",
     "viewCards": "Card view",
     "viewList": "List view",
@@ -4694,7 +4699,6 @@
     "nodeUnsupported": "{{node}} does not support Twin yet. Update its daemon to use Twin there.",
     "on": "On",
     "off": "Off",
-    "offline": "Node offline",
     "loading": "Loading…",
     "pause": "Pause",
     "pauseAll": "Pause all",

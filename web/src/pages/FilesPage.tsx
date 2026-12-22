@@ -15,6 +15,7 @@ import { baseName, crumbsOf, parentOf, splitPath, treeRoot } from '@/features/fi
 import { previewDirAvailable, usePreviewTemplate } from '@/features/preview/availability'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { useIsWide } from '@/lib/useMediaQuery'
+import { unreachableLabel, unreachableReason, unreachableText } from '@/lib/unreachable'
 import type { NodeEntry } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { useSessions } from '@/stores/sessions'
@@ -92,10 +93,13 @@ function FilesBrowser({ nodeId, entry, path }: { nodeId: string; entry: NodeEntr
 
   let body: ReactNode
   if (rootFailed !== undefined && isOfflineError(rootFailed)) {
+    // 已经连上、正在重读时沿用失败那一刻的原因，不闪成「节点离线」
+    const conn = online ? rootFailed.conn : entry.conn
+    const reason = unreachableReason(conn)
     body = (
       <div className="flex flex-1 items-center justify-center" data-testid="files-offline">
-        <EmptyState icon={<ServerOff className="size-10" />} title={t('files.offlineTitle')}>
-          {t('files.offlineBody')}
+        <EmptyState icon={<ServerOff className="size-10" />} title={reason === null || reason === 'node' ? t('files.offlineTitle') : unreachableLabel(t, conn)}>
+          {unreachableText(t, conn, 'files.offlineBody')}
         </EmptyState>
       </div>
     )

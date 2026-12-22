@@ -80,7 +80,8 @@ export async function syncTwin(id: string, gate?: Promise<boolean>): Promise<voi
   }
 }
 function requireOnline(id: string): void {
-  if (!supportsTwin(id) || useNodes.getState().byId[id]?.conn !== 'ready') throw new RpcCallError('offline', 'Twin node is offline')
+  const conn = useNodes.getState().byId[id]?.conn
+  if (!supportsTwin(id) || conn !== 'ready') throw new RpcCallError('offline', 'Twin node is not ready', undefined, undefined, conn)
 }
 export async function setTwin(id: string, params: TwinSetParams): Promise<void> {
   requireOnline(id)

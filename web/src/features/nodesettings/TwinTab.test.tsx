@@ -1,5 +1,5 @@
 // 节点设置 →「Twin」：标签出现的条件、状态行、判断后端（和「限制」分工）、范围与首次流程、被别的节点使用、离线。
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigChange, ConfigItem, NodeInfo, NodeSetConfigParams, PeerDevice, TwinSetParams } from '@/protocol'
@@ -127,6 +127,8 @@ describe('Twin tab: status line', () => {
     setNode({ conn: 'peer_offline' })
     render(<TwinTab nodeId={NODE} />)
     expect(state()).toHaveTextContent('Node offline')
+    act(() => setNode({ conn: 'hub_connecting' }))
+    expect(state()).toHaveTextContent('Connecting')
   })
 })
 

@@ -10,6 +10,7 @@ import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
 import { shortNodeId } from '@/lib/ids'
 import { cleanHintText } from '@/lib/hint'
+import { unreachableText } from '@/lib/unreachable'
 import { Button } from '@/ui/Button'
 import { Spinner } from '@/ui/Misc'
 import { extractResultText, onExtractDone } from '../extract'
@@ -60,7 +61,7 @@ function NodeHistory({ nodeId }: { nodeId: string }) {
   return (
     <section className="space-y-2" data-testid="extract-node" data-node={nodeId}>
       <h3 className="text-sm font-medium">{cleanHintText(node?.name) || nodeId.slice(0, 8)}</h3>
-      {!online ? <p className="text-sm text-fg-subtle">{t('rules.extract.offline')}</p> : null}
+      {!online ? <p className="text-sm text-fg-subtle">{unreachableText(t, node?.conn, 'rules.extract.offline')}</p> : null}
       {failed && online ? <div role="alert" className="text-sm"><p>{t('rules.extract.loadFailed')}</p><Button size="sm" onClick={() => setRetry((v) => v + 1)}>{t('rules.extract.retry')}</Button></div> : null}
       {result ? (
         <>

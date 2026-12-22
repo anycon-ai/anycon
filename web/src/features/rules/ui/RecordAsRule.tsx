@@ -13,11 +13,13 @@ import { cleanOneLine } from '../validate'
 import { agentLines, chosenAnswers, whatWasAsked } from '../recordAsRule'
 import { nodeSupportsRules } from '../store'
 import { RuleEditor } from './RuleEditor'
+import { unreachableText } from '@/lib/unreachable'
 
 export function RecordAsRule({ nodeId, sessionId, block, answers }: { nodeId: string; sessionId: string; block: PermissionBlock; answers: Readonly<Record<string, string | string[]>> }) {
   const { t } = useTranslation()
   const supported = useNodes((s) => s.byId[nodeId]?.info?.capabilities.rules === true)
-  const online = useNodes((s) => s.byId[nodeId]?.conn === 'ready')
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const online = conn === 'ready'
   const project = useSessions((s) => s.list[sessionId]?.project)
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState<string | null>(null)
@@ -43,7 +45,7 @@ export function RecordAsRule({ nodeId, sessionId, block, answers }: { nodeId: st
         size="sm"
         variant="ghost"
         disabled={!online}
-        title={online ? undefined : t('rules.errors.offline')}
+        title={online ? undefined : unreachableText(t, conn, 'rules.errors.offline')}
         onClick={() => {
           lastPrefill.current = initial
           setOpen(true)

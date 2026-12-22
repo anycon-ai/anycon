@@ -4,6 +4,8 @@
 import type { TFunction } from 'i18next'
 import type { NodeEntry } from '@/stores/nodes'
 import type { NodeTwin } from './store'
+import { unreachableLabel } from '@/lib/unreachable'
+import type { NodeConnState } from '@/transport/connection'
 
 export type TwinHead = 'offline' | 'loading' | 'failed' | 'disabled' | 'not_configured' | 'paused' | 'budget' | 'running' | 'idle' | 'unknown'
 
@@ -18,11 +20,11 @@ export function twinHead(node: Pick<NodeEntry, 'conn'>, entry: NodeTwin | undefi
   return 'unknown'
 }
 
-/** `managed`：节点支持在 Web UI 里改设置——「本机关闭」时说怎么在节点设置里重新打开，而不是去机器上改配置。 */
-export function twinHeadLabel(t: TFunction, head: TwinHead, managed = false): string {
+/** `conn`：没连上时说清是哪一种（`lib/unreachable.ts`）。`managed`：节点支持在 Web UI 里改设置——「本机关闭」时说怎么在节点设置里重新打开，而不是去机器上改配置。 */
+export function twinHeadLabel(t: TFunction, head: TwinHead, conn: NodeConnState, managed = false): string {
   switch (head) {
     case 'offline':
-      return t('twin.offline')
+      return unreachableLabel(t, conn)
     case 'loading':
       return t('twin.loading')
     case 'failed':

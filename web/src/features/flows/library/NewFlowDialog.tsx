@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { FilePlus2, LayoutTemplate, WandSparkles } from 'lucide-react'
 import { useNodes } from '@/stores/nodes'
 import { cleanHintText } from '@/lib/hint'
+import { unreachableLabel, unreachableText } from '@/lib/unreachable'
 import { Button } from '@/ui/Button'
 import { Chip } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
@@ -31,12 +32,12 @@ export function NewFlowDialog({ nodes, initial, draft, close }: {
   const create = useNewFlow()
   const describe = useTemplateDescription()
   const base = useId()
-  const offline = !online && <p className="text-xs text-fg-muted">{t('flows.nodeOffline')}</p>
+  const offline = !online && <p className="text-xs text-fg-muted">{unreachableText(t, byId[node]?.conn, 'flows.nodeOffline')}</p>
   return <Dialog open size="lg" title={t('flows.new')} description={t('flows.newHint')} closeLabel={t('common.close')} onOpenChange={open => !open && close()}>
     <div className="space-y-3 text-sm">
       {nodes.length > 1 && <label className="block space-y-1 font-medium">{t('flows.chooseNode')}
         <Select value={node} onValueChange={setNode}>
-          {nodes.map(id => <SelectOption key={id} value={id}>{cleanHintText(byId[id]?.name) || id.slice(0, 8)}{!up(id) && ' · ' + t('flows.nodeOffline')}</SelectOption>)}
+          {nodes.map(id => <SelectOption key={id} value={id}>{cleanHintText(byId[id]?.name) || id.slice(0, 8)}{!up(id) && ' · ' + unreachableLabel(t, byId[id]?.conn)}</SelectOption>)}
         </Select>
       </label>}
       <Option icon={<LayoutTemplate className="size-4" />} title={<>{t('flows.fromTemplate')} <Chip tone="accent">{t('flows.recommended')}</Chip></>} hint={t('flows.fromTemplateHint')} id={base + '-template'}>

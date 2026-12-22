@@ -1,7 +1,7 @@
 // 把一项移到另一个节点（docs/spec/daemon.md § 21.7）：先在目标 `todo.add`（新 id、项目清掉、不带来源会话），目标确认了才在原节点 `todo.delete`；
 // 「原节点那一项没变」「目标上的那一份还在」都在节点上检查（`todo.get`、带 `if_updated_ms` 的删除），不看这个标签页的缓存。
 // 所以这里的测试让假 daemon 和浏览器缓存分叉：节点上的状态变了、缓存还是旧的。
-import { render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeInfo } from '@/protocol'
@@ -556,6 +556,14 @@ describe('when it cannot be moved', () => {
     expect(log).toEqual([])
   })
 
+  it('does not call a node offline when this browser is the one that is not connected', async () => {
+    useNodes.getState().patch(OTHER, { conn: 'hub_connecting' })
+    expect(moveBlock(itemOnSrc(), OTHER)).toBe('notConnected')
+    useNodes.getState().patch(SRC, { conn: 'hub_disconnected' })
+    expect(await moveTodo(itemOnSrc(), OTHER)).toMatchObject({ ok: false, stage: 'blocked', block: 'notConnected' })
+    expect(log).toEqual([])
+  })
+
   it('a node that has not finished syncing after a reconnect', () => {
     useNodes.getState().patch(SRC, { synced: false })
     expect(moveBlock(itemOnSrc())).toBe('syncingSource')
@@ -733,6 +741,9 @@ describe('the dialog', () => {
     await chooseOption(user, await screen.findByTestId('move-target'), OTHER)
     expect(screen.getByTestId('move-blocked')).toHaveTextContent('office is offline')
     expect(screen.getByTestId('move-confirm')).toBeDisabled()
+    act(() => useNodes.getState().patch(OTHER, { conn: 'hub_disconnected' }))
+    expect(screen.getByTestId('move-blocked')).toHaveTextContent('Not connected right now')
+    expect(screen.getByTestId('move-blocked')).not.toHaveTextContent('offline')
     await chooseOption(user, screen.getByTestId('move-target'), SAME)
     daemons[SRC]!.failNext('todo.delete', rpcError('internal'))
     await user.click(screen.getByTestId('move-confirm'))

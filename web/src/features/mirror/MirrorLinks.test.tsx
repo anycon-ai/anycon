@@ -377,6 +377,17 @@ describe('Mirror links', () => {
       expect(screen.getByRole('switch')).toHaveAccessibleDescription(/Trust can be changed once it is back/)
     })
 
+    it('while this browser has no hub connection, says that instead of calling this node or the linked one offline', async () => {
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      const view = renderLinks()
+      expect(await trustSwitch()).toBeEnabled()
+      useNodes.getState().patch(MIRROR_PROJECT, { conn: 'hub_disconnected' })
+      view.rerender(<MirrorLinks node={useNodes.getState().byId[MIRROR_PROJECT]!} />)
+      expect(screen.getByTestId('mirror-trust-disabled')).toHaveTextContent('This browser cannot reach the hub')
+      expect(screen.getByTestId('mirror-link')).toHaveTextContent('No hub connection')
+      expect(screen.getByTestId('mirror-link')).not.toHaveTextContent('offline')
+    })
+
     it('is disabled while this node is offline even when trust is on (turning off needs the node too)', async () => {
       daemon.links = [mirrorLink({ trust_reviewer: true, status: mirrorStatus({ agents: [reviewerAgent] }) })]
       const view = renderLinks()

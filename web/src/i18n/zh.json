@@ -743,7 +743,9 @@
     },
     "cached": "缓存",
     "cachedHint": "{{node}} 离线，这是它上次报告的内容。",
+    "cachedHintPlain": "这是 {{node}} 上次报告的内容。",
     "cachedBody": "{{node}} 离线。这是它上次报告的内容，可能已经过时；节点回来之后才能答复。",
+    "cachedBodyNotConnected": "没有连上 {{node}}。这是它上次报告的内容，可能已经过时；连上之后才能答复。",
     "open": "打开",
     "openSession": "打开会话",
     "archive": "归档",
@@ -1010,7 +1012,7 @@
     "emptyBody": "点「＋」或按 C 记一项。",
     "pickOne": "选一项看详情。",
     "gone": "这一项已经不存在了。",
-    "cached": "显示的是 {{nodes}} 上次的清单（缓存）。你做的改动会留着，节点回来后发过去。",
+    "cached": "显示的是 {{nodes}} 上次的清单（缓存）。你做的改动会留着，连上节点后发过去。",
     "notSynced": "未同步",
     "notSaved": "没能保存",
     "byAgent": "agent 记的",
@@ -1343,7 +1345,8 @@
     "result": {
       "changed": "已修改。",
       "unchanged": "本来就是这个名字。",
-      "offline": "不在线，没改。它回来之后再试。"
+      "offline": "不在线，没改。它回来之后再试。",
+      "notConnected": "没有连上，没改。连上之后再试。"
     },
     "errors": {
       "too_long": "分组名太长了（最多 40 个字符）。",
@@ -1405,6 +1408,7 @@
         "syncingSource": "这个节点重连后还在同步，稍等一下再试。",
         "syncingTarget": "{{node}} 重连后还在同步，稍等一下再试。",
         "copyDeleting": "正在删另一个节点上的那一份，等它做完。",
+        "notConnected": "现在没有连上，不能移动。连上之后再试。",
         "offlineSource": "这个节点不在线，现在不能移动。",
         "offlineTarget": "{{node}} 不在线，现在不能移到那里。",
         "queued": "这一项有还没发出去的改动。等同步完再试。",
@@ -1450,7 +1454,7 @@
     "noContentMatch": "会话内容里没有找到。",
     "minChars": "至少输入 2 个字符才会搜索会话内容。",
     "failed": "无法搜索 {{names}}。",
-    "skipped": "未搜索（离线或未解锁）：{{names}}。",
+    "skipped": "未搜索（没有连上或未解锁）：{{names}}。",
     "results": "搜索结果",
     "resultCount_one": "{{count}} 个结果",
     "resultCount_other": "{{count}} 个结果"
@@ -1567,6 +1571,7 @@
     "recent": "最近会话",
     "recentEmpty": "这里还没有内容。",
     "cachedHint": "节点离线，显示的是缓存内容",
+    "cachedHintNotConnected": "没有连上，显示的是缓存内容",
     "viewLabel": "项目的显示方式",
     "viewCards": "卡片视图",
     "viewList": "列表视图",
@@ -4620,7 +4625,6 @@
     "nodeUnsupported": "{{node}} 还不支持 Twin。更新这个节点的 daemon 之后才有 Twin。",
     "on": "开着",
     "off": "关着",
-    "offline": "节点离线",
     "loading": "正在加载…",
     "pause": "暂停",
     "pauseAll": "一起暂停",

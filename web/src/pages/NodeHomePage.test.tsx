@@ -1,10 +1,12 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import i18n from '@/i18n'
 import type { Project } from '@/protocol'
-import { mockAgent, nodeEntry, nodeInfo, project } from '@/test/factories'
+import { mockAgent, nodeEntry, nodeInfo, project, summary } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
+import type { NodeConnState } from '@/transport/connection'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
@@ -17,7 +19,7 @@ import { NodeHomePage } from './NodeHomePage'
 const NODE = 'n'.repeat(32)
 let rpc: FakeRpc
 
-function mount(projects: Project[], conn: 'ready' | 'peer_offline' = 'ready') {
+function mount(projects: Project[], conn: NodeConnState = 'ready') {
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, conn, projects, agents: [mockAgent()], info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, preview_ports_admin: true } }) }) }, order: [NODE], loaded: true })
   return render(<NodeHomePage />)
 }
@@ -85,6 +87,18 @@ describe('NodeHomePage: empty state', () => {
     mount([], 'peer_offline')
     expect(screen.getByTestId('project-open-empty')).toBeDisabled()
     expect(screen.getByTestId('project-clone-empty')).toBeDisabled()
+  })
+
+  it('says which connection is missing: the hub, or the node', () => {
+    useSessions.setState({ list: { s1: { ...summary({ id: 's1' }), node_id: NODE, cached_seq: 0 } } })
+    mount([], 'hub_disconnected')
+    act(() => useNodes.getState().patch(NODE, { projectsLoaded: false }))
+    expect(screen.getByText(i18n.t('unreachable.hub'))).toBeInTheDocument()
+    expect(screen.getByText('Not connected, showing cached data')).toBeInTheDocument()
+    expect(screen.queryByText(/node is offline/i)).toBeNull()
+    act(() => useNodes.getState().setConn(NODE, 'peer_offline'))
+    expect(screen.getByText(i18n.t('node.projectsOffline'))).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('node.cachedHint'))).toBeInTheDocument()
   })
 
   it('still shows the picker as unavailable (with the reason) when the node has no link_roots', async () => {

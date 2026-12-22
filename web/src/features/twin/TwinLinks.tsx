@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { TwinLink } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { shortNodeId } from '@/lib/ids'
+import { unreachableText } from '@/lib/unreachable'
 import { useNodes, type NodeEntry } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Chip, Dot } from '@/ui/Misc'
@@ -245,7 +246,7 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
                   <span>
                     {entry.name}
                     {entry.info?.group ? <span className="ml-2 text-xs text-fg-muted">{entry.info.group}</span> : null}
-                    {block ? <span className="block text-xs text-fg-muted">{t(`twinLinks.blocked.${block}`)}</span> : null}
+                    {block ? <span className="block text-xs text-fg-muted">{block === 'offline' ? unreachableText(t, entry.conn, 'twinLinks.blocked.offline') : t(`twinLinks.blocked.${block}`)}</span> : null}
                   </span>
                 </label>
               )

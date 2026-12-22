@@ -249,7 +249,7 @@ function TwinEntry({ onNavigate, className }: { onNavigate?: () => void; classNa
         {twin && summary ? (
           <span className="block truncate text-xs font-normal text-fg-muted" data-testid="sidebar-twin-summary">
             {summary.text}
-            {summary.offline ? ` · ${t('twin.offline')}` : ''}
+            {summary.unreachable ? ` · ${summary.unreachable}` : ''}
           </span>
         ) : null}
       </span>

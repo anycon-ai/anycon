@@ -2,6 +2,7 @@
 // 所以改名就是对这个空间里每个**在线**的节点各发一次；不在线的列为「没改」，由用户等它回来再试——不假装成功。
 import type { ConfigChange, NodeConfigResult, NodeInfo } from '@/protocol'
 import { groupError } from '@/lib/spaces'
+import type { NodeConnState } from '@/transport/connection'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { useNodes } from '@/stores/nodes'
@@ -15,7 +16,8 @@ export async function refreshNodeInfo(nodeId: string): Promise<void> {
 export type GroupResult =
   | { status: 'changed' }
   | { status: 'unchanged' }
-  | { status: 'offline' }
+  /** `conn`：没改成那一刻的连接状态，说清是节点离线还是没连上。 */
+  | { status: 'offline'; conn?: NodeConnState }
   /** 本地校验没过（没发出去）。 */
   | { status: 'invalid'; reason: 'too_long' | 'control' }
   /** 节点拒绝了：`invalid`（不合格）或 `forbidden` + `env_override`（被环境变量接管）；别的错误 `code` 是 `other`。 */
@@ -27,14 +29,14 @@ export async function setNodeGroup(nodeId: string, raw: string): Promise<GroupRe
   if (bad) return { status: 'invalid', reason: bad }
   const group = raw.trim()
   const entry = useNodes.getState().byId[nodeId]
-  if (!entry || entry.conn !== 'ready') return { status: 'offline' }
+  if (!entry || entry.conn !== 'ready') return { status: 'offline', conn: entry?.conn }
   if ((entry.info?.group ?? '').trim() === group) return { status: 'unchanged' }
   const change: ConfigChange = { key: 'hub.group', value: group }
   try {
     await rpc().request<NodeConfigResult>(nodeId, 'node.set_config', { changes: [change] })
   } catch (e) {
     if (e instanceof RpcCallError && e.kind === 'rpc' && (e.code === 'invalid' || e.code === 'forbidden')) return { status: 'rejected', code: e.code, ...(e.reason ? { reason: e.reason } : {}) }
-    if (e instanceof RpcCallError && e.kind !== 'rpc') return { status: 'offline' }
+    if (e instanceof RpcCallError && e.kind !== 'rpc') return { status: 'offline', conn: e.conn ?? useNodes.getState().byId[nodeId]?.conn }
     return { status: 'rejected', code: 'other' }
   }
   // 配置变了没有通知：刷新 node.info，空间切换才会跟着变。刷新失败不算没改成（节点上已经写进去了），下次同步会补上

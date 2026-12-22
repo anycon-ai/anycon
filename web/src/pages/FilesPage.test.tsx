@@ -10,6 +10,7 @@ import { FakeRpc } from '@/test/fakeRpc'
 import { serveFs, type FakeFile } from '@/test/fakeFs'
 import { mockRouter } from '@/test/routerMock'
 import { RpcCallError } from '@/transport/rpcClient'
+import type { NodeConnState } from '@/transport/connection'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
@@ -49,7 +50,7 @@ function Harness({ initial }: { initial: string }) {
   return <FilesPage path={path} />
 }
 
-function mount(initial: string, over: { projects?: Project[]; conn?: 'ready' | 'peer_offline' } = {}) {
+function mount(initial: string, over: { projects?: Project[]; conn?: NodeConnState } = {}) {
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, conn: over.conn ?? 'ready', projects: over.projects ?? [project({ name: 'app' }), project({ name: 'other' })] }) }, order: [NODE], loaded: true })
   return render(<Harness initial={initial} />)
 }
@@ -274,6 +275,17 @@ describe('FilesPage: errors', () => {
     await act(async () => useNodes.getState().setConn(NODE, 'ready'))
     expect(await screen.findByRole('treeitem', { name: 'src' })).toBeInTheDocument()
     expect(screen.queryByTestId('files-offline')).toBeNull()
+  })
+
+  it('blames the hub connection, not the node, when this browser has none', async () => {
+    rpc.ready = false
+    mount('app', { conn: 'hub_disconnected' })
+    const off = await screen.findByTestId('files-offline')
+    expect(off).toHaveTextContent('No hub connection')
+    expect(off).not.toHaveTextContent('offline')
+    // hub 连上之后说节点不在线：这时才说节点离线
+    await act(async () => useNodes.getState().setConn(NODE, 'peer_offline'))
+    expect(screen.getByTestId('files-offline')).toHaveTextContent('The node is offline')
   })
 
   it('a folder that cannot be listed gets an inline error with a retry, the rest of the tree stays', async () => {

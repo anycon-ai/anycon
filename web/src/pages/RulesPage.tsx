@@ -19,6 +19,7 @@ import { ruleKey, useRuleOps } from '@/features/rules/ui/useRuleOps'
 import { resolveNodeParam } from '@/lib/ids'
 import { cleanHintText } from '@/lib/hint'
 import { useNodeFilter } from '@/lib/nodeFilter'
+import { unreachableLabel } from '@/lib/unreachable'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
@@ -227,7 +228,7 @@ export function RulesPage({ initialTab, focus }: { initialTab?: Tab; focus?: { n
           </p>
           {focus ? <section className="space-y-2 rounded border border-border p-3" data-testid="rules-focused">
             <h2 className="font-semibold">{t('twin.referencedRule')}</h2>
-            {focused ? <ul><RuleCard rule={focused} showNode online={nodes[focused.node_id]?.conn === 'ready'} ops={ops} inline={inlineFor('focus|' + ruleKey(focused), focused)} /></ul> : <p>{focusNode && nodes[focusNode]?.conn !== 'ready' ? t('twin.offline') : focusNode && state[focusNode]?.failed ? t('twin.loadFailed') : focusNodes.length && !state[focusNode!]?.loaded ? t('twin.loading') : t('twin.ruleGone')}</p>}
+            {focused ? <ul><RuleCard rule={focused} showNode online={nodes[focused.node_id]?.conn === 'ready'} ops={ops} inline={inlineFor('focus|' + ruleKey(focused), focused)} /></ul> : <p>{focusNode && nodes[focusNode]?.conn !== 'ready' ? unreachableLabel(t, nodes[focusNode]?.conn) : focusNode && state[focusNode]?.failed ? t('twin.loadFailed') : focusNodes.length && !state[focusNode!]?.loaded ? t('twin.loading') : t('twin.ruleGone')}</p>}
           </section> : null}
           {supporting.length === 0 ? (
             <EmptyState icon={<ScrollText className="size-6" />} title={t('rules.unsupported.title')}>

@@ -159,14 +159,18 @@ describe('session fork', () => {
     expect(params).not.toHaveProperty('clear')
   })
 
-  it('describes the offline menu action without mentioning a send', async () => {
+  it.each([
+    ['peer_offline', 'Connect to this node to fork the session.'],
+    ['hub_disconnected', 'This browser cannot reach the hub'],
+  ] as const)('describes the menu action while %s without mentioning a send', async (conn, reason) => {
     seed()
-    useNodes.getState().setConn(NODE, 'hub_disconnected')
+    useNodes.getState().setConn(NODE, conn)
     render(<SessionPage sessionId={SID} />)
     await userEvent.setup().click(screen.getByTestId('session-more'))
     const item = screen.getByTestId('menu-session-fork')
     expect(item).toHaveAttribute('aria-disabled', 'true')
-    expect(item).toHaveTextContent('Connect to this node to fork the session.')
+    expect(item).toHaveTextContent(reason)
+    expect(item).not.toHaveTextContent('sent')
   })
 
   it('loads the source transcript on demand up to the inclusive boundary', async () => {

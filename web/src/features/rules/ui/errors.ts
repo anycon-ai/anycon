@@ -2,12 +2,13 @@
 import type { TFunction } from 'i18next'
 import type { RuleFail } from '../service'
 import type { RuleTextError } from '../validate'
+import { unreachableText } from '@/lib/unreachable'
 
 /** 一次写失败 → 一句话（`over_budget` 带着字节数和上限，说明怎么办）。 */
 export function failText(t: TFunction, f: RuleFail): string {
   switch (f.kind) {
     case 'offline':
-      return t('rules.errors.offline')
+      return unreachableText(t, f.conn, 'rules.errors.offline')
     case 'changed':
       return f.current ? t('rules.errors.changed') : t('rules.errors.changedGone')
     case 'over_budget':

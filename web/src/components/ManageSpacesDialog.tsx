@@ -5,6 +5,8 @@ import { renameSpace, setNodeGroup, type GroupResult } from '@/features/spaces/m
 import { cleanHintText } from '@/lib/hint'
 import { useNodeFilter } from '@/lib/nodeFilter'
 import { displayName, groupError, groupOf } from '@/lib/spaces'
+import { unreachableReason } from '@/lib/unreachable'
+import type { NodeConnState } from '@/transport/connection'
 import { useManageSpaces } from '@/stores/manageSpaces'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
@@ -15,6 +17,11 @@ import { Dot } from '@/ui/Misc'
 import { connectionTone } from './useConnectionLabel'
 import { Select, SelectOption } from '@/ui/Select'
 
+/** 没改成：节点离线，或者没连上（这个浏览器连不上 hub、还在连接）。 */
+function notChangedText(t: TFunction, conn: NodeConnState | undefined): string {
+  return t(unreachableReason(conn) === 'node' ? 'spaces.result.offline' : 'spaces.result.notConnected')
+}
+
 /** 一次设置 / 改名的结果 → 一句话（en / zh 都走 i18n）。 */
 function resultText(t: TFunction, r: GroupResult): string {
   switch (r.status) {
@@ -23,7 +30,7 @@ function resultText(t: TFunction, r: GroupResult): string {
     case 'unchanged':
       return t('spaces.result.unchanged')
     case 'offline':
-      return t('spaces.result.offline')
+      return notChangedText(t, r.conn)
     case 'invalid':
       return t(`spaces.errors.${r.reason}`)
     case 'rejected':
@@ -121,7 +128,7 @@ export function ManageSpacesDialog() {
                   <Button size="sm" disabled={busy !== null || !!problem || n.conn !== 'ready' || v.trim() === groupOf(n.info)} onClick={() => void saveNode(id)} data-testid="manage-group-save">
                     {t('common.save')}
                   </Button>
-                  {n.conn !== 'ready' ? <span className="w-full text-xs text-fg-subtle">{t('spaces.result.offline')}</span> : null}
+                  {n.conn !== 'ready' ? <span className="w-full text-xs text-fg-subtle">{notChangedText(t, n.conn)}</span> : null}
                   {problem ? (
                     <span className="w-full text-xs text-danger" role="alert">
                       {t(`spaces.errors.${problem}`)}

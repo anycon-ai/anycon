@@ -18,6 +18,8 @@ import type { EnrollItem } from '@/stores/enroll'
 import type { ViewTodo } from '@/features/todos/types'
 import { Markdown } from '@/components/Markdown'
 import { useSwitchToNode } from '@/lib/useSwitchToNode'
+import { unreachableReason } from '@/lib/unreachable'
+import type { NodeConnState } from '@/transport/connection'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
@@ -71,10 +73,11 @@ const KIND_TONE: Record<InboxItemKind, 'warning' | 'info' | 'danger' | 'success'
   rule: 'info',
 }
 
-export function CachedChip({ nodeName }: { nodeName: string }) {
+/** 只有 hub 说节点离线时才说它离线；连不上 hub、还没同步完时只说这是上次报告的。 */
+export function CachedChip({ nodeName, conn }: { nodeName: string; conn?: NodeConnState }) {
   const { t } = useTranslation()
   return (
-    <Chip tone="warning" title={t('inbox.cachedHint', { node: nodeName })} testId="inbox-cached">
+    <Chip tone="warning" title={t(unreachableReason(conn) === 'node' ? 'inbox.cachedHint' : 'inbox.cachedHintPlain', { node: nodeName })} testId="inbox-cached">
       {t('inbox.cached')}
     </Chip>
   )
@@ -127,7 +130,7 @@ export function InboxRow({
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="min-w-0 flex-1 truncate font-medium [overflow-wrap:anywhere]">{info.title}</span>
             <Chip tone={KIND_TONE[item.kind]}>{t(item.kind === 'twin_question' ? 'inbox.kind.question' : item.kind === 'later' && !isAgentSource(item.todo.source) ? 'inbox.kind.laterOther' : `inbox.kind.${item.kind}`)}</Chip>
-            {info.online && item.kind !== 'waiting' ? null : <CachedChip nodeName={info.nodeName} />}
+            {info.online && item.kind !== 'waiting' ? null : <CachedChip nodeName={info.nodeName} conn={info.conn} />}
           </span>
           {meta ? <span className="mt-0.5 block truncate text-xs text-fg-subtle">{meta}</span> : null}
           {item.kind === 'review' ? <ReviewBriefLine todo={item.todo} /> : null}
@@ -238,7 +241,7 @@ function DetailHeader({ item }: { item: InboxItem }) {
       {info.online ? null : (
         <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle px-2.5 py-1.5 text-sm text-warning" role="status" data-testid="inbox-cached-note">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-          {t('inbox.cachedBody', { node: info.nodeName })}
+          {t(unreachableReason(info.conn) === 'node' ? 'inbox.cachedBody' : 'inbox.cachedBodyNotConnected', { node: info.nodeName })}
         </p>
       )}
       {info.sessionId ? (
@@ -331,7 +334,7 @@ function RuleDetail({ item, armed, outside }: { item: RuleInboxItem; armed: bool
       {info.online ? null : (
         <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle px-2.5 py-1.5 text-sm text-warning" role="status" data-testid="inbox-cached-note">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-          {t('inbox.cachedBody', { node: info.nodeName })}
+          {t(unreachableReason(info.conn) === 'node' ? 'inbox.cachedBody' : 'inbox.cachedBodyNotConnected', { node: info.nodeName })}
         </p>
       )}
       <div className="flex flex-wrap gap-2">

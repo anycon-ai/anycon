@@ -8,6 +8,7 @@ import { closePreview } from '@/features/preview/ticket'
 import { describeError } from '@/lib/errors'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { useNodeParam } from '@/lib/nav'
+import { unreachableText } from '@/lib/unreachable'
 import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
@@ -93,7 +94,7 @@ export function PreviewTab({ nodeId }: { nodeId: string }) {
 
         {offline ? (
           <p className="text-sm text-fg-subtle" data-testid="preview-list-offline">
-            {t('preview.list.offline')}
+            {unreachableText(t, entry?.conn, 'preview.list.offline')}
           </p>
         ) : null}
         {load.status === 'loading' && !offline ? (

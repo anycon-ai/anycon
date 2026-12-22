@@ -5,6 +5,7 @@ import type { EnrollInfo } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { displayHint } from '@/lib/hint'
 import { parseEnrollQr } from '@/lib/enrollQr'
+import { unreachableText } from '@/lib/unreachable'
 import { hexOf } from '@/transport/wire'
 import { useEnroll } from '@/stores/enroll'
 import { useNodes } from '@/stores/nodes'
@@ -85,7 +86,7 @@ function ScanSession({ onClose }: { onClose: () => void }) {
       if (!alive) return
       if (infos === null) {
         wipeSecret()
-        setView({ kind: 'failed', message: t('scan.offline') })
+        setView({ kind: 'failed', message: unreachableText(t, useNodes.getState().byId[nodeId]?.conn, 'scan.offline') })
         return
       }
       const info = infos.find((i) => i?.enroll_id === enrollId)

@@ -170,7 +170,16 @@ describe('AnyconClient — node link', () => {
     t.hub.daemonOnline = false
     await t.client.start('acct1')
     await vi.waitFor(() => expect(t.nodeStates.at(-1)?.conn).toBe('peer_offline'))
-    await expect(t.client.request(DAEMON_ID, 'node.info')).rejects.toMatchObject({ kind: 'offline' })
+    await expect(t.client.request(DAEMON_ID, 'node.info')).rejects.toMatchObject({ kind: 'offline', conn: 'peer_offline' })
+    t.client.stop()
+  })
+
+  it('a request refused because this browser lost the hub says so instead of blaming the node', async () => {
+    const t = setup()
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    t.hub.socket.serverClose(1006)
+    await expect(t.client.request(DAEMON_ID, 'node.info')).rejects.toMatchObject({ kind: 'offline', conn: 'hub_disconnected' })
     t.client.stop()
   })
 
@@ -720,7 +729,7 @@ describe('AnyconClient — page in the background (spec/web.md § 7)', () => {
 
     expect(t.client.suspendForBackground()).toBe(true)
     expect(first.closedWith).toBe(1000)
-    expect(t.hubStates.at(-1)).toMatchObject({ phase: 'hub_disconnected', halt: null, attempt: 0 })
+    expect(t.hubStates.at(-1)).toMatchObject({ phase: 'hub_disconnected', halt: null, attempt: 0, suspended: true })
     expect(t.nodeStates.at(-1)?.conn).toBe('hub_disconnected')
     expect(t.client.isReady(DAEMON_ID)).toBe(false)
     // 不是失败：没有退避，也没有任何重连

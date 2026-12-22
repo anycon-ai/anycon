@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import type { PromptSegment, TodoRepeatPreviewParams } from '@/protocol'
 import { formatDateTime } from '@/lib/format'
 import { stripUnsafe } from '@/lib/hint'
+import { unreachableText } from '@/lib/unreachable'
 import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { CheckboxField } from '@/ui/Choice'
@@ -75,7 +76,8 @@ export function KeepStateField({ nodeId, value, onChange, base, onAppend, testId
   const { t } = useTranslation()
   const id = useId()
   const supported = useNodeSupportsState(nodeId)
-  const online = useNodes((s) => s.byId[nodeId]?.conn === 'ready')
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const online = conn === 'ready'
   const f = formOf(value)
   const [appendError, setAppendError] = useState<FieldError | null>(null)
   const params = supported && online && f.choice !== 'none' && f.keepState ? previewParamsOf(base, value) : null
@@ -95,7 +97,7 @@ export function KeepStateField({ nodeId, value, onChange, base, onAppend, testId
           <div id={`${id}-note-detail`} className="space-y-1.5 pl-[1.875rem] font-normal">
             {!online ? (
               <p className="text-xs text-fg-subtle" data-testid={`${testId}-state-offline`}>
-                {t('todos.runState.note.offline')}
+                {unreachableText(t, conn, 'todos.runState.note.offline')}
               </p>
             ) : preview.error ? (
               <p className="text-xs text-danger" role="alert" data-testid={`${testId}-state-error`}>
@@ -182,7 +184,8 @@ export function RepeatPreview({ nodeId, base, repeat, testId = 'repeat-preview' 
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const supported = useNodeSupportsState(nodeId)
-  const online = useNodes((s) => s.byId[nodeId]?.conn === 'ready')
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const online = conn === 'ready'
   const rulesSupported = useNodes((s) => s.byId[nodeId]?.info?.capabilities.rules === true)
   const boxId = useId()
   const preview = useRepeatPreview(nodeId, open && supported && online ? previewParamsOf(base, repeat) : null, t)
@@ -198,7 +201,7 @@ export function RepeatPreview({ nodeId, base, repeat, testId = 'repeat-preview' 
           <p className="text-xs text-fg-muted">{t('todos.runState.preview.note')}</p>
           {!online ? (
             <p className="text-fg-muted" data-testid={`${testId}-offline`}>
-              {t('todos.runState.preview.offline')}
+              {unreachableText(t, conn, 'todos.runState.preview.offline')}
             </p>
           ) : preview.error ? (
             <p className="text-danger" role="alert" data-testid={`${testId}-error`}>
@@ -252,7 +255,8 @@ export function StatePanel({ item }: { item: ViewTodo }) {
   const { t, i18n } = useTranslation()
   const nodeId = item.node_id
   const { relevant, keep, former } = useStatePanelTarget(item)
-  const online = useNodes((s) => s.byId[nodeId]?.conn === 'ready')
+  const conn = useNodes((s) => s.byId[nodeId]?.conn)
+  const online = conn === 'ready'
   const count = useStateCount(nodeId, item.id)
   const tick = useStateTick(nodeId, item.id)
   const [open, setOpen] = useState(false)
@@ -355,7 +359,7 @@ export function StatePanel({ item }: { item: ViewTodo }) {
       </div>
       {!online ? (
         <p className="text-fg-muted" data-testid="todo-state-offline">
-          {t('todos.runState.panel.offline')}
+          {unreachableText(t, conn, 'todos.runState.panel.offline')}
         </p>
       ) : (
         <>

@@ -9,6 +9,7 @@ import type { NodeInfo } from '@/protocol'
 import { nodeEntry } from '@/test/factories'
 import { twinValue } from '@/test/fakeTwinDaemon'
 import { mockRouter } from '@/test/routerMock'
+import type { NodeConnState } from '@/transport/connection'
 import { useEnroll } from '@/stores/enroll'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
@@ -29,7 +30,7 @@ import { Sidebar } from './Sidebar'
 
 const NODE = 'n'.repeat(32)
 const wrap = (ui: ReactNode) => render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>)
-const setCaps = (caps: { rules?: boolean; twin?: boolean } | undefined, conn: 'ready' | 'peer_offline' = 'ready'): void =>
+const setCaps = (caps: { rules?: boolean; twin?: boolean } | undefined, conn: NodeConnState = 'ready'): void =>
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, name: 'alpha', conn, ...(caps === undefined ? {} : { info: { capabilities: caps } as unknown as NodeInfo }) }) }, order: [NODE], loaded: true })
 
 beforeEach(() => {
@@ -62,6 +63,13 @@ describe('the Twin entry at the bottom of the sidebar', () => {
     setCaps({ twin: true }, 'peer_offline')
     wrap(<Sidebar nodeId={NODE} />)
     expect(screen.getByTestId('sidebar-twin-summary')).toHaveTextContent('Node offline')
+  })
+
+  it('says so when it is the hub this browser cannot reach', () => {
+    setCaps({ twin: true }, 'hub_disconnected')
+    wrap(<Sidebar nodeId={NODE} />)
+    expect(screen.getByTestId('sidebar-twin-summary')).toHaveTextContent('No hub connection')
+    expect(screen.getByTestId('sidebar-twin-summary')).not.toHaveTextContent('offline')
   })
 
   it('goes to the rules page, named Rules, when no node supports the twin', () => {

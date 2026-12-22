@@ -24,6 +24,7 @@ import { useTodos } from '../store'
 import { isAgentSource, isHumanSource, isOtherSource } from '../source'
 import { isClosed, UI_STATES, type UpdateFields, type ViewTodo } from '../types'
 import { cleanHintText } from '@/lib/hint'
+import { unreachableText } from '@/lib/unreachable'
 import { bodyError, cleanOneLine, TWIN_BODY_BYTES, utf8Bytes, type FieldError } from '../validate'
 import { dueFromInput } from './CaptureForm'
 import { activityOf, isReview } from '../activity'
@@ -75,6 +76,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   const bodyHintId = useId()
   // 节点不在线时禁用的按钮：原因写成看得见的一行字，按钮用 aria-describedby 指向它（`title` 只有鼠标悬停才看得到）
   const offlineId = useId()
+  const conn = useNodes((s) => s.byId[item.node_id]?.conn)
   const offlineDesc = online ? undefined : offlineId
   const runNowBlockedId = useId()
   const [runningNow, setRunningNow] = useState(false)
@@ -175,7 +177,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   // 只有 agent 项、或自己带着 `unreviewed` 的不认识的来源，才走「收下 / 丢掉」；人记的 `unreviewed` 恒为 false
   const pendingReview = item.unreviewed && !isHumanSource(item.source)
   // 动作行里因为离线而禁用的按钮（周期项的「现在执行一次」、普通项的「让 agent 处理」）的原因
-  const offlineText = online || isClosed(item.state) ? null : item.repeat ? (intervalSupported ? t('todos.repeat.runNow.offline') : null) : t('dispatch.blocked.offline')
+  const offlineText = online || isClosed(item.state) ? null : item.repeat ? (intervalSupported ? unreachableText(t, conn, 'todos.repeat.runNow.offline') : null) : unreachableText(t, conn, 'dispatch.blocked.offline')
 
   const states = item.state === 'waiting' || item.state === 'review' ? [...UI_STATES, item.state] : UI_STATES
   return (
@@ -359,7 +361,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
           </Button>
           {online ? null : (
             <p id={offlineId} className="w-full text-sm text-fg-muted" data-testid="todo-offline-note">
-              {t('inbox.acceptOffline')}
+              {unreachableText(t, conn, 'inbox.acceptOffline')}
             </p>
           )}
         </div>

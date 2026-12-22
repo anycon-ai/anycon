@@ -5,6 +5,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cleanHintText } from '@/lib/hint'
+import { unreachableText } from '@/lib/unreachable'
 import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Field, Textarea } from '@/ui/Field'
@@ -229,7 +230,7 @@ export function RuleForm({ mode, state, onState, close, onSaved, onSaving, onSav
         ) : null}
         {!online ? (
           <p className="text-fg-muted" role="status" data-testid="rule-editor-offline">
-            {t('rules.errors.offline')}
+            {unreachableText(t, entry?.conn, 'rules.errors.offline')}
           </p>
         ) : null}
         <div className="flex justify-end gap-2">

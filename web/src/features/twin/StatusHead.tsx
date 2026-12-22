@@ -112,7 +112,7 @@ export function StatusHead({ node, onError }: { node: NodeEntry; onError: (messa
           </h2>
           <span className="flex shrink-0 items-center gap-1.5 text-sm text-fg-muted">
             <Dot tone={headTone[head]} pulse={head === 'running'} />
-            <span data-testid="twin-state">{twinHeadLabel(t, head, remoteSettings(node.info))}</span>
+            <span data-testid="twin-state">{twinHeadLabel(t, head, node.conn, remoteSettings(node.info))}</span>
           </span>
         </div>
         {value && configured ? (

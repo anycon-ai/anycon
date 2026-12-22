@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import { RpcCallError } from '@/transport/rpcClient'
 import { PairError } from '@/transport/client'
 import { ApiError } from '@/api/client'
+import { unreachableReason } from './unreachable'
 
 /**
  * daemon 拒绝了危险模式：`allow_dangerous_modes` 关着时直接指定会得到 `forbidden`，
@@ -16,7 +17,10 @@ export function isDangerousModeRejection(e: unknown, requestedDangerous: boolean
 export function describeError(e: unknown, t: TFunction): string {
   if (e instanceof RpcCallError) {
     switch (e.kind) {
-      case 'offline':
+      case 'offline': {
+        const reason = unreachableReason(e.conn)
+        return reason === null || reason === 'node' ? t('errors.nodeOffline') : t(`errors.unreachable.${reason}`)
+      }
       case 'undeliverable':
         return t('errors.nodeOffline')
       case 'timeout':

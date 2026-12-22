@@ -7,6 +7,7 @@ import { cleanHintText } from '@/lib/hint'
 import { cleanOneLine } from '@/features/todos/validate'
 import { formatRelative } from '@/lib/format'
 import { shortNodeId } from '@/lib/ids'
+import type { NodeConnState } from '@/transport/connection'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
 import type { InboxItem } from '../derive'
@@ -48,6 +49,7 @@ export interface ItemInfo {
   nodeParam: string
   /** 节点现在连得上：连不上时这条是缓存，答复和归档都要等它回来。 */
   online: boolean
+  conn?: NodeConnState
   /** 「提出 / 停下来 / 出错 N 分钟前」。 */
   since: string
 }
@@ -62,7 +64,7 @@ export function useItemInfo(item: InboxItem): ItemInfo {
   const listed = useSessions((s) => ('sessionId' in item ? s.list[item.sessionId] : undefined))
   const nodeName = node?.name ?? item.nodeId.slice(0, 8)
   const time = formatRelative(item.sinceMs, i18n.language)
-  const base = { nodeName, nodeParam: shortNodeId(item.nodeId, order), online: node?.conn === 'ready' }
+  const base = { nodeName, nodeParam: shortNodeId(item.nodeId, order), online: node?.conn === 'ready', conn: node?.conn }
   switch (item.kind) {
     case 'flow_gate':
     case 'flow_pause':

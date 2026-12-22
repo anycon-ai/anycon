@@ -11,6 +11,7 @@ import { gitProject, mockAgent, nodeEntry, nodeInfo, resetSeq, summary } from '@
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { RpcCallError } from '@/transport/rpcClient'
 import { mockRouter } from '@/test/routerMock'
+import type { NodeConnState } from '@/transport/connection'
 import { setRpc } from '@/transport/instance'
 import { resetDrafts, useDrafts } from '@/stores/drafts'
 import { useNodes } from '@/stores/nodes'
@@ -36,7 +37,7 @@ const png = (name = 'shot.png', size = 1500): File => {
 const caps = (attachments?: string[]) => ({ env: false, interject: false, interrupt: true, resume: true, rewind: false, structured_output: false, thinking_stream: true, usage: true, attachments })
 
 /** `files`：节点收任意文件（`capabilities.file_attachments`，ADR-44）。 */
-function mount(agents: AgentInfo[] = [mockAgent({ capabilities: caps(['image/png']) })], blobs = true, conn: 'ready' | 'peer_offline' = 'ready', files = false) {
+function mount(agents: AgentInfo[] = [mockAgent({ capabilities: caps(['image/png']) })], blobs = true, conn: NodeConnState = 'ready', files = false) {
   const info = nodeInfo({ capabilities: { audit: true, blobs, fs: true, search: false, workspace: true, ...(files ? { file_attachments: true } : {}) }, worktree: null })
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents, projects: [gitProject('app')], info, conn }) }, order: [NODE], loaded: true })
   return render(<NewSessionForm nodeId={NODE} project="app" />)
@@ -102,6 +103,15 @@ describe('new-session form: images', () => {
     expect(item).toHaveAttribute('data-disabled')
     expect(item).toHaveAttribute('aria-disabled', 'true')
     expect(item).toHaveTextContent("The node is offline. Files can't be attached right now.")
+  })
+
+  it('does not blame the node when this browser cannot reach the hub', async () => {
+    mount(undefined, true, 'hub_disconnected')
+    await userEvent.click(screen.getByTestId('composer-plus'))
+    const item = await screen.findByTestId('composer-attach')
+    expect(item).toHaveAttribute('data-disabled')
+    expect(item).toHaveTextContent('This browser cannot reach the hub')
+    expect(document.body).not.toHaveTextContent('The node is offline')
   })
 
   it('creates the session with the first message’s images — and works with no text at all', async () => {

@@ -16,6 +16,7 @@ import { isDangerousMode, selectionKey, toSessionSettings } from '@/features/set
 import { useNewSessionSelection } from '@/features/settings/useNewSessionSelection'
 import { isDangerousModeRejection } from '@/lib/errors'
 import { useNodeParam } from '@/lib/nav'
+import { unreachableText } from '@/lib/unreachable'
 import { PendingBubble } from '@/features/session/ui/Messages'
 import { useDrafts, type PendingMessage } from '@/stores/drafts'
 import { useNewProject } from '@/stores/newProject'
@@ -90,7 +91,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   if (!agent || !selection) return null
 
   const blockedReason = offline
-    ? t('composer.offlineNew')
+    ? unreachableText(t, entry?.conn, 'composer.offlineNew')
     : agent.host && (agent.status !== 'ready' || !agent.enabled)
       ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled')
       : gitPending
@@ -155,7 +156,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
         notice={notice}
         context={contextControls}
         placeholder={project ? t('composer.placeholderProject', { project }) : t('composer.placeholderScratch')}
-        attachments={support ? { nodeId, accept: support.images, files: support.files, limits: support.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
+        attachments={support ? { nodeId, accept: support.images, files: support.files, limits: support.limits, disabledReason: offline ? unreachableText(t, entry?.conn, 'composer.attachOffline') : undefined } : undefined}
         options={(layout, ctl) => (
           <SettingsControls
             agent={agent}

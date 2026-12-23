@@ -127,7 +127,7 @@ impl MirrorTools {
                 self.pending.remove(index);
             }
             self.classified.insert(id.to_owned());
-            // OpenCode 1.19.6 用 workspace_ 前缀报告 ACP 调用标题，B 为这些工具生成事件。
+            // OpenCode 报告的 ACP 调用标题就是工具名，MCP 工具带着 server 名作前缀，B 为这些工具生成事件。
             if !title.is_some_and(|title| title.starts_with(TOOL_PREFIX)) {
                 mirror_tool_notice(id.len(), out);
             }

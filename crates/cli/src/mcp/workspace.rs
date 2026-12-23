@@ -194,7 +194,7 @@ mod tests {
         let result: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(result["result"], json!({"content":[{"type":"text","text":"ok"}],"isError":false}));
 
-        // OpenCode 在收到结果之后再撤回同一个 id。用 ping 确认 server 已经读过通知。
+        // OpenCode 1.x 在收到结果之后再撤回同一个 id，别的 agent 也可能这样做。用 ping 确认 server 已经读过通知。
         write
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2,\"reason\":\"AbortError\"}}\n{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n")
             .await

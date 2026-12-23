@@ -211,7 +211,7 @@ async fn fake_run(mut env: Vec<(String, String)>, socket: bool) -> (tempfile::Te
         ("HOME".into(), home_path.into()),
         ("XDG_CONFIG_HOME".into(), home_path.into()),
     ]);
-    let run = Run::new(Some(&executable), "fast".into(), env, socket).await;
+    let run = Run::new(Some(&executable), "fake/fast".into(), env, socket).await;
     (home, run)
 }
 
@@ -257,8 +257,8 @@ async fn opencode_mirror_spawn_reports_a_missing_model_to_b() {
 #[tokio::test]
 async fn opencode_mirror_spawn_tells_b_unsafe_and_uncheckable_configurations_apart() {
     for (failure, expected) in [
-        ("bash", "OpenCode's configuration cannot guarantee isolation for a mirrored workspace"),
-        ("unknown_flag", "OpenCode did not report a configuration that anycon can check, so it cannot be mirrored; this OpenCode version may not be supported"),
+        ("local_tool", "OpenCode's configuration cannot guarantee isolation for a mirrored workspace"),
+        ("opencode_1", "OpenCode did not report a configuration that anycon can check, so it cannot be mirrored; mirroring needs OpenCode 2"),
     ] {
         let (_home, mut run) = fake_run(vec![("FAKE_OPENCODE_PREFLIGHT".into(), failure.into())], false).await;
         let error = run
@@ -267,7 +267,7 @@ async fn opencode_mirror_spawn_tells_b_unsafe_and_uncheckable_configurations_apa
                 &run.daemon,
                 MIRROR_SPAWN,
                 json!({
-                    "run_id":run.id, "agent":"opencode", "settings":{"model":"fast"},
+                    "run_id":run.id, "agent":"opencode", "settings":{"model":"fake/fast"},
                     "context":{"environment":"The remote workspace uses a POSIX shell."}, "tools":[read_tool()],
                 }),
             )
@@ -285,7 +285,7 @@ async fn opencode_mirror_settings_wait_for_preflight() {
     let (_home, mut run) = fake_run(vec![("FAKE_OPENCODE_SLOW_MODEL".into(), "1".into())], false).await;
     run.spawn(&[read_tool()], false).await;
     let started = std::time::Instant::now();
-    let result = run.rpc(MIRROR_SET_SETTINGS, json!({"run_id":run.id, "settings":{"model":"smart"}})).await;
+    let result = run.rpc(MIRROR_SET_SETTINGS, json!({"run_id":run.id, "settings":{"model":"fake/smart"}})).await;
     assert!(started.elapsed() >= Duration::from_secs(3));
     assert_eq!(result["restart_required"], false);
     run.finish().await;
@@ -311,8 +311,7 @@ async fn real() -> Option<(tokio::sync::MutexGuard<'static, ()>, Run)> {
         return None;
     }
     let login = REAL_LOGIN.lock().await;
-    // 普通 ACP 探测跳过外部插件。镜像预检和正式进程自己使用 --pure。
-    let run = Run::new(None, model, vec![("OPENCODE_PURE".into(), "1".into())], true).await;
+    let run = Run::new(None, model, vec![], true).await;
     Some((login, run))
 }
 
@@ -324,12 +323,7 @@ async fn real_opencode_preflights_the_global_configuration() {
         assert!(run.daemon.ctx.env.base.get(key) == process_env.get(key), "real test replaced {key}");
     }
     run.spawn(&[read_tool()], false).await;
-    let report =
-        run.daemon.opencode_preflight(&run.id, &run.directory(), &run.model, &run.sole_prompt()).await.unwrap();
-    assert!(report.no_enabled_builtin_tools);
-    assert!(report.no_enabled_mcp_servers);
-    assert!(report.no_enabled_custom_agents);
-    assert!(report.no_plugins);
+    run.daemon.opencode_preflight(&run.id, &run.directory(), &run.model, &run.sole_prompt()).await.unwrap();
     run.finish().await;
 }
 

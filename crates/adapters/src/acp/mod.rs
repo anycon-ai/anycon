@@ -41,7 +41,7 @@ use profile::Profile;
 pub use profile::ANTIGRAVITY_ID;
 pub use registry::{registry_entry, registry_ids, validate_name, RegistryEntry, REGISTRY, RESERVED_NAMES};
 pub use workspace::{
-    Mirror, PreflightReport, ISOLATION_ERROR as MIRROR_ISOLATION_ERROR, MODEL_REQUIRED as MIRROR_MODEL_REQUIRED,
+    Mirror, ISOLATION_ERROR as MIRROR_ISOLATION_ERROR, MODEL_REQUIRED as MIRROR_MODEL_REQUIRED,
     UNCHECKED_ERROR as MIRROR_UNCHECKED_ERROR,
 };
 

@@ -21,6 +21,10 @@ export const NOTICE_TEXT_KEYS = {
   agent_disconnected: 'notice.agentDisconnected',
   agent_unavailable: 'notice.agentUnavailable',
   mirror_local_tool: 'notice.mirrorLocalTool',
+  fast_mode_off: 'notice.fastModeOff',
+  fast_mode_extra_usage: 'notice.fastModeExtraUsage',
+  fast_mode_unsupported: 'notice.fastModeUnsupported',
+  fast_mode_cooldown: 'notice.fastModeCooldown',
 } as const satisfies Record<string, string>
 
 /** 其它几处要用到的 key（按参数是否齐全选的变体）。 */
@@ -64,6 +68,11 @@ export function noticeText(t: TFunction, lang: string, b: NoticeBlock, modelLabe
     case 'rate_limit':
       summary = b.resetsAtMs != null ? t('notice.rateLimit', { time: formatResetTime(b.resetsAtMs, lang, now) }) : t('notice.rateLimitNoTime')
       break
+    // 文案已经把原因说全了，原文是同一句话的英文，不重复
+    case 'fast_mode_extra_usage':
+    case 'fast_mode_unsupported':
+    case 'fast_mode_cooldown':
+      return { summary: t(NOTICE_TEXT_KEYS[b.code]) }
     default:
       summary = t(NOTICE_TEXT_KEYS[b.code])
   }

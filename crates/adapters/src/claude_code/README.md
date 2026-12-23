@@ -85,7 +85,7 @@ daemon 在没有存活进程时（idle 关闭、daemon 重启、ended）改设�
 | `model` | `--model`；会话中 `set_model` |
 | `thinking` | `--effort`（`low`…`max`）；`off`（仅 4.6 系列）= 不传 `--effort` + 环境 `MAX_THINKING_TOKENS=0`；会话中无法改 → `restart_required` |
 | `mode` | `--permission-mode`；`bypassPermissions` 另加 `--dangerously-skip-permissions`；会话中 `set_permission_mode` |
-| `options.fast_mode` | `--settings` 里的 `"fastMode": true`（2.1.316 实测生效：`initialize` 回 `fast_mode_state: on`；`result` 里的 `fast_mode_disabled_reason: sdk_opt_in_required` 只出现在没开的时候）；改它 → `restart_required` |
+| `options.fast_mode` | `--settings` 里的 `"fastMode": true`（2.1.316 实测生效：`initialize` 回 `fast_mode_state: on`；`result` 里的 `fast_mode_disabled_reason: sdk_opt_in_required` 只出现在没开的时候）；改它 → `restart_required`。开着但没有生效时按 `result` 的 `fast_mode_state` / `fast_mode_disabled_reason` 发 `notice`（`fast_mode_*`，对应关系见 docs/spec/daemon.md 的 `notice` 表） |
 | `options.file_checkpoints` | 缺省开。开启时每次启动带 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`，关闭时移除该变量。修改它 → `restart_required`；关闭时 Anycon 不登记对应轮次的文件回退点。Claude Code 自己的 `settings.json` 仍可启用备份。已有备份保留，重新开启后可使用此前登记的回退点，保留期由 Claude Code 决定。 |
 | `options.block_outside_writes` | `--settings` 里的 `"permissions": {"blockWritesOutsideWorkingDirectories": true}`（ADR-48，默认关）：Write / Edit / NotebookEdit 在任何权限模式下都不写工作目录以外的路径，shell 命令不管。和 `fastMode` 合在**同一个** `--settings` 里（CLI 只取最后一个）。2.1.316 实测：被拦的写入不发 `can_use_tool`，直接 `system/permission_denied` + `is_error` 的 `tool_result`；CLI 自己的 plan 文件（`~/.claude/plans`）照常写；2.1.309 收下这个键但不生效。改它 → `restart_required` |
 | `options.no_push` | `--settings` 里的 `"permissions": {"deny": [...]}`（docs/spec/daemon.md § 22.5；默认关，清单派发时 daemon 缺省打开）：拒绝 `NO_PUSH_DENY_RULES`（`process.rs`）这十条规则——`Bash(git push)`、`Bash(git push *)`、`Bash(git -C * push)`、`Bash(git -C * push *)`、`Bash(gh pr create)`、`Bash(gh pr create *)`、`Bash(gh pr new)`、`Bash(gh pr new *)`（`new` 是 `create` 的别名）、`Bash(gh pr merge)`、`Bash(gh pr merge *)`。语法：`Bash(<命令>)` 精确匹配，`Bash(<命令> *)` 匹配带任意参数的同一条命令；每条命令各写带参数和不带参数两种，不依赖 `*` 是否匹配空参数。和 `fastMode`、`blockWritesOutsideWorkingDirectories` 合在**同一个** `--settings` 的同一个 `permissions` 对象里（CLI 只取最后一个 `--settings`）。2.1.325 实测（`claude -p`，`--allowedTools Bash` 放行所有 Bash 命令，对临时目录里的本地裸仓库，规则仍然生效）：`default` 模式下 `git push origin main`、`git push`、`git -C <目录> push origin main`、`cd <目录> && git push origin main`、`gh pr create …`、`gh pr new …` 都被拒绝；`bypassPermissions` 和 `auto` 模式下 `git push origin main`、`gh pr new …` 也都被拒绝；每次模型看到的都是权限被拒，远端没有任何新提交；不带规则时同一条 `git push origin main` 在 `default` 和 `auto` 下推送成功（对照；`bypassPermissions` 不带规则的对照没测）。别的 CLI 版本没有验证。**挡不住的**：`git -c k=v push`、`git --git-dir=… push` 这类把全局选项放在 `push` 前面别处的写法，脚本或别的程序里再调 `git`，`gh api` 直接调 REST，`curl`；它是按命令模式匹配的护栏，不是边界（ADR-54 第 5 条）。改它 → `restart_required` |
@@ -412,6 +412,8 @@ adapter 还没有用到下面这些，记下来给以后的改动用：
 - **fast mode 与模型**：`initialize` 的 `models[]` 里 `supportsFastMode: true` 的是 `default` / `opus`（Opus 5.5）、Fable 5.2、`claude-opus-5`、`claude-opus-4-8`。2.1.316 的更新日志说 Opus 4.8 的 fast mode
   2026-11-30 移除、之后报错不降级；2.1.333 上 `--model claude-opus-4-8 --settings '{"fastMode":true}'` 的 turn 正常完成（`system/init.fast_mode_state: on`，`result.fast_mode_state: off`，
   `fast_mode_disabled_reason: extra_usage_disabled`），所以在没开 extra usage 的账号上看不出移除后的行为。`sonnet`（不支持 fast mode）带 `fastMode: true` 也只是 `fast_mode_state: off`，不报错。
+  2.1.354 上 `initialize`（opus、sonnet、haiku）和 `system/init`（haiku）都是 `fast_mode_state: off`、不带原因，同一轮的 `result` 才带 `extra_usage_disabled`：
+  状态只能看 `result`，而且账号级的原因排在「模型不支持」前面。没有在开了 extra usage 的账号上测过，「模型不支持时 `result` 不带原因」是按 Agent SDK 的说明推断的。
 
 ## 未验证 / 假设
 

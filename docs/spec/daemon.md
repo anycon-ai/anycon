@@ -809,6 +809,8 @@ daemon 在**写库和发送之前**限制单个事件的体积，存储和发送
 | `permission_denied` | info | Claude Code `system/permission_denied`（`message` 形如 `Bash: <decision_reason>`，没有 `decision_reason` 时用它的 `message`） |
 | `auto_review` | warning | Codex `item/autoApprovalReview/completed` 的 `review.status` 是 `denied` 或 `timedOut` 时（`message` 是被审查的动作加 `review.rationale`；超时没有理由就写「审查超时，动作没有放行」；放行的不发） |
 | `hook_failed` | warning | Claude Code `system/hook_response` 的 `outcome = error`（`cancelled` 不算）；CLI 默认只让少数 hook 事件进输出流（`--include-hook-events` 打开全部，adapter 不加），所以多数会话里看不到；Codex `hook/completed` 的 `run.status` 是 `failed` 或 `blocked`（`message` 是 `statusMessage`，没有就用 hook 输出里的 error / stop / warning / feedback 文字） |
+| `fast_mode_off`、`fast_mode_extra_usage`、`fast_mode_unsupported` | warning | Claude Code：会话的 `fast_mode` 开着，而 `result.fast_mode_state = off`。`fast_mode_disabled_reason` 是 `extra_usage_disabled` → `fast_mode_extra_usage`；没有这个字段 → `fast_mode_unsupported`；其余 → `fast_mode_off`（`message` 写明原因）。`pending`（还没查完）和 `sdk_opt_in_required`（刚打开、进程还没重启）不发。只看有模型输出的成功的 `result`，不看 `system/init`（它的状态是查账号之前的）；同一状态 + 同一原因每个进程只发一次，恢复生效后重新计 |
+| `fast_mode_cooldown` | info | 同上，`result.fast_mode_state = cooldown` |
 | `agent_disconnected` | warning | adapter 发 `AgentEvent::Disconnected`，原因是 agent 所在的节点离线（现在只有镜像 agent 发，§ 29.8）；下一条消息走续接。`message` 是 adapter 给的说明，不含会话内容 |
 | `agent_unavailable` | warning | adapter 发 `AgentEvent::Disconnected`，原因是 agent 现在用不了、不是暂时离线（镜像：`[mirror] target` 关着，或源节点吊销 / 拒绝了镜像设备，§ 29.2、§ 29.8）；要等 agent 重新可用。`message` 同上 |
 

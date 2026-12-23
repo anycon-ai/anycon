@@ -44,7 +44,8 @@ export function NoticeLine({ block, modelLabel }: { block: NoticeBlock; modelLab
   const line = (
     <>
       <Icon className="mt-0.5 size-3.5 shrink-0 self-start" aria-hidden />
-      <span className="min-w-0 truncate">
+      {/* 点得开的截成一行；点不开的换行，不然窄屏上看不到后半句 */}
+      <span className={cn('min-w-0', detail ? 'truncate' : '[overflow-wrap:anywhere]')}>
         {summary}
         {first ? <span className="opacity-70"> — {first}</span> : null}
       </span>

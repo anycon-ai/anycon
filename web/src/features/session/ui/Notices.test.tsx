@@ -54,6 +54,16 @@ describe('NoticeLine', () => {
     expect(screen.getByTestId('notice')).toHaveTextContent('模型已从 a 换成 b')
   })
 
+  it('wraps a line that cannot be opened, so the whole reason is readable on a narrow screen', () => {
+    const { unmount } = render(<NoticeLine block={notice({ code: 'fast_mode_extra_usage', level: 'warning', message: 'Fast mode is on but not in effect.' })} modelLabel={label} />)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByText(/usage credits \(extra usage\) are off for this Claude account/)).not.toHaveClass('truncate')
+    unmount()
+    render(<NoticeLine block={notice({ code: 'fast_mode_off', level: 'warning', message: 'Fast mode is on but not in effect: it needs a paid Claude subscription.' })} modelLabel={label} />)
+    expect(screen.getByRole('button')).toHaveTextContent('Fast mode is not in effect. Claude runs at standard speed. — Fast mode is on but not in effect: it needs a paid Claude subscription.')
+    expect(screen.getByText(/^Fast mode is not in effect/)).toHaveClass('truncate')
+  })
+
   it('shows an unknown code’s message as it is, at its level', () => {
     render(<NoticeLine block={notice({ code: 'brand_new', level: 'warning', message: 'Something new happened' })} modelLabel={label} />)
     expect(screen.getByTestId('notice')).toHaveTextContent('Something new happened')

@@ -556,6 +556,10 @@ Event =
 | `permission_denied` | info | 工具调用被权限规则拒绝（`message` 是原因） | |
 | `auto_review` | warning | 自动审批被拒绝（`message` 是审查理由） | |
 | `hook_failed` | warning | hook 失败或阻止了操作 | |
+| `fast_mode_off` | warning | 会话开着 fast mode，但它没有生效（`message` 是原因）；下面两种情况各有自己的 code | |
+| `fast_mode_extra_usage` | warning | 同上，原因是账号没有开启额外用量（usage credits） | |
+| `fast_mode_unsupported` | warning | 同上，agent 没有给出原因，当前模型可能不支持 | |
+| `fast_mode_cooldown` | info | fast mode 达到速率限制，暂停中，会自动恢复 | |
 | `agent_disconnected` | warning | agent 所在的节点离线了（镜像：连接断开或连不上）；会话变成 `interrupted`，下一条消息走续接 | |
 | `agent_unavailable` | warning | agent 现在用不了，不是暂时离线（镜像：这台节点关掉了使用别的节点的 agent，或者 agent 所在的节点吊销 / 拒绝了这台节点的镜像设备）；会话变成 `interrupted`，要等 agent 重新可用（重新打开开关、重新建立连接） | |
 

@@ -30,6 +30,14 @@ describe('noticeText', () => {
     expect(text({ code: 'hook_failed', message: 'PreToolUse hook exited 2' })).toEqual({ summary: 'A hook failed or blocked the action', detail: 'PreToolUse hook exited 2' })
   })
 
+  it('explains in one localized sentence why fast mode is not in effect, and keeps the reason only when the text lacks it', () => {
+    const message = 'Fast mode is on but not in effect: some reason.'
+    for (const code of ['fast_mode_extra_usage', 'fast_mode_unsupported', 'fast_mode_cooldown'] as const) {
+      expect(text({ code, level: 'warning', message })).toEqual({ summary: i18n.t(NOTICE_TEXT_KEYS[code]) })
+    }
+    expect(text({ code: 'fast_mode_off', level: 'warning', message })).toEqual({ summary: 'Fast mode is not in effect. Claude runs at standard speed.', detail: message })
+  })
+
   it('is written in the interface language', async () => {
     await i18n.changeLanguage('zh')
     expect(text({ code: 'model_fallback', modelFrom: 'a', modelTo: 'b' }).summary).toBe('模型已从 a 换成 b')

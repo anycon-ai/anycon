@@ -1202,8 +1202,10 @@ pub fn notice_text(
         "permission_denied" => "permission denied".to_string(),
         "auto_review" => "auto review".to_string(),
         "hook_failed" => "hook failed".to_string(),
-        // agent 自己的提示：原文就是内容，不加前缀
-        "agent_notice" => String::new(),
+        // agent 自己的提示：原文就是内容，不加前缀。fast mode 的几条本身就是完整的一句话
+        "agent_notice" | "fast_mode_off" | "fast_mode_extra_usage" | "fast_mode_unsupported" | "fast_mode_cooldown" => {
+            String::new()
+        }
         other => visible(other),
     };
     match (label.is_empty(), message.is_empty()) {
@@ -3413,6 +3415,7 @@ mod tests {
         // agent 自己的提示不加前缀；不认识的 code 当前缀，且和 message 一样可见化
         assert_eq!(notice_text("agent_notice", "heads\x1b[2K up\nsecond", None, None, None), "heads\\x1b[2K up second");
         assert_eq!(notice_text("brand_new\r", "hello", None, None, None), "brand_new\\r: hello");
+        assert_eq!(notice_text("fast_mode_off", "Fast mode is off.", None, None, None), "Fast mode is off.");
 
         // info 打到 stdout，command_output 是原文（多行，控制字符显示成转义）
         let (mut r, buf) = capturing(plain(), false);

@@ -142,6 +142,35 @@ async fn two_turns_in_one_process() {
     h.shutdown().await.unwrap();
 }
 
+/// 只有带着 fast mode 启动的会话才说明它没有生效（`result` 的字段取自真实 CLI 2.1.354）。
+#[tokio::test]
+async fn a_session_with_fast_mode_on_says_why_it_is_not_in_effect() {
+    for on in [true, false] {
+        let fx = Harness::new();
+        let script = fx.dir.path().join("fast-mode-off.jsonl");
+        let result = json!({
+            "type": "result", "subtype": "success", "is_error": false, "duration_ms": 1, "num_turns": 1, "session_id": "s",
+            "result": "ok", "total_cost_usd": 0, "usage": {"input_tokens": 2, "output_tokens": 4},
+            "fast_mode_state": "off", "fast_mode_disabled_reason": "extra_usage_disabled",
+        });
+        std::fs::write(&script, format!("{result}\n")).unwrap();
+        let fx = fx.var("FAKE_CLAUDE_SCRIPT", &script.to_string_lossy());
+        let mut settings = SessionSettings::default();
+        settings.options.insert("fast_mode".into(), json!(on));
+        let mut h = fx.spawn(settings, None).await;
+        let evs = run_turn(&mut h, "hi").await;
+        let notices: Vec<&str> = evs
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Event(Event::Notice { code, .. }) => Some(code.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, if on { vec!["fast_mode_extra_usage"] } else { vec![] });
+        h.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn send_during_turn_is_unsupported() {
     let fx = Harness::new().script("long_turn.jsonl").var("FAKE_CLAUDE_DELAY_MS", "30");

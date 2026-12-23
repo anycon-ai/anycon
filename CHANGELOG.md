@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-23
+
 ### Added
 
 - Claude Code: a message you send while Claude is working now reaches it during the turn, at its next step, instead of waiting for the turn to end. If Claude is already writing its final answer, it handles your message right after. Stopping the turn also drops messages it has not read yet; they are marked "May not have been delivered" with a Resend button. This needs Claude Code 2.1.332 or later; with older versions messages wait for the next turn as before.
@@ -687,7 +689,8 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.5
 [0.6.4]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.4
 [0.6.3]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.3
 [0.6.2]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.2

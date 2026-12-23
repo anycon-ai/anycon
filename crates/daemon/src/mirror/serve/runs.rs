@@ -679,7 +679,7 @@ pub(crate) async fn spawn(
         },
         caller: Arc::new(calls::Caller(Arc::downgrade(&calls))),
     });
-    // ACP 镜像须给三次预检和初始化、续接及设置请求留出各自的超时预算。
+    // ACP 镜像须给两轮预检和初始化、续接及设置请求留出各自的超时预算。
     let spawn_timeout = if acp_mirror { Duration::from_secs(55) } else { SHUTDOWN_TIMEOUT };
     let spawned = match tokio::time::timeout(spawn_timeout, adapter.spawn(req)).await {
         Ok(Ok(handle)) => Ok(handle),

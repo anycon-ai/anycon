@@ -1500,14 +1500,14 @@ impl TestDaemon {
         crate::mirror::serve::runs::outbox_stats(&self.ctx, id)
     }
 
-    /// 用 daemon 的实际镜像环境核对 OpenCode 配置，只返回预检结论。
+    /// 用 daemon 的实际镜像环境核对 OpenCode 配置。
     pub async fn opencode_preflight(
         &self,
         run_id: &str,
         cwd: &Path,
         model: &str,
         instructions: &Path,
-    ) -> anycon_agent_api::Result<anycon_adapters::acp::PreflightReport> {
+    ) -> anycon_agent_api::Result<()> {
         let agent = "opencode";
         let info = self.ctx.agents.info(agent).expect("probed OpenCode");
         let cfg = self.ctx.config.get();

@@ -3121,85 +3121,77 @@ CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c
 
 #### OpenCode：工具替换，客户端能力它不用
 
-OpenCode 在内置注册表里是一个 ACP 的 agent（`opencode acp`，§ 5.7）。被镜像时在给它的配置里关掉内置的文件和命令工具，经 MCP 给一组。
+OpenCode 在内置注册表里是一个 ACP 的 agent（`opencode acp`，§ 5.7）。**只支持 2.x**（npm 包 `@opencode/cli`），跟着最新版本走；1.x（npm 包 `opencode-ai`）的命令和配置格式不一样，预检拿不到能核对的结果，不能被镜像。
+
+被镜像时，整份配置经环境变量给，不在运行目录里放配置文件：
 
 ```
-OPENCODE_CONFIG_CONTENT='{                       # 不在运行目录里放配置文件
-  "permission":   { "*": "deny", "workspace_*": "allow", "bash": "deny", "read": "deny", … },
-  "plugin":       [],
-  "mcp":          { "<全局里的每个 server>": { "enabled": false } },
-  "agent":        { "<全局里的每个自定义 agent>": { "disable": true } },
-  "instructions": ["<运行目录里的说明文件>"],
-  "model":        "<B 选的模型>"
+OPENCODE_CONFIG_CONTENT='{
+  "permissions":   [ 全部拒绝 ],
+  "policies":      [ 拒绝 plugin.use *, 拒绝 skill.use *, 拒绝 mcp.use *, 放行 mcp.use workspace ],
+  "mcp":           { "servers": { "workspace": { …, "disabled": true } } },
+  "agents": {
+    "build":       { "model": "<B 选的模型>", "permissions": [ 全部拒绝, 放行 workspace_* ], … },
+    "general": …, "explore": …, "plan": …, "<用户自己的每个 agent>": { "disabled": true }
+  },
+  "default_agent": "build",
+  "model":         "<B 选的模型>",
+  "instructions":  [ "<运行目录里的说明文件>" ],
+  "automations":   false,
+  "share":         "disabled"
 }'
-opencode acp --pure
-  session/new { mcpServers: [ workspace ] }      # 工作区 server 经 ACP 给，不写在配置里
+opencode acp
+  session/new { mcpServers: [ workspace ] }      # 工作区 server 经 ACP 给
 ```
 
-下面第一、二张表是最早的一轮实测，那时用的还是运行目录里的 `opencode.json` 和 `tools: false`；后来的实测改掉了这两处，以「由此定下的做法」为准。
+**2.x 是怎么算的**（读 2.6.7 的源码）。做法建立在这几条上：
 
-**实测**（`opencode 1.19.6`，2026-12-08，macOS，用一个假的 ACP 客户端驱动：客户端的读文件回固定的内容，写文件只记录不落盘，终端回固定的输出）：
+- **配置**：来源从优先级最低的排到最高的——用户的全局配置在前，`OPENCODE_CONFIG_CONTENT` 在后，管理员下发的设置排在最后。单个字段以最后写了它的那一份为准。
+- **权限**是有顺序的规则，后匹配的生效。一个 agent 的规则依次是：内置的、每一份配置顶层的 `permissions`、每一份配置里给这个 agent 写的 `permissions`。所以我们的规则压得过用户全局配置里的放行。一个工具被全部拒绝时，不会出现在模型面前，也执行不了。规则匹配的是任意名字，新版本加的工具同样被拒绝。
+- **策略**（`policies`）管插件、skill 和 MCP server 能不能用：被拒绝的插件不会导入，被拒绝的 MCP server 不会启动。它跨文件的顺序和别的字段相反，先加载的压过后加载的，所以用户自己写的策略会压过我们的，预检要查。
+- **工作区工具的名字**是 `workspace_<工具>`。它的 Code Mode（让模型写脚本来调用工具）用的是 `execute` 工具，被拒绝之后，MCP 工具直接给模型。
+- **ACP**：`opencode acp` 起一个自己的 server，和用户平时用的后台 server 不是同一个。经 ACP 给的 MCP server 压过配置里同名的。以 `/` 开头的消息会被当成命令去找命令模板，普通消息里的 `@路径` 不会被展开。工具调用的标题就是工具名（命令工具是命令本身）。
+- **`debug` 下的命令**缺省连用户平时用的后台 server，没有在跑就用调用者的环境变量起一个。所以预检必须加 `--standalone`，否则用户自己的 OpenCode 会带上全部拒绝的配置。
+- `debug config` 输出里的密钥是遮住的。所以不能靠「换一个空的配置目录、把模型提供方抄过去」来隔离，用户的全局配置得留着。
 
-| 做了什么 | 结果 |
-|---|---|
-| `initialize` 时声明 `fs { readTextFile, writeTextFile }` 和 `terminal` 都为真，让它读一个文件、建一个文件、跑一条命令 | **客户端一个请求都没收到**：没有 `fs/*`，没有 `terminal/*`，也没有 `session/request_permission`。它读到的是本机磁盘上的内容，文件建在了本机，命令在本机跑了。工具调用报的名字是 `read`、`bash` |
-| 上面那份 `opencode.json`，`opencode debug config` 和 `opencode debug agent build` | 配置被接受，`tools` 里的 `false` 变成了 `permission` 里的 `deny`。`build` 这个 agent 解析出来的工具表里 `bash`、`read`、`glob`、`grep`、`edit`、`write`、`task`、`webfetch`、`todowrite` 都是 `false`，剩下 `question`、`websearch`、`skill`、`invalid` |
-| 同一份配置，`opencode mcp list` | MCP server 连上了 |
-
-**带模型的实测**（`opencode 1.19.6`，模型 `mini/MiniMax-M4`，2026-12-09，macOS；工作区 server 用一个假的 MCP server 代替，回固定的内容）：
-
-| 做了什么 | 结果 |
-|---|---|
-| `opencode acp`，内置工具全关（上面那组再加 `skill`、`websearch`、`todowrite`、`todoread`），工作区 server 经 ACP 的 `session/new { mcpServers }` 给这一次会话；让它读一个文件、建一个文件、跑一条命令、读当前目录里的一个本机文件、列出自己有哪些工具 | 模型列出的工具恰好是 `workspace_Read` / `Write` / `Edit` / `Glob` / `Grep` / `Shell` 六个。四次操作全部到了 MCP server，本机那个文件没有被读到，本机目录里没有多出文件 |
-| 同上，看审批 | MCP 工具的调用没有发 `session/request_permission`，直接执行。所以 A 上不用替它放行 |
-| 同上，看事件 | 工具调用在 ACP 里报成 `tool_call { title: "workspace_Read", kind: "other", toolCallId }`。MCP 请求里只有 `_meta.progressToken`，**没有 agent 的调用 id**，所以 `mirror.call` 的 `tool_use_id` 给不出来（§ 29.8：对不上就不带）；工作区工具的调用 A 不发事件（B 自己生成）；别的工具调用——镜像里它们都该被拒绝——A 给 B 发一条不带内容的警告，让「模型在试图用本机工具」看得见 |
-| 同上，看 MCP 这一头 | 每个 `tools/call` 返回之后，OpenCode 都会再发一条 `notifications/cancelled`（`AbortError`），指向刚刚已经答复的请求。工作区 server 对「已经答复的请求的取消」必须是空操作 |
-| 不关 `skill` 时 | 模型面前多一个 `skill`，能加载 A 上用户装的 skill（内容来自 A 的磁盘）。所以 `skill` 也要关 |
-| 空目录里不放配置文件，整份配置经环境变量 `OPENCODE_CONFIG_CONTENT` 给 | 生效，`build` 这个 agent 解析出来的工具只剩 `question` 和 `invalid` |
-| 用户的全局配置里写了 `permission: { bash: "allow", edit: "allow" }`，我们只用 `tools: { bash: false, … }` 关 | **关不住**：合并出来 `bash`、`edit` 是 `allow`。全局的 `permission` 压过了我们的 `tools` |
-| 同上，我们改用 `permission: { bash: "deny", edit: "deny", … }` 明写 | 关住了：我们的 `deny` 压过全局的 `allow` |
-| 用户的全局配置里有别的 MCP server 和自定义 agent | 都会被带进来。在我们的配置里按名字写 `mcp.<名字>.enabled = false`、`agent.<名字>.disable = true` 能逐个关掉；`OPENCODE_PURE=1` 不管这件事 |
-| 把配置目录换成空的（`XDG_CONFIG_HOME`），模型提供方从 `opencode debug config` 的输出里抄过来 | 配置是干净的，但模型调用认证失败：`debug config` 输出里的密钥不是可用的原值。所以不能靠「换一个空的配置目录」来隔离，用户的全局配置得留着 |
-
-**后来补测的几条**（`opencode 1.19.6`，2026-12-09 / 10，macOS）：
+**实测**（`opencode 2.6.7`，2026-12-22，macOS；临时的 HOME，模型是本机的一个假服务，按脚本调用工具，记下每次请求里有哪些工具）。全局配置故意写成不安全的：顶层放行全部工具，给 `build` 和起标题的 agent 另外放行命令和读文件，两个自定义 agent，一个插件，两个 MCP server（一个就叫 `workspace`）：
 
 | 做了什么 | 结果 |
 |---|---|
-| 我们的配置里写 `"plugin": []`，全局配置里有插件 | 合并出来插件列表是空的（数组整个替换）。另有 `--pure` 参数：不加载外部插件 |
-| 我们的配置里写 `"instructions": ["<文件>"]`，问模型文件里的一句话 | 模型答得出来。这个数组是合并的：全局配置里的 `instructions` 文件仍然会加载，关不掉 |
-| `"permission": { "*": "deny", "workspace_*": "allow" }`，看 `opencode debug agent build` 的工具表 | 一个开着的都没有，两种不同提供方的模型下都一样 |
-| 同上，经 ACP 带工作区 server、带模型跑一轮 | 模型面前恰好是六个 `workspace_*` 工具；读、写、执行都到了工作区；没有权限请求；本机文件没被读到 |
-| 全局配置里另写了 `permission: { bash: "allow" }`，我们只写通配 | 压住了（我们新增的键排在后面，后面的规则压过前面的）。但全局里既有 `"*": "allow"` 又有 `"bash": "allow"` 时，通配的值被我们改了、`bash` 却排在它后面——所以点名的 `deny` 也要留着 |
+| 不带我们的配置，起一个普通的 `opencode acp` | 插件被导入，两个 MCP server 都被启动，模型面前有 `shell`、`read`、`edit` 等 12 个工具。说明这份配置确实会生效 |
+| 带我们的配置，跑两条预检命令，再经 `opencode acp` 跑一轮 | 插件没有导入，两个 MCP server 都没有启动；能选的 agent 只剩 `build`；模型面前只有工作区 server 给的工具。每条预检命令 1–3 秒 |
+| 同上，模型硬调 `read`、`shell`、`execute`、`subagent`、`skill` | 都回「没有这个工具」，本机的文件没有被读到 |
+| 同上，看 `debug agents` 里 `build` 的规则 | 我们的规则后面还有两条 OpenCode 自己加的拒绝（`browser` 和它的 skill）。所以核对时不能要求我们的规则排在最后 |
+| 工作区工具的调用 | 没有发 `session/request_permission`，直接执行，所以 A 上不用替它放行。MCP 请求里**没有 agent 的调用 id**，所以 `mirror.call` 的 `tool_use_id` 给不出来（§ 29.8：对不上就不带） |
+| `crates/cli/tests/opencode_workspace.rs` 里的 8 个真实测试：读、写、执行命令，读不到本机文件，撤回调用后接着用，续接会话，`/` 开头的消息，上层目录的 `AGENTS.md` | 全部通过 |
 
-**读源码查到的**（1.19.6）：
-
-- 它的提问工具（`question`）发的是内部事件，ACP 那一层不转发。所以 **OpenCode 被镜像时不能向用户提问**：这个工具关掉，说明里告诉模型需要澄清时直接在回复里问。
-- `--pure` 挡不住配置目录下 `tool/`、`tools/` 里的 `.js` / `.ts`：它们会被当成自定义工具导入。有这类文件就不拉起。
-- 以 `/` 开头的消息在 ACP 里会被当成命令去找命令模板（模板里可以有 `!命令`、`@文件`）。B 发来的消息以 `/` 开头时，A 在前面垫一段文字，让它不被当成命令。普通消息里的 `@路径`、`!命令` 不会被展开。
-
-**别的版本**（2026-12-22 读源码，没有运行）：
-
-- `--pure` 在 1.3.0 里没有，1.4.0 里有。没有它的 1.x 按严格模式解析参数，不认识的参数直接报错，预检因此失败。
-- 2.x（读的是 2.6.7，npm 包名换成了 `@opencode/cli`）现在通不过预检，不能被镜像：没有 `--pure`，解析参数时就报错；也没有 `debug agent build`；`debug config` 回的是一组配置来源，不是合并后的一份配置。
-- 要支持 2.x 得另写一套对接。只写 `enabled: false` 的 MCP 条目在 2.x 里会被忽略，关不掉全局配置里的 server。`debug` 下的命令缺省连一个共用的后台 server，没有就用调用者的环境变量起一个，所以带着镜像的 `OPENCODE_CONFIG_CONTENT` 去跑时必须加 `--standalone`，否则用户平时用的 server 会带上「全部拒绝」的配置。
+OpenCode 1.x 在工具调用返回之后还会发一条 `notifications/cancelled`，指向刚刚已经答复的请求；2.6.7 没有发。工作区 server 对它一直是空操作。
 
 由此定下的做法：
 
-- **进程**：`opencode acp --pure`。配置经 `OPENCODE_CONFIG_CONTENT` 给，不在运行目录里放配置文件。继承来的 `OPENCODE_*` 环境变量全部去掉，再设我们自己的（关掉项目配置、Claude Code 兼容的几项、外部 skill、缺省插件、自动更新）。用户的全局配置目录留着：模型提供方和它的密钥在那里，抄不出来。
-- **权限是缺省全部拒绝**：`"*": "deny"`、`"workspace_*": "allow"`，再把已知的内置工具逐个点名 `deny`（第二道）。`"plugin": []`。全局配置里的每一个 MCP server 和每一个自定义 agent 按名字关掉；我们用的 `build` 这个 agent 不关，把它的权限整个覆盖成同一份。
-- **工作区 server 经 ACP 的 `session/new` / `session/load` 给**，令牌只在它的环境里，不进 OpenCode 自己的环境。不声明 `fs` / `terminal` 客户端能力。
+- **进程**：`opencode acp`。继承来的 `OPENCODE_*` 环境变量全部去掉，再设我们自己的：关掉项目配置、Claude Code 兼容、自动更新、配置文件的监视，以及「共享记忆」这个实验功能（它每天有一个维护会话读最近的对话，里面会有 B 的内容）。用户的全局配置目录留着：模型提供方和它的密钥在那里。
+- **权限是缺省全部拒绝，只给 `build` 这一个 agent 放行 `workspace_*`**。别的 agent 都关掉；OpenCode 自己用的几个隐藏 agent（压缩、起标题）留着，但一个工具都不给。插件、skill 和别的 MCP server 用策略拒绝。
+- **不跑用户的定时任务**（`automations: false`），不公开分享会话（`share: "disabled"`）。
+- **工作区 server 经 ACP 的 `session/new` / `session/load` 给**，令牌只在它的环境里，不进 OpenCode 自己的环境。配置里放一个同名的、关着的 server：用户的全局配置里碰巧也有叫 `workspace` 的，不会被启动。不声明 `fs` / `terminal` / `elicitation` 客户端能力。
 - **给模型的说明**写进运行目录里的一个文件，经 `instructions` 给，运行结束时删掉。
-- **预检**：每次拉起（包括续接、换模型）之前，带着和正式拉起同样的环境、按 B 选的模型（没给模型不拉起；OpenCode 的工具表随模型变）跑 `opencode debug config` 和 `opencode debug agent build`：内置工具表里一个开着的都不能有，没有启用的 MCP server，没有没关掉的自定义 agent，插件是空的，配置目录下没有自定义工具的文件。任何一步失败、超时、输出认不出来 → 不拉起。给 B 的错误分两条：核对出不安全的配置；命令没有给出能核对的结果（失败、超时、不是预期的格式），后一条说明可能是 OpenCode 的版本不支持。预检的输出不进日志。
-- **OpenCode 自己的权限请求一律拒绝**，不上报。模式和 agent 的切换不提供。
-- **模型试图用不是工作区工具的工具时，B 看得见**：镜像里这些工具都被拒绝了，但每次这样的尝试 A 都给 B 发一条不带内容的警告（`mirror_local_tool`）。它也是「隔离万一失效」时唯一的运行时信号。
-- **只对内置注册表里的 `opencode` 这一项**、配置的命令不带额外参数时，才声明能被镜像。不看版本：能不能用由上面的预检决定，预检认不出来的版本不拉起。
+- **以 `/` 开头的消息**，A 在前面垫一段文字，让它不被当成命令（命令模板里可以有本机命令和文件）。
+- **预检**：每次拉起（包括续接）之前，带着和正式拉起同样的环境，同时跑 `opencode debug config --standalone` 和 `opencode debug agents --standalone`。没给模型不拉起。核对的是：
+  - `build` 的规则里，最后一条「全部拒绝」之后只有拒绝和 `workspace_*` 这一条放行；它的模型就是 B 选的；
+  - 别的 agent 只剩隐藏的，而且全部拒绝；
+  - 没有哪份配置的策略放行了插件、skill 或别的 MCP server；
+  - 缺省 agent、定时任务、`workspace` 这个占位的 server 都是我们写的值。
+
+  第一轮的输出里有用户自己的 agent 时，按名字关掉，再核对一轮。换模型时用新模型核对一轮。任何一步失败、超时、输出不是预期的格式 → 不拉起。给 B 的错误分两条：核对出不安全的配置；命令没有给出能核对的结果，后一条说明需要 OpenCode 2。预检的输出不进日志。
+- **OpenCode 自己的权限请求一律拒绝**，不上报。提问工具也被拒绝了，所以 **OpenCode 被镜像时不能向用户提问**，说明里告诉模型需要澄清时直接在回复里问。模式和 agent 的切换不提供。
+- **模型试图用不是工作区工具的工具时，B 看得见**：工作区工具的调用 A 不发事件（B 自己生成），别的每次尝试 A 都给 B 发一条不带内容的警告（`mirror_local_tool`）。它也是「隔离万一失效」时唯一的运行时信号。
+- **只对内置注册表里的 `opencode` 这一项**、配置的命令不带额外参数时，才声明能被镜像。声明时不看版本：能不能用由上面的预检决定，所以 1.x 也会列出来，拉起时报错。
 
 **残留**（写进 § 29.11）：用户全局配置里的 `instructions` 文件、全局的 `AGENTS.md`、用户给 `build` 这个 agent 写的提示词仍然会进被镜像的模型的上下文，内容可能被复述给 B；预检和真正拉起之间用户改了全局配置，发现不了；用户给模型提供方配的凭证（包括会执行本机命令的那种，比如 AWS 的 `credential_process`）照常起作用。
 
 **还没有验证的**：
 
-- 1.19.6 以外的版本带真实模型跑一轮。
-- Windows 上的同一套。（运行目录上层的 `AGENTS.md`：真实测试确认不会进模型的上下文，macOS 和 Linux 上都是。）
+- 2.x 带真实的模型跑一轮（上面用的是假的模型服务）。
+- Linux 和 Windows 上的同一套。
 
 #### 别的 ACP agent：不在这一步的范围里
 
@@ -3361,7 +3353,7 @@ opencode acp --pure
 - **不经审批读得到的范围**：读、搜索和 `Diff` 在任何模式下都不问人。A 上的 agent 因此读得到会话工作目录里的文件（`.git` 里面的除外），以及当前提交的 git 历史里的内容（§ 29.6「`Diff`」），包括已经从工作区删掉的。只在别的分支上的内容读不到。
 - **内容到 A**：B 的文件内容、命令输出、项目说明、用户消息会进入 A 上的 agent 进程，写进 agent 自己在 A 磁盘上的会话记录，并经 A 的登录凭证发给模型提供方。`mirror.forget` 只删 A 的运行记录和空目录；agent 的会话记录放在哪、留多久由 agent 决定。
 - **A 的文字到 B**：A 上 agent 自己的报错、提示和提问原样进 B 的会话历史，里面可能带 A 的本机路径和用户名。不清洗：它们是会话内容，两个节点在同一个账号里。A 的 daemon 自己生成的文字（进程退出的说明、`mirror.status` 里不可用的原因）用固定的话，不带路径。agent 报给会话的用量和限额（比如 Claude Code 登录账号的 5 小时 / 每周额度用了多少、何时恢复）也随事件到 B，B 的会话页照常显示。
-- **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 29.4），Claude Code 从 2.1.332 起声明，Codex 和 OpenCode 不限版本。依据是各自的实测：Claude Code 的工具表来自 CLI 的 `system/init`，其中子 agent 的工具表是模型自报的；Codex 靠它自己的只读沙箱和每次拉起时的配置核对，有下面 `view_image` 的缺口；OpenCode 靠缺省全部拒绝的权限配置和每次拉起前的预检。
+- **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 29.4），Claude Code 从 2.1.332 起声明，Codex 不限版本，OpenCode 是 2.x。依据是各自的实测：Claude Code 的工具表来自 CLI 的 `system/init`，其中子 agent 的工具表是模型自报的；Codex 靠它自己的只读沙箱和每次拉起时的配置核对，有下面 `view_image` 的缺口；OpenCode 靠缺省全部拒绝的权限配置和每次拉起前的预检。
 - **A 上的本机进程**能冒充对接层给一个正在跑的运行发操作（§ 29.4），到了 B 同样要过 § 29.7。
 - **OpenCode 被镜像时不能向用户提问**，它全局配置里的说明文件和 `AGENTS.md` 会进模型的上下文（§ 29.4）。
 - **A 的用户级说明可能被复述给 B**：被镜像的 Claude Code 进程不加载 A 的用户级设置、插件和 hooks，但 `~/.claude/CLAUDE.md` 有没有被挡住没有测到（§ 29.4）。它不能给模型加工具，风险只在内容被复述。
@@ -3420,9 +3412,9 @@ opencode acp --pure
 |---|---|---|---|
 | Claude Code | 对接层已写，真实 CLI 的测试通过（§ 29.4） | 没有 | 没有 |
 | Codex | 对接层已写，真实 Codex 的测试通过（已登录，0.171.0 和 0.179.0）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
-| OpenCode | 对接层已写，真实 OpenCode 的测试通过（1.19.6，MiniMax-M4）：缺省全部拒绝、只放行工作区工具，拉起前预检（§ 29.4） | 同一组真实测试通过（Ubuntu 26.04，x86_64，1.19.6，MiniMax-M4） | 没有 |
+| OpenCode | 2.x 的对接层已写，真实 OpenCode 的测试通过（2.6.7，模型是本机的假服务）：缺省全部拒绝、只放行工作区工具，拉起前预检（§ 29.4） | 2.x 没有；之前 1.x 的对接层用 1.19.6 测过，已经去掉 | 没有 |
 
-工作区 server 和三种 agent 的对接层都已写，各自的真实 agent 测试在 macOS 上通过；OpenCode 的在 Linux 上也通过了。Claude Code 和 Codex 在 Linux、三种 agent 在 Windows 上还没有跑过（要在那台机器上登录）。
+工作区 server 和三种 agent 的对接层都已写，各自的真实 agent 测试在 macOS 上通过。三种 agent 现在的对接层在 Linux 和 Windows 上还没有跑过（要在那台机器上登录）。
 
 **用发布形态的程序跑过的一次完整流程**（2026-12-10，Ubuntu 26.04，x86_64；一个真的 `anycon-hub` 进程、两个真的 `anycon daemon` 进程，都在同一台机器上，各有自己的数据目录；A 上的 agent 是真的 OpenCode 1.19.6，模型 MiniMax-M4；全部经 `anycon` 的命令行操作）：
 

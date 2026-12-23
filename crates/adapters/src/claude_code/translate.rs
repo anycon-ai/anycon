@@ -258,6 +258,8 @@ pub struct Translator {
     mcp_failed: HashSet<String>,
     /// 本 turn 已经发过的 `notification`（key + 文本）。
     notified: HashSet<(String, String)>,
+    /// 最近一次提示过的「fast mode 没有生效」（状态 + 原因）：情况没变就不再提示，恢复生效后清掉。
+    fast_mode_noticed: Option<(String, Option<String>)>,
     /// 本 turn 最近一条顶层 assistant 消息的上下文占用（输入 + 缓存读写）。
     context_tokens: Option<u64>,
     /// 本 turn 最近一条顶层 assistant 消息的模型：从 `result.modelUsage` 里挑主模型的依据。
@@ -437,6 +439,43 @@ fn notice_event(code: &str, level: NoticeLevel, message: impl Into<String>) -> E
     }
 }
 
+/// 「fast mode 开着但没有生效」的提示（code、级别、文字）。`reason` 是 `fast_mode_disabled_reason`，取值见 Agent SDK 的
+/// `FastModeDisabledReason`。还没有结论的（`pending`）和这个进程没带 `fastMode` 启动的（`sdk_opt_in_required`：刚改了设置、
+/// 等着重启）没有可说的，返回 `None`。
+fn fast_mode_notice(state: &str, reason: Option<&str>) -> Option<(&'static str, NoticeLevel, String)> {
+    let warning = NoticeLevel::Warning;
+    let off = |why: &str| Some(("fast_mode_off", warning, format!("Fast mode is on but not in effect: {why}.")));
+    match (state, reason) {
+        ("cooldown", _) => Some((
+            "fast_mode_cooldown",
+            NoticeLevel::Info,
+            "Fast mode is paused after reaching its rate limit. Claude runs at standard speed until it resumes.".into(),
+        )),
+        ("off", Some("pending" | "sdk_opt_in_required")) => None,
+        ("off", Some("extra_usage_disabled")) => Some((
+            "fast_mode_extra_usage",
+            warning,
+            "Fast mode is on but not in effect: usage credits (extra usage) are off for this Claude account.".into(),
+        )),
+        // 没有原因 = 账号这边没有障碍，剩下的是模型
+        ("off", None) => Some((
+            "fast_mode_unsupported",
+            warning,
+            "Fast mode is on but not in effect: the current model may not support it.".into(),
+        )),
+        ("off", Some(reason)) => match reason {
+            "free" => off("it needs a paid Claude subscription"),
+            "preference" => off("your organization has turned it off"),
+            "network_error" => off("Claude Code could not check its availability because of a network error"),
+            "not_first_party" => off("it is not available with this API provider"),
+            "disabled_by_env" => off("an environment variable on the node turns it off"),
+            "model_not_allowed" => off("your organization does not allow a model that supports it"),
+            _ => off("Claude Code did not give a known reason"),
+        },
+        _ => None,
+    }
+}
+
 /// 审查器理由写进提示时的字节上限。
 const REVIEW_REASON_MAX: usize = 500;
 
@@ -599,6 +638,7 @@ impl Translator {
             now_ms: system_now_ms,
             mcp_failed: HashSet::new(),
             notified: HashSet::new(),
+            fast_mode_noticed: None,
             context_tokens: None,
             last_model: None,
         }
@@ -1860,6 +1900,27 @@ impl Translator {
 
     // ---------- result ----------
 
+    /// 会话开着 fast mode 而 `result` 说它没有生效：说明原因。只看 `result`：`system/init` 的状态是查过账号之前的，
+    /// 不准。没有模型输出的 `result`（`/cost` 等本地命令、出错的轮次）同样可能还没查过，也不看。
+    fn on_fast_mode_state(&mut self, v: &Value, out: &mut Vec<Out>) {
+        let answered = v["is_error"] != true && u64_of(&v["usage"], "output_tokens").is_some_and(|n| n > 0);
+        if self.launch_args["fast_mode"] != true || !answered {
+            return;
+        }
+        let Some(state) = v["fast_mode_state"].as_str() else { return };
+        if state == "on" {
+            self.fast_mode_noticed = None;
+            return;
+        }
+        let reason = non_empty(v, "fast_mode_disabled_reason");
+        let Some((code, level, message)) = fast_mode_notice(state, reason) else { return };
+        let key = (state.to_string(), reason.map(str::to_string));
+        if self.fast_mode_noticed.as_ref() != Some(&key) {
+            self.fast_mode_noticed = Some(key);
+            Self::push(out, notice_event(code, level, message));
+        }
+    }
+
     fn on_result(&mut self, v: &Value, out: &mut Vec<Out>) {
         let subtype = v["subtype"].as_str().unwrap_or("");
         let is_error = v["is_error"].as_bool().unwrap_or(false);
@@ -1936,6 +1997,7 @@ impl Translator {
             // 没有进行中的 turn（如 `--resume` 一个不存在的会话）：只报错，不发 TurnDone。
             return;
         }
+        self.on_fast_mode_state(v, out);
 
         let u = &v["usage"];
         let total = v["total_cost_usd"].as_f64();
@@ -2288,6 +2350,77 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// 跑完一轮，`result` 带这组 fast mode 字段；返回 fast mode 的提示。
+    fn fast_mode_turn(t: &mut Translator, extra: Value) -> Vec<(String, NoticeLevel, String)> {
+        t.begin_turn();
+        let mut result = json!({"type":"result","subtype":"success","is_error":false,"usage":{"output_tokens":3}});
+        result.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let out = t.feed(&result);
+        assert!(done(&out).is_some(), "the turn still ends");
+        notices(&out)
+    }
+
+    fn codes(notices: Vec<(String, NoticeLevel, String)>) -> Vec<String> {
+        notices.into_iter().map(|(code, ..)| code).collect()
+    }
+
+    #[test]
+    fn a_fast_mode_that_is_on_but_not_in_effect_is_explained_once() {
+        let mut t = Translator::new("/w", json!({"fast_mode": true}), Some("s".into()));
+        let off = |reason: &str| json!({"fast_mode_state":"off","fast_mode_disabled_reason":reason});
+        assert_eq!(
+            fast_mode_turn(&mut t, off("extra_usage_disabled")),
+            [(
+                "fast_mode_extra_usage".to_string(),
+                NoticeLevel::Warning,
+                "Fast mode is on but not in effect: usage credits (extra usage) are off for this Claude account."
+                    .to_string()
+            )]
+        );
+        assert!(fast_mode_turn(&mut t, off("extra_usage_disabled")).is_empty(), "the same reason is not repeated");
+        assert_eq!(codes(fast_mode_turn(&mut t, off("preference"))), ["fast_mode_off"], "a new reason is");
+        assert_eq!(codes(fast_mode_turn(&mut t, json!({"fast_mode_state":"off"}))), ["fast_mode_unsupported"]);
+        assert!(fast_mode_turn(&mut t, json!({"fast_mode_state":"on"})).is_empty());
+        let cooldown = fast_mode_turn(&mut t, json!({"fast_mode_state":"cooldown"}));
+        assert_eq!((cooldown[0].0.as_str(), cooldown[0].1), ("fast_mode_cooldown", NoticeLevel::Info));
+        fast_mode_turn(&mut t, json!({"fast_mode_state":"on"}));
+        assert_eq!(codes(fast_mode_turn(&mut t, json!({"fast_mode_state":"cooldown"}))), ["fast_mode_cooldown"]);
+    }
+
+    #[test]
+    fn a_new_fast_mode_reason_still_says_that_it_is_not_in_effect() {
+        for reason in ["free", "network_error", "not_first_party", "disabled_by_env", "model_not_allowed", "brand_new"]
+        {
+            let (code, level, message) = fast_mode_notice("off", Some(reason)).unwrap();
+            assert_eq!((code, level), ("fast_mode_off", NoticeLevel::Warning), "{reason}");
+            assert!(message.starts_with("Fast mode is on but not in effect: "), "{message}");
+        }
+    }
+
+    #[test]
+    fn fast_mode_says_nothing_without_a_verdict() {
+        let off = json!({"fast_mode_state":"off","fast_mode_disabled_reason":"extra_usage_disabled"});
+        // 会话没开 fast mode
+        let mut plain = Translator::new("/w", json!({"fast_mode": false}), Some("s".into()));
+        assert!(fast_mode_turn(&mut plain, off.clone()).is_empty());
+
+        let mut t = Translator::new("/w", json!({"fast_mode": true}), Some("s".into()));
+        // 刚打开、进程还没重启；还在查；老版本没有这个字段
+        for quiet in ["sdk_opt_in_required", "pending"] {
+            let v = json!({"fast_mode_state":"off","fast_mode_disabled_reason":quiet});
+            assert!(fast_mode_turn(&mut t, v).is_empty(), "{quiet}");
+        }
+        assert!(fast_mode_turn(&mut t, json!({})).is_empty());
+        // 本地命令和出错的轮次
+        assert!(fast_mode_turn(&mut t, json!({"fast_mode_state":"off","usage":{"output_tokens":0}})).is_empty());
+        assert!(fast_mode_turn(&mut t, json!({"fast_mode_state":"off","is_error":true})).is_empty());
+        // `init` 的状态不看
+        t.begin_turn();
+        let init = json!({"type":"system","subtype":"init","session_id":"s","fast_mode_state":"off"});
+        assert!(notices(&t.feed(&init)).is_empty());
+        assert_eq!(codes(fast_mode_turn(&mut t, off)), ["fast_mode_extra_usage"], "the first real verdict is reported");
     }
 
     #[test]

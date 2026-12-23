@@ -1808,7 +1808,17 @@ auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/
     assert_eq!(doc["skills"]["bundled"]["enabled"].as_bool(), Some(false));
     assert_eq!(keys(&doc["mcp_servers"]), expected_keys(&["workspace"]));
     let mcp = &doc["mcp_servers"]["workspace"];
-    assert_eq!(keys(mcp), expected_keys(&["command", "args", "env_vars", "default_tools_approval_mode"]));
+    assert_eq!(
+        keys(mcp),
+        expected_keys(&[
+            "command",
+            "args",
+            "env_vars",
+            "default_tools_approval_mode",
+            "required",
+            "startup_timeout_sec",
+        ])
+    );
     let server = &req.workspace.as_ref().unwrap().server;
     assert_eq!(mcp["command"].as_str(), server.command.to_str());
     assert_eq!(mcp["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), server.args);
@@ -1819,6 +1829,9 @@ auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/
     assert!(!doc.to_string().contains("test-secret-token"));
     assert!(!doc.to_string().contains("test-socket"));
     assert_eq!(mcp["default_tools_approval_mode"].as_str(), Some("approve"));
+    // Codex 要等这个 server 就绪才开始会话；等的上限比握手的短
+    assert_eq!(mcp["required"].as_bool(), Some(true));
+    assert_eq!(mcp["startup_timeout_sec"].as_integer(), Some(20));
     assert_eq!(doc["model_provider"].as_str(), Some("custom"));
     let provider = &user_config.parse::<DocumentMut>().unwrap()["model_providers"]["custom"];
     assert_eq!(doc["model_providers"]["custom"].to_string(), provider.to_string());
@@ -1908,15 +1921,17 @@ async fn mirror_rejects_unrecognized_or_unsafe_effective_config_before_starting_
 }
 
 #[tokio::test]
-async fn mirror_rejects_an_app_server_upgraded_since_probe() {
+async fn mirror_runs_on_an_app_server_upgraded_since_probe() {
     let h = CodexHarness::new()
         .var("FAKE_CODEX_VERSION_TEXT", "codex-cli 0.171.0")
-        .var("FAKE_CODEX_APP_SERVER_VERSION", "0.172.0");
+        .var("FAKE_CODEX_APP_SERVER_VERSION", "0.179.0");
     let req = mirror_request(&h).await;
-    assert!(req.agent_info.capabilities.mirrorable);
-    let error = CodexAdapter::with_timings(h.timings).spawn(req).await.err().expect("unlisted running version");
-    assert!(matches!(error, AdapterError::UnsupportedVersion(_)));
-    assert!(h.requests("thread/start").is_empty());
+    let mut handle = CodexAdapter::with_timings(h.timings).spawn(req).await.unwrap();
+    // 版本不挡，生效的配置照样核对
+    assert_eq!(h.requests("config/read").len(), 1);
+    assert_eq!(h.requests("experimentalFeature/list").len(), 1);
+    assert_eq!(h.requests("thread/start").len(), 1);
+    handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]

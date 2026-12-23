@@ -30,6 +30,11 @@ pub const THINKING_OFF: &str = "off";
 
 /// `launch_args` 里 adapter 私有的标记：CLI 是否为这个会话 id 发过 `system/init`。缺省（旧数据）按 `true` 处理。
 pub const MARKER_CONVERSATION_STARTED: &str = "conversation_started";
+/// CLI 2.1.341 起，对话是在另一个登录账号下开始的，不带这个参数就不肯在 `-p` 下续接。只在用户确认过的那一次拉起时带
+/// （`SpawnRequest::allow_account_switch`）：续接会把整段对话（包括读过的文件）交给现在的账号。
+pub(crate) const ALLOW_ACCOUNT_SWITCH: &str = "--allow-account-switch";
+/// 上面这种拒绝的 `Event::Error.code`。
+pub(crate) const ACCOUNT_SWITCH_REQUIRED: &str = "account_switch_required";
 pub(crate) const CHECKPOINT_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
 pub(crate) const CHECKPOINT_FROM_START: &str = "file_checkpointing_from_start";
 pub(crate) const REWIND_PENDING: &str = "rewind_pending";

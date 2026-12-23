@@ -264,6 +264,7 @@ AgentInfo {
     resume:            bool            // 进程退出后能否续接
     interrupt:         bool
     interject:         bool            // turn 进行中能否插话
+    task_control:      bool            // 能否单独停一个后台任务、读后台命令的输出（§ 7.6）
     attachments:       [ "image/png", "image/jpeg", "image/gif", "image/webp" ]   // 原生收哪些附件；其它附件（含非图片）落到会话工作目录，空 = 全部落盘（§ 7.10，ADR-44）
     thinking_stream:   bool            // 会不会发 thinking_delta
     usage:             bool            // turn_done 带不带 usage
@@ -502,6 +503,14 @@ Codex：一个**从来没有记录过用户消息**的 thread 没有 rollout（�
 
 Claude Code：adapter 在 `launch_args.conversation_started` 里记下 CLI 有没有为这个会话 id 发过 `system/init`（拉起时是 `false`，第一条 `system/init` 到了就补发一个 `Started` 把它改成 `true`）。第一次拉起就死在启动阶段的会话（比如 CLI 不认某个启动参数）没到过这一步，磁盘上没有这段对话，`--resume` 会报 `No conversation found`；所以标记为 `false` 的会话重新拉起时用新的 `--session-id`，不用 `--resume`，`Started` 带新的 `agent_session_id`。标记缺省（旧数据）按 `true` 处理。这是 adapter 私有的事实，daemon 不解释它，只原样存。限制：(a) 标记是 daemon 处理完第一条 `system/init` 之后那个 `Started` 时才存下的，两者之间 daemon 停了的话，下次拉起就是新对话，第一个 turn 的上下文接不上；(b) 库里没有标记的会话（这个机制之前创建的）和标记为 `true` 的会话照旧 `--resume`，所以磁盘上已经不存在的对话（被删了，或者工作目录挪了）仍会以 `No conversation found` 失败，adapter 不会在这个错误上回退。
 
+**Claude Code 换了登录账号**：对话是在另一个账号（或组织）下开始的时候，CLI 从 2.1.341 起可以在 `-p` 下拒绝续接，提示加 `--allow-account-switch`。续接意味着整段对话（包括 agent 读过的文件）都交给现在的账号，所以不自动加这个参数，由人决定：
+
+- adapter 把这种拒绝报成可恢复的 `error { account_switch_required }`，`message` 是 CLI 的原文。CLI 没有给结构化的原因，只能认文字：续接中、还没有 `system/init`、这次没有带参数，并且 `result` 的错误或 stderr 里出现 `--allow-account-switch`。进程随后退出不再另报 `agent_exited`。
+- `session.allow_account_switch { session_id }` 记下人的许可，下一次拉起用掉：只有那一次续接带 `--allow-account-switch`。许可只在内存里，daemon 重启就没了；进程还在时拒绝（`invalid`，`data.reason = "agent_running"`），免得留到以后某次拉起时悄悄用掉。它不是会话设置，也没有节点级的开关。只有人能给：自报 `mcp` 的连接和 Twin 设备 `forbidden`。进审计。
+- 不给许可也可以在节点上重新登录原来的账号，再发一次消息。
+- 镜像运行不适用：账号在提供 agent 的节点上，那边的拒绝按普通错误报。
+- 分叉（`--fork-session`）不带这个参数，CLI 允许在现在的账号下复制一份。
+
 ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离时 agent 没有 `session/close`，没关）——有就直接接上；否则有 `session/resume` 用它，其次 `session/load`（先登记会话、重放期间的更新一律吞掉，响应回来才放行）；`-32002` / 消息里说找不到会话、或者 agent 两个能力都没有，就 `session/new` 开新会话，`Started` 带新的 `agent_session_id`，紧跟一条可恢复的 `error { agent_context_reset }`。`launch_args` 只是当前设置的快照（`model` / `thinking` / `mode` / `options`），续接时不读它，设置按 daemon 给的完整设置重新应用。
 
 从 ZIP 导入的会话（[§ 20](#20-导出文件格式anycon-export--import)）没有 `agent_session_id`（导入时不收：它指向的 agent 会话文件在别的机器上不存在，`--resume` 必然失败），所以下一次 `send` 开一个新的 agent 会话，不走 resume。
@@ -518,6 +527,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - turn 进行中收到的 `send`：`capabilities.interject` 为 true 且当前可插话时直接送入（`UserInput.interject = true`）。其余消息入队，turn 结束后作为下一 turn 发出，事件 `status { state: running, queued_messages: n }` 让客户端显示「1 条待发送」
 - **消息送达**（ADR-50）：daemon 接受的用户消息最终必须满足一项：agent 已确认读到、仍在可继续派发的队列里、已在事件日志中记下 `message_delivery` 标记。普通开轮消息（含合并的积压消息）以该轮的实际响应或 adapter 报告的正常完成确认，单纯进程启动或退出不构成确认。agent 自己开的 turn 和用户 turn 合并时，合并的输出只能在 adapter 报告正常完成后确认送达。
   - Codex 的 `turn/steer` 返回 `{turnId}` 表示请求已被接受。adapter 在主 thread 的 `userMessage` 条目带回 `clientUserMessageId` 时发 `AgentEvent::InterjectionRead { message_id }`。daemon 忽略重复或不认识的 id。Codex 实测：如果 interrupt 先于消息并入历史，插话可能随 turn 一起丢弃。
+  - Claude Code 对每条带 `uuid` 的用户消息报处理进度（`command_lifecycle`）。`started` 表示消息进了模型的上下文，adapter 据此发 `InterjectionRead`。模型已经在写最后的回答时消息并不进去，CLI 会在这一轮的 `result` 之后为它单独跑一轮；adapter 不为前一轮发 `turn_done`，两轮合成一个 turn，用量相加。
   - Antigravity 在结束这一轮的最新 `session/prompt` 正常完成时确认该请求对应的插话，并在 `turn_done` 前发 `InterjectionRead`。被取代或被拒绝的请求无法从响应确认送达。
   - 插话进入 driver 的命令通道前即登记。异常收尾（出错、取消、进程退出或关闭事件通道）给仍未确认的插话各写一条 `message_delivery { message_id, state: uncertain }`，排在 `turn_done` 之前。正常收尾也会标记已派发但未确认的插话。如果 driver 还没取到插话命令，正常收尾后由当前 driver 按到达顺序退回积压，作为下一轮发送。
   - 仍待确认的当前 driver 拒收结果可以把消息按原顺序退回积压。旧 driver 的迟到失败补记尚缺的标记，已有标记或已确认时直接收尾。代号不匹配的结果不改变当前 driver 的计数，也不重新入队。
@@ -537,9 +547,18 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 
 ### 7.6 取消
 
-`session.cancel`：没有 turn 在跑时，清空等待发送的消息（目录变了期间留在队列里的，§ 7.5），状态不变，不发事件；有 turn 时 → adapter 的中断（Claude Code：控制消息 `interrupt`，失败则 SIGINT；Codex：先把未答复的审批回 `cancel`，再 `turn/interrupt { threadId, turnId }`，3 秒没收尾补 SIGINT；ACP：先把未答复的权限请求 / elicitation 按 `cancelled` 答复（ACP 要求），再发 `session/cancel` 通知，agent 以 `stopReason: cancelled` 结束 prompt；**没有 SIGINT 兜底**，因为进程是该 agent 所有会话共用的，agent 迟迟不收尾由 daemon 的取消宽限处理——它让这个会话的句柄 `shutdown`，进程和别的会话不受影响）。agent 收尾后发 `turn_done { reason: cancelled }`，状态 `idle`。取消不杀进程。
+`session.cancel`：没有 turn 在跑时，清空等待发送的消息（目录变了期间留在队列里的，§ 7.5），状态不变，不发事件；有 turn 时 → adapter 的中断（Claude Code：控制消息 `interrupt`，失败则 SIGINT，有插话在排队时让 CLI 一起丢掉；Codex：先把未答复的审批回 `cancel`，再 `turn/interrupt { threadId, turnId }`，3 秒没收尾补 SIGINT；ACP：先把未答复的权限请求 / elicitation 按 `cancelled` 答复（ACP 要求），再发 `session/cancel` 通知，agent 以 `stopReason: cancelled` 结束 prompt；**没有 SIGINT 兜底**，因为进程是该 agent 所有会话共用的，agent 迟迟不收尾由 daemon 的取消宽限处理——它让这个会话的句柄 `shutdown`，进程和别的会话不受影响）。agent 收尾后发 `turn_done { reason: cancelled }`，状态 `idle`。取消不杀进程。
 
-`capabilities.interject`（turn 进行中插话）：Codex 有 `turn/steer`，为 true；Claude Code 的 stream-json 在 turn 中收到的用户消息会排队到下一 turn，为 false；通用 ACP 为 false，Antigravity profile 为 true（ADR-69）。
+`capabilities.interject`（turn 进行中插话）：Codex 有 `turn/steer`，为 true；Claude Code 从 2.1.332 起为 true（更早的版本不报消息的处理进度，为 false）；通用 ACP 为 false，Antigravity profile 为 true（ADR-69）。
+
+**单独停一个后台任务、读它的输出**：`session.task_stop { session_id, task_id }` 和 `session.task_output { session_id, task_id }`，`task_id` 是 `task` 事件的 `id`（§ 8.3）。
+
+- 只有 `capabilities.task_control` 的 agent 有：Claude Code 从 2.1.332 起（控制消息 `stop_task`、`get_task_output`，15 秒没有回执算失败）；其余 agent 回 `unsupported`。
+- daemon 先查自己的任务表：任务不认识、已经结束（只对 `task_stop`）、agent 进程不在了 → `not_found`（`data.reason = "task"`），不发给 agent。表跟着进程走，所以进程被回收之后，以前的任务也读不到输出。
+- 停下不改任务状态，等 agent 报的快照。Claude Code 停下一个后台子 agent 之后会自己再跑一轮处理结果，和任务自然结束时一样（§ 7.5）；停下后台命令不会。
+- 输出只有结尾一段（Claude Code 最多 8 KiB），原样转发，不进事件流、不落库、不写日志；停止进审计（不记任务 id），读输出不进。
+- 等 agent 回执的时候不占会话的事件循环：别的事件、取消照常处理。
+- `session.cancel` 的意思不变：Claude Code 的后台子 agent 随 `interrupt` 一起停下。CLI 允许客户端在 `initialize` 里声明 `perTaskStopAffordance`，之后 `interrupt` 就不再停后台子 agent。anycon **不声明**：「取消」同时是流程、Twin、`anycon cancel` 和旧版客户端停下一个会话的唯一办法，声明之后它们会留下没人停的 agent。单独停止和读输出不依赖这个声明。
 
 ### 7.7 标题
 
@@ -797,7 +816,7 @@ daemon 在**写库和发送之前**限制单个事件的体积，存储和发送
 
 | code | `recoverable` | 来源 | 恢复时间 / 范围 |
 |---|---|---|---|
-| `usage_limit` | true | Codex `codexErrorInfo = usageLimitExceeded`；Claude Code：首选 turn 里带 `api_error = usage_limit_reached` 的 assistant API 错误消息（`api_error_params.rate_limit_info` 给限额类型和恢复时间），回退是 `api_error_status = 429` 且最近一条 `rate_limit_event` 是 `rejected`、恢复时间没过 | Codex：`account/rateLimits/updated` 里已满（`usedPercent ≥ 100`）且 `resetsAt`（秒，× 1000）在未来的窗口，按计量桶选（`normalModelSlug` 等于当前模型的桶，否则只有一个桶满了才用，仍有歧义就不带），桶内取最晚的；Claude Code：`rate_limit_info.resetsAt`（已过去的不带），`limit_scope` 由 `rateLimitType` 得出 |
+| `usage_limit` | true | Codex `codexErrorInfo = usageLimitExceeded` 和各种花费上限（`*SpendLimitExceeded`，不带恢复时间）；Claude Code：首选 turn 里带 `api_error = usage_limit_reached` 的 assistant API 错误消息（`api_error_params.rate_limit_info` 给限额类型和恢复时间），回退是 `api_error_status = 429` 且最近一条 `rate_limit_event` 是 `rejected`、恢复时间没过 | Codex：`account/rateLimits/updated` 里已满（`usedPercent ≥ 100`）且 `resetsAt`（秒，× 1000）在未来的窗口，按计量桶选（`normalModelSlug` 等于当前模型的桶，否则只有一个桶满了才用，仍有歧义就不带），桶内取最晚的；Claude Code：`rate_limit_info.resetsAt`（已过去的不带），`limit_scope` 由 `rateLimitType` 得出 |
 | `rate_limited` | true | Codex `rateLimitExceeded`、HTTP 429（`httpStatusCode` 或消息里的 `429 too many requests`）；Claude Code `api_error_status = 429` 且不满足上面的用量耗尽信号 | 不带 |
 | `overloaded` | true | Codex `serverOverloaded`、`policyCapacityUnavailable`、`flexUnavailable`；Claude Code `api_error_status = 529` | 不带 |
 | `budget_exceeded` | true | Codex `sessionBudgetExceeded`（`turn_done.reason` 仍是 `error`，不改成 `budget`，会话状态的处理不变） | 不带 |
@@ -2929,7 +2948,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 - **在代码里的样子**：`SpawnRequest` 多一个可选的字段，带着这次运行的工作区（工具表，和「调一次工具」的入口）。带了，adapter 就必须让 agent 的文件和命令操作全部走它，不碰本机；没带，和现在一样在本机跑。
   - A 的 daemon 给的实现是「经连接转给 B」。测试里可以直接给 B 上的本机实现（`wstools::Workspace`），所以对接层能在单机上测。
 - **工作区 server**：三种 agent 都经 MCP 拿到这组工具。server 是 `anycon` 的一个隐藏子命令（`anycon workspace-mcp`），stdio MCP，协议实现复用 `crates/cli/src/mcp`。它连 A 的本机 socket，带这次运行的一次性令牌（环境变量里），`tools/list` 回 B 给的工具表，每个 `tools/call` 经 A 的 daemon 变成 `mirror.call`，等到 `mirror.result` 才返回。令牌只是护栏：本机 socket 的权限是本机用户的（ADR-27），A 上同一个用户的进程读得到别的进程的环境。
-- **能不能被镜像由 adapter 声明**（`AgentInfo` 的一个能力位）。条件是它能保证这个 agent 的文件和命令操作**全部**改道，而且对某个最低版本实测过。保证不了的不能被镜像，`mirror.status` 里不列。
+- **能不能被镜像由 adapter 声明**（`AgentInfo` 的一个能力位）。条件是它能保证这个 agent 的文件和命令操作**全部**改道，而且实测过。Claude Code 按最低版本声明；Codex 和 OpenCode 不看版本，靠每次拉起时的核对（见下面各自的一节）。保证不了的不能被镜像，`mirror.status` 里不列。
 - **三种 agent 都走同一种接法**：关掉内置的文件和命令工具，经 MCP 挂上工作区 server。另外两种现成的做法没有用上：ACP 的 `fs` / `terminal` 客户端能力，OpenCode 实测不用它们；Codex 的 `exec-server`，决定不用（ADR-79「否掉」）。
 
 - **对三种 agent 都成立的约束**：
@@ -3030,7 +3049,7 @@ CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c
   features.shell_tool = false
   features.apps = false, features.image_generation = false
   sandbox_mode = "read-only"
-  mcp_servers.workspace = { command = …, default_tools_approval_mode = "approve" }
+  mcp_servers.workspace = { command = …, default_tools_approval_mode = "approve", required = true, startup_timeout_sec = 20 }
   developer_instructions = <环境说明：项目在另一台机器上，文件和命令都走 workspace 的工具，不要用 apply_patch>
 ```
 
@@ -3044,6 +3063,8 @@ CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c
 | 找能关掉 `apply_patch` 的开关 | 没有找到：特性开关里没有，配置的 `tools` 下只有 `web_search` |
 
 审批方式的取值（从 app-server 的 schema 里读到的）：`auto`、`prompt`、`writes`、`approve`。
+
+**`required` 不能省**：没有它，Codex 不等 MCP server 就绪就开始第一轮。server 晚于第一次请求模型才就绪时，那一轮的工具表里没有 `mcp__workspace__*`，模型会回答「没有工作区工具」。用一个假的模型服务、让 server 晚 3 秒回答 `initialize`，`0.171.0` 和 `0.179.0` 都能复现；加上 `required = true` 之后，两个版本都会等到它就绪再开始会话，server 起不来时 `thread/start` 直接失败（`required MCP servers failed to initialize`）。`startup_timeout_sec` 设得比 anycon 的握手上限（30 秒）短，超时的时候用户看到的是这条原因。
 
 **不采用的那条路**：`codex-cli 0.171.0` 有一个实验性的 `codex exec-server`，app-server 的实验性协议里有 `environment/add { execServerUrl }`，能让 Codex 自己的工具在别处执行。决定不用它：实验性的协议，方法和字段会变。
 
@@ -3066,7 +3087,8 @@ CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c
 - 用户在 `config.toml` 里配的模型提供方（`model_provider`、`[model_providers.*]`）要带过来，否则用自定义提供方的人用不了：只抄这几个键，别的不抄。这一条**还没有验证**。
 - 关掉：`shell_tool`、`apps`、`image_generation`、`web_search`。只读沙箱，审批策略 `never`，工作区 server 的工具审批方式 `approve`。
 - A 的翻译器按条目的 `server == "workspace"` 丢掉这些工具调用的事件。
-- **拉起后核对 Codex 实际认了这些设置**：Codex 对不认识的配置键是直接忽略的，将来它给命令工具的开关改了名、或者新增一种能在本机执行的工具，光「写了配置」挡不住。所以第一轮开始之前向 app-server 读回生效的配置，命令工具、应用、生图、联网搜索确实是关的、MCP server 只有 `workspace`，对不上就不运行。能被镜像的版本是一张实测过的表（现在只有 0.171），不在表里的不声明。
+- **拉起后核对 Codex 实际认了这些设置**：Codex 对不认识的配置键是直接忽略的，将来它给命令工具的开关改了名、或者新增一种能在本机执行的工具，光「写了配置」挡不住。所以第一轮开始之前向 app-server 读回生效的配置，命令工具、应用、生图、联网搜索确实是关的、MCP server 只有 `workspace`，对不上就不运行。
+- **不限制版本**：只要配置的命令不带参数就声明能被镜像，探测到的和实际拉起的版本都不检查。Codex 几天发一版，按版本放行的话，用户一更新就不能用了。挡住不合适的版本靠上一条的核对：缺了哪个开关、或者开关被标成 `removed`（可能是功能转成了常开、关不掉）都不运行。例外是 `skill_search`：它在 0.171 里只是影子排序和埋点，0.179 连功能一起删掉了，标成 `removed` 或者没有这一项都放行。代价是新版本如果加了一种能碰本机的工具、又用的是新开关，核对发现不了；`real_mirror_config_is_accepted_by_the_installed_version`（本地的假模型服务，不花额度）只确认装着的版本能拉起、跑完一轮。0.179.0 用同样的配置抓过发给模型的请求（2026-12-22，`gpt-6.2-sol` 和 `gpt-6.3-astra`）：和 0.171.0 相比没有多出能碰本机文件或命令的工具，`apply_patch` 和 `view_image` 还在。
 - **skill**：不向模型公布 skill 列表，不带自带的 skill，关掉 skill 搜索。但 0.171 仍然会扫描 `~/.agents/skills`（它不在 `CODEX_HOME` 下），B 的用户在消息里写 `$<skill 名>` 时，A 上同名 skill 的内容可能被放进这一轮的上下文——这一点是按 Codex 的行为推断的，没有实测。模型自己拉不到 skill。
 - **不读运行目录上层的项目说明**：Codex 从项目根往下找 `AGENTS.md`，anycon 的数据目录如果在一个 git 仓库里（比如家目录是 dotfiles 仓库），这条路径上的说明会进模型的上下文。生成的配置里关掉项目根的查找。
 - **登录凭证**：能建符号链接就建符号链接；建不了（多数 Windows 机器）先试硬链接；都不行才复制一份，每一轮结束、进程退出、清理和重新拉起之前把刷新过的写回去。硬链接钉住的是当时的那个文件：用户退出登录或者重新登录（文件被替换）之后，被镜像的运行还拿着旧的那份，直到这个运行被忘掉。复制方式下 daemon 在刷新之后、下一次写回之前被强杀，这次刷新就丢了，用户要重新登录；两个运行同时用复制方式时，后写回的那个会因为原件已经变了而跳过。凭证存在系统钥匙串里而不是 `auth.json` 里时，被镜像的 Codex 是没登录的：要用文件存凭证。
@@ -3155,21 +3177,28 @@ opencode acp --pure
 - `--pure` 挡不住配置目录下 `tool/`、`tools/` 里的 `.js` / `.ts`：它们会被当成自定义工具导入。有这类文件就不拉起。
 - 以 `/` 开头的消息在 ACP 里会被当成命令去找命令模板（模板里可以有 `!命令`、`@文件`）。B 发来的消息以 `/` 开头时，A 在前面垫一段文字，让它不被当成命令。普通消息里的 `@路径`、`!命令` 不会被展开。
 
+**别的版本**（2026-12-22 读源码，没有运行）：
+
+- `--pure` 在 1.3.0 里没有，1.4.0 里有。没有它的 1.x 按严格模式解析参数，不认识的参数直接报错，预检因此失败。
+- 2.x（读的是 2.6.7，npm 包名换成了 `@opencode/cli`）现在通不过预检，不能被镜像：没有 `--pure`，解析参数时就报错；也没有 `debug agent build`；`debug config` 回的是一组配置来源，不是合并后的一份配置。
+- 要支持 2.x 得另写一套对接。只写 `enabled: false` 的 MCP 条目在 2.x 里会被忽略，关不掉全局配置里的 server。`debug` 下的命令缺省连一个共用的后台 server，没有就用调用者的环境变量起一个，所以带着镜像的 `OPENCODE_CONFIG_CONTENT` 去跑时必须加 `--standalone`，否则用户平时用的 server 会带上「全部拒绝」的配置。
+
 由此定下的做法：
 
 - **进程**：`opencode acp --pure`。配置经 `OPENCODE_CONFIG_CONTENT` 给，不在运行目录里放配置文件。继承来的 `OPENCODE_*` 环境变量全部去掉，再设我们自己的（关掉项目配置、Claude Code 兼容的几项、外部 skill、缺省插件、自动更新）。用户的全局配置目录留着：模型提供方和它的密钥在那里，抄不出来。
 - **权限是缺省全部拒绝**：`"*": "deny"`、`"workspace_*": "allow"`，再把已知的内置工具逐个点名 `deny`（第二道）。`"plugin": []`。全局配置里的每一个 MCP server 和每一个自定义 agent 按名字关掉；我们用的 `build` 这个 agent 不关，把它的权限整个覆盖成同一份。
 - **工作区 server 经 ACP 的 `session/new` / `session/load` 给**，令牌只在它的环境里，不进 OpenCode 自己的环境。不声明 `fs` / `terminal` 客户端能力。
 - **给模型的说明**写进运行目录里的一个文件，经 `instructions` 给，运行结束时删掉。
-- **预检**：每次拉起（包括续接、换模型）之前，带着和正式拉起同样的环境、按 B 选的模型（没给模型不拉起；OpenCode 的工具表随模型变）跑 `opencode debug config` 和 `opencode debug agent build`：内置工具表里一个开着的都不能有，没有启用的 MCP server，没有没关掉的自定义 agent，插件是空的，配置目录下没有自定义工具的文件。任何一步失败、超时、输出认不出来 → 不拉起。预检的输出不进日志。
+- **预检**：每次拉起（包括续接、换模型）之前，带着和正式拉起同样的环境、按 B 选的模型（没给模型不拉起；OpenCode 的工具表随模型变）跑 `opencode debug config` 和 `opencode debug agent build`：内置工具表里一个开着的都不能有，没有启用的 MCP server，没有没关掉的自定义 agent，插件是空的，配置目录下没有自定义工具的文件。任何一步失败、超时、输出认不出来 → 不拉起。给 B 的错误分两条：核对出不安全的配置；命令没有给出能核对的结果（失败、超时、不是预期的格式），后一条说明可能是 OpenCode 的版本不支持。预检的输出不进日志。
 - **OpenCode 自己的权限请求一律拒绝**，不上报。模式和 agent 的切换不提供。
 - **模型试图用不是工作区工具的工具时，B 看得见**：镜像里这些工具都被拒绝了，但每次这样的尝试 A 都给 B 发一条不带内容的警告（`mirror_local_tool`）。它也是「隔离万一失效」时唯一的运行时信号。
-- **只对内置注册表里的 `opencode` 这一项**，版本在实测过的表里（现在只有 1.19）、配置的命令不带额外参数时，才声明能被镜像。
+- **只对内置注册表里的 `opencode` 这一项**、配置的命令不带额外参数时，才声明能被镜像。不看版本：能不能用由上面的预检决定，预检认不出来的版本不拉起。
 
 **残留**（写进 § 29.11）：用户全局配置里的 `instructions` 文件、全局的 `AGENTS.md`、用户给 `build` 这个 agent 写的提示词仍然会进被镜像的模型的上下文，内容可能被复述给 B；预检和真正拉起之间用户改了全局配置，发现不了；用户给模型提供方配的凭证（包括会执行本机命令的那种，比如 AWS 的 `credential_process`）照常起作用。
 
 **还没有验证的**：
 
+- 1.19.6 以外的版本带真实模型跑一轮。
 - Windows 上的同一套。（运行目录上层的 `AGENTS.md`：真实测试确认不会进模型的上下文，macOS 和 Linux 上都是。）
 
 #### 别的 ACP agent：不在这一步的范围里
@@ -3332,7 +3361,7 @@ opencode acp --pure
 - **不经审批读得到的范围**：读、搜索和 `Diff` 在任何模式下都不问人。A 上的 agent 因此读得到会话工作目录里的文件（`.git` 里面的除外），以及当前提交的 git 历史里的内容（§ 29.6「`Diff`」），包括已经从工作区删掉的。只在别的分支上的内容读不到。
 - **内容到 A**：B 的文件内容、命令输出、项目说明、用户消息会进入 A 上的 agent 进程，写进 agent 自己在 A 磁盘上的会话记录，并经 A 的登录凭证发给模型提供方。`mirror.forget` 只删 A 的运行记录和空目录；agent 的会话记录放在哪、留多久由 agent 决定。
 - **A 的文字到 B**：A 上 agent 自己的报错、提示和提问原样进 B 的会话历史，里面可能带 A 的本机路径和用户名。不清洗：它们是会话内容，两个节点在同一个账号里。A 的 daemon 自己生成的文字（进程退出的说明、`mirror.status` 里不可用的原因）用固定的话，不带路径。agent 报给会话的用量和限额（比如 Claude Code 登录账号的 5 小时 / 每周额度用了多少、何时恢复）也随事件到 B，B 的会话页照常显示。
-- **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 29.4），只对实测过的版本声明（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）。依据是各自的实测：Claude Code 的工具表来自 CLI 的 `system/init`，其中子 agent 的工具表是模型自报的；Codex 靠它自己的只读沙箱，有下面 `view_image` 的缺口；OpenCode 靠缺省全部拒绝的权限配置和每次拉起前的预检。
+- **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 29.4），Claude Code 从 2.1.332 起声明，Codex 和 OpenCode 不限版本。依据是各自的实测：Claude Code 的工具表来自 CLI 的 `system/init`，其中子 agent 的工具表是模型自报的；Codex 靠它自己的只读沙箱和每次拉起时的配置核对，有下面 `view_image` 的缺口；OpenCode 靠缺省全部拒绝的权限配置和每次拉起前的预检。
 - **A 上的本机进程**能冒充对接层给一个正在跑的运行发操作（§ 29.4），到了 B 同样要过 § 29.7。
 - **OpenCode 被镜像时不能向用户提问**，它全局配置里的说明文件和 `AGENTS.md` 会进模型的上下文（§ 29.4）。
 - **A 的用户级说明可能被复述给 B**：被镜像的 Claude Code 进程不加载 A 的用户级设置、插件和 hooks，但 `~/.claude/CLAUDE.md` 有没有被挡住没有测到（§ 29.4）。它不能给模型加工具，风险只在内容被复述。
@@ -3390,7 +3419,7 @@ opencode acp --pure
 | agent | macOS | Linux | Windows |
 |---|---|---|---|
 | Claude Code | 对接层已写，真实 CLI 的测试通过（§ 29.4） | 没有 | 没有 |
-| Codex | 对接层已写，真实 Codex 的测试通过（0.171.0）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
+| Codex | 对接层已写，真实 Codex 的测试通过（已登录，0.171.0 和 0.179.0）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
 | OpenCode | 对接层已写，真实 OpenCode 的测试通过（1.19.6，MiniMax-M4）：缺省全部拒绝、只放行工作区工具，拉起前预检（§ 29.4） | 同一组真实测试通过（Ubuntu 26.04，x86_64，1.19.6，MiniMax-M4） | 没有 |
 
 工作区 server 和三种 agent 的对接层都已写，各自的真实 agent 测试在 macOS 上通过；OpenCode 的在 Linux 上也通过了。Claude Code 和 Codex 在 Linux、三种 agent 在 Windows 上还没有跑过（要在那台机器上登录）。
@@ -3442,7 +3471,7 @@ opencode acp --pure
 - **每次在 Windows 项目节点上拉起镜像会话，项目的工作目录里都多出一个空的 `.exe` 目录，环境说明里也没有 Windows 的版本**。原因是版本探测执行的是 `%SystemRoot%\System32/cmd.exe /d /c ver`：cmd.exe 在自己的整条命令行里找开关，路径里的 `/cmd.exe` 被读成 `/c`，接着执行了 `md.exe" /d /c ver`。已修：路径按段拼，不带 `/`；加了只在 Windows 上跑的测试，在这台机器上跑过。
 - **有 agent 的节点按名额、额度、范围拒绝时，项目节点给用户的是 `agent protocol error: no_capacity` 这样的内部码**。实际碰到的情形：缺省的同时运行上限是 2，空闲的会话也占着名额，开第三个会话就被拒。要改成人话并说明怎么办。
 - 这台机器 PowerShell 的执行策略是 Restricted：npm 装的 `.ps1` 垫片（`npm.ps1`、`claude.ps1`）跑不了。工作区的 `Shell` 用 `-Command`，不受影响；模型在 `Shell` 里跑 `npm …` 时会碰到，要改用 `npm.cmd`。
-- 这台机器上装的 agent 版本（Claude Code 2.1.316、Codex 0.173、OpenCode 1.1.53）都不在能被镜像的版本里，所以它当有 agent 的一侧没有测。
+- 这台机器上装的 agent 版本（Claude Code 2.1.316、Codex 0.173、OpenCode 1.1.53）当时都不在能被镜像的版本里，所以它当有 agent 的一侧没有测。
 
 **`auto` 模式验证到哪了**（§ 29.14）：对接层的真实 agent 测试在 macOS、Claude Code 2.1.333、haiku 上跑过：按审查拉起之后 `system/init.permissionMode` 是 `auto`，启动参数里没有放行 `Shell` 的规则，一条 `echo` 命令带着「审过」到了工作区，没有权限请求。审查器拦下调用、连续被拦之后退回询问，是手工实测的（§ 29.4），自动测试里用录下来的帧。没有做的：A 是 Windows 或 Linux；审查器不可用时 CLI 的行为；子 agent 发起的调用；Codex 的 `auto_review`。
 

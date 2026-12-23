@@ -27,6 +27,7 @@ import type {
   SessionSettings,
   SessionSummary,
   SessionSyncBaseResult,
+  SessionTaskOutputResult,
   SessionWorktree,
   TurnDoneReason,
   Usage,
@@ -436,6 +437,19 @@ export class Session {
 
   async cancel(): Promise<void> {
     await this.node.call('session.cancel', { session_id: this.id })
+  }
+
+  /**
+   * 停掉一个后台任务（`task` 事件的 `id`），别的任务和正在跑的 turn 不受影响。任务的结局仍以之后的 `task` 事件为准。
+   * agent 要支持（`capabilities.task_control`），否则抛 `RpcError`（`unsupported`）；任务已经结束或不存在时是 `not_found`。
+   */
+  async stopTask(taskId: string): Promise<void> {
+    await this.node.call('session.task_stop', { session_id: this.id, task_id: taskId })
+  }
+
+  /** 读一个后台 shell 现在的输出，跑着和结束之后都能读。只有最后一段（`truncated`），原样带着终端的转义序列。 */
+  taskOutput(taskId: string): Promise<SessionTaskOutputResult> {
+    return this.node.call('session.task_output', { session_id: this.id, task_id: taskId })
   }
 
   /** 只读检查某条用户消息的对话和文件回退能力。 */

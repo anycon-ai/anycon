@@ -745,6 +745,9 @@ fn mirror_spawn_error(agent: &str, error: AdapterError) -> RpcError {
         AdapterError::Spawn(reason) if reason.starts_with(anycon_adapters::acp::MIRROR_ISOLATION_ERROR) => {
             internal(anycon_adapters::acp::MIRROR_ISOLATION_ERROR)
         }
+        AdapterError::Spawn(reason) if reason.starts_with(anycon_adapters::acp::MIRROR_UNCHECKED_ERROR) => {
+            internal(anycon_adapters::acp::MIRROR_UNCHECKED_ERROR)
+        }
         other => {
             RpcError::new(ErrorCode::Internal, format!("could not start mirror agent ({})", wire::error_kind(&other)))
         }

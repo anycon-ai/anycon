@@ -87,6 +87,10 @@
           "description": "会话的 `system_prompt_append` 真的会交给 agent（docs/spec/daemon.md § 6.3）。为 false（通用 ACP agent、旧 daemon）时，\n决策档案里的规则注入不到它的会话里（§ 23.5）。",
           "type": "boolean"
         },
+        "task_control": {
+          "description": "能单独停下一个后台任务、读后台命令的输出（`session.task_stop` / `session.task_output`）。旧节点缺省为 false。",
+          "type": "boolean"
+        },
         "thinking_stream": {
           "description": "会不会发 `thinking_delta`。",
           "type": "boolean"
@@ -14001,6 +14005,48 @@
       ],
       "type": "object"
     },
+    "SessionTaskOutputResult": {
+      "description": "`session.task_output` 的结果：后台命令输出的结尾一段。",
+      "properties": {
+        "output": {
+          "description": "命令打印的原文，可能带终端控制序列。还没有输出时是空串。",
+          "type": "string"
+        },
+        "total_bytes": {
+          "description": "全部输出的字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "default": false,
+          "description": "`output` 只是结尾一段，前面的没有带上。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "output",
+        "total_bytes"
+      ],
+      "type": "object"
+    },
+    "SessionTaskParams": {
+      "description": "`session.task_stop` / `session.task_output` 的参数：会话里的一个后台任务。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "description": "`task` 事件的 `id`。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "task_id"
+      ],
+      "type": "object"
+    },
     "SessionWatchParams": {
       "properties": {
         "rewind_events": {
@@ -19512,6 +19558,12 @@
     "session_sync_base_result": {
       "$ref": "#/definitions/SessionSyncBaseResult"
     },
+    "session_task_output_result": {
+      "$ref": "#/definitions/SessionTaskOutputResult"
+    },
+    "session_task_params": {
+      "$ref": "#/definitions/SessionTaskParams"
+    },
     "session_watch_params": {
       "$ref": "#/definitions/SessionWatchParams"
     },
@@ -19975,6 +20027,8 @@
     "session_rewind_check_params",
     "session_rewind_result",
     "session_rewind_check_result",
+    "session_task_params",
+    "session_task_output_result",
     "session_fork_params",
     "session_fork_check_params",
     "session_fork_check_result",
@@ -20543,6 +20597,24 @@
       "name": "session.cancel",
       "params": "SessionIdParams",
       "result": null
+    },
+    {
+      "direction": "request",
+      "name": "session.allow_account_switch",
+      "params": "SessionIdParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "session.task_stop",
+      "params": "SessionTaskParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "session.task_output",
+      "params": "SessionTaskParams",
+      "result": "SessionTaskOutputResult"
     },
     {
       "direction": "request",

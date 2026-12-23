@@ -415,3 +415,93 @@ async fn task_and_notice_sizes_are_bounded_before_they_are_stored_or_sent() {
     assert!(message.len() < 64 * 1024 + 128);
     td.shutdown().await;
 }
+
+// ---------------------------------------------------------------- 单独停任务、读输出（session.task_stop / session.task_output）
+
+async fn control(
+    td: &TestDaemon,
+    c: &mut TestClient,
+    method: &str,
+    sid: &str,
+    task_id: &str,
+) -> Result<serde_json::Value, RpcError> {
+    c.call(td, method, json!({ "session_id": sid, "task_id": task_id })).await
+}
+
+#[tokio::test]
+async fn one_background_task_can_be_stopped_and_its_output_read() {
+    let td = TestDaemon::start().await;
+    td.fake.task_control.store(true, Ordering::SeqCst);
+    let mut c = td.client("a");
+    let _: AgentListResult = c.call(&td, methods::AGENT_LIST, json!({ "refresh": true })).await.unwrap();
+    let s = idle_session(&td, &mut c).await;
+    let handle = td.fake.handle(0);
+    for id in ["a", "b", "agent"] {
+        handle.inject(task(id, TaskStatus::Running, "working")).await;
+    }
+    assert!(wait_tasks(&td, &mut c, &s.id, 3).await);
+
+    let out: SessionTaskOutputResult =
+        serde_json::from_value(control(&td, &mut c, methods::SESSION_TASK_OUTPUT, &s.id, "a").await.unwrap()).unwrap();
+    assert_eq!((out.output.as_str(), out.total_bytes, out.truncated), ("output of a", 11, false));
+    let e = control(&td, &mut c, methods::SESSION_TASK_OUTPUT, &s.id, "agent").await.unwrap_err();
+    assert_eq!(e.stable_code(), Some(ErrorCode::Unsupported));
+
+    control(&td, &mut c, methods::SESSION_TASK_STOP, &s.id, "a").await.unwrap();
+    assert_eq!(*handle.stopped_tasks.lock().unwrap(), ["a"]);
+    // 状态以 agent 报的为准；结束之后不能再停，输出还能读
+    handle.inject(task("a", TaskStatus::Cancelled, "stopped")).await;
+    assert!(wait_tasks(&td, &mut c, &s.id, 4).await);
+    let e = control(&td, &mut c, methods::SESSION_TASK_STOP, &s.id, "a").await.unwrap_err();
+    assert_eq!((e.stable_code(), e.data.unwrap().reason.as_deref()), (Some(ErrorCode::NotFound), Some("task")));
+    control(&td, &mut c, methods::SESSION_TASK_OUTPUT, &s.id, "a").await.unwrap();
+    assert_eq!(*handle.stopped_tasks.lock().unwrap(), ["a"], "nothing else reached the agent");
+
+    // 不认识的任务、不认识的会话、进程没了之后
+    for method in [methods::SESSION_TASK_STOP, methods::SESSION_TASK_OUTPUT] {
+        let e = control(&td, &mut c, method, &s.id, "nope").await.unwrap_err();
+        assert_eq!(e.stable_code(), Some(ErrorCode::NotFound), "{method}");
+        let e = control(&td, &mut c, method, "nope", "b").await.unwrap_err();
+        assert_eq!(e.stable_code(), Some(ErrorCode::NotFound), "{method}");
+    }
+    handle.inject(AgentEvent::Exited { code: Some(0), error: None }).await;
+    assert!(wait_tasks(&td, &mut c, &s.id, 6).await);
+    let e = control(&td, &mut c, methods::SESSION_TASK_STOP, &s.id, "b").await.unwrap_err();
+    assert_eq!(e.stable_code(), Some(ErrorCode::NotFound));
+}
+
+#[tokio::test]
+async fn an_agent_without_task_control_says_so() {
+    let td = TestDaemon::start().await;
+    let mut c = td.client("a");
+    let s = idle_session(&td, &mut c).await;
+    let handle = td.fake.handle(0);
+    handle.inject(task("a", TaskStatus::Running, "working")).await;
+    assert!(wait_tasks(&td, &mut c, &s.id, 1).await);
+    for method in [methods::SESSION_TASK_STOP, methods::SESSION_TASK_OUTPUT] {
+        let e = control(&td, &mut c, method, &s.id, "a").await.unwrap_err();
+        assert_eq!(e.stable_code(), Some(ErrorCode::Unsupported), "{method}");
+    }
+    assert!(handle.stopped_tasks.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unanswered_output_request_does_not_block_the_session() {
+    let td = TestDaemon::start().await;
+    td.fake.task_control.store(true, Ordering::SeqCst);
+    let mut c = td.client("a");
+    let mut other = td.client("b");
+    let _: AgentListResult = c.call(&td, methods::AGENT_LIST, json!({ "refresh": true })).await.unwrap();
+    let s = idle_session(&td, &mut c).await;
+    let handle = td.fake.handle(0);
+    for id in ["slow", "b"] {
+        handle.inject(task(id, TaskStatus::Running, "working")).await;
+    }
+    assert!(wait_tasks(&td, &mut c, &s.id, 2).await);
+    let waiting = control(&td, &mut other, methods::SESSION_TASK_OUTPUT, &s.id, "slow");
+    assert!(tokio::time::timeout(Duration::from_millis(200), waiting).await.is_err());
+    // agent 一直不答那一条，别的请求照常
+    let stop = control(&td, &mut c, methods::SESSION_TASK_STOP, &s.id, "b");
+    tokio::time::timeout(T, stop).await.expect("the session still answers").unwrap();
+    assert_eq!(*handle.stopped_tasks.lock().unwrap(), ["b"]);
+}

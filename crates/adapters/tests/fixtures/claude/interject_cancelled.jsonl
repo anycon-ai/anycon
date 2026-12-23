@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","cwd":"/work/proj","session_id":"11111111-2222-3333-4444-555555555555","tools":["Bash"],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.354"}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000001","message":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"working"}]},"parent_tool_use_id":null,"session_id":"11111111-2222-3333-4444-555555555555"}
+__HOLD__
+{"type":"result","subtype":"success"}
+{"type":"system","subtype":"init","cwd":"/work/proj","session_id":"11111111-2222-3333-4444-555555555555","tools":["Bash"],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.354"}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000002","message":{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"text","text":"after"}]},"parent_tool_use_id":null,"session_id":"11111111-2222-3333-4444-555555555555"}
+{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":100,"result":"after","total_cost_usd":0.02,"usage":{"input_tokens":3,"output_tokens":1},"session_id":"11111111-2222-3333-4444-555555555555"}

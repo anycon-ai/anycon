@@ -306,19 +306,24 @@ async fn bad_attachments_are_refused_before_anything_is_sent() {
 }
 
 #[tokio::test]
-async fn interjecting_with_images_is_still_unsupported() {
-    let fx = Harness::new().script("long_turn.jsonl").var("FAKE_CLAUDE_DELAY_MS", "30");
+async fn interjections_carry_images_and_a_plain_send_is_refused_during_a_turn() {
+    let fx = Harness::new().script("interject_folded.jsonl").var("FAKE_CLAUDE_LIFECYCLE", "1");
     let mut h = fx.spawn(SessionSettings::default(), None).await;
     h.send(input("go")).await.unwrap();
     let img = put_file(&fx, "a.png", "image/png", b"\x89PNG-ish");
-    let err = h.send(UserInput { interject: true, ..with_files("look", vec![img.clone()]) }).await.unwrap_err();
+    // 不带 interject 的消息不会并进正在跑的 turn，也不会去读文件改状态
+    let err = h.send(with_files("look", vec![img.clone()])).await.unwrap_err();
     assert!(matches!(err, AdapterError::Unsupported(_)), "{err:?}");
-    // turn 进行中不带 interject 的带图消息：同样 Unsupported，且不会去读文件改状态
-    let err = h.send(with_files("look", vec![img])).await.unwrap_err();
-    assert!(matches!(err, AdapterError::Unsupported(_)), "{err:?}");
-    // 只有第一条 "go" 到了 stdin（先等它落进日志，再数）
-    fx.wait_stdin("the first user message", |m| m["type"] == "user").await;
-    assert_eq!(user_messages(&fx).len(), 1);
+    // 读不出来的附件：这条插话失败，不影响 turn
+    let gone = (img.0.clone(), fx.dir.path().join("gone.png"));
+    assert!(h.send(UserInput { interject: true, ..with_files("look", vec![gone]) }).await.is_err());
+    h.send(UserInput { interject: true, ..with_files("look", vec![img]) }).await.unwrap();
+    let evs = collect_until(&mut h, is_turn_done).await;
+    assert_eq!(turn_done(&evs), (1, TurnDoneReason::Completed));
+    let sent = user_messages(&fx);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["message"]["content"][0]["type"], "image");
+    assert_eq!(sent[1]["message"]["content"][1]["text"], "look");
     h.shutdown().await.unwrap();
 }
 
@@ -1240,6 +1245,53 @@ async fn resume_of_an_unknown_session_reports_the_failure() {
     assert!(matches!(h.send(input("hi")).await, Err(AdapterError::Exited(_))));
 }
 
+/// 换了登录账号，CLI 不肯续接：不管写在 `result` 里还是只写 stderr，都报 `account_switch_required`，只报一次；
+/// 用户确认过的那次拉起带 `--allow-account-switch`，照常续接。
+#[tokio::test]
+async fn an_account_switch_refusal_has_its_own_code_and_the_confirmed_launch_carries_the_flag() {
+    let prior =
+        || ResumeHandle { agent_session_id: "ffffffff-0000-0000-0000-000000000000".into(), launch_args: Value::Null };
+    let flagged = |fx: &Harness| {
+        let last = fx.log_entries().into_iter().rfind(|e| e["kind"] == "argv").expect("argv");
+        last["args"].as_array().unwrap().iter().any(|a| a == "--allow-account-switch")
+    };
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    for how in ["result", "stderr"] {
+        let fx = Harness::new().script("text_stream.jsonl").var("FAKE_CLAUDE_ACCOUNT_SWITCH", how);
+        let mut h = fx.spawn(SessionSettings::default(), Some(prior())).await;
+        h.send(input("hi")).await.unwrap();
+        let evs = collect_until(&mut h, is_exited).await;
+        let errors: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Event(Event::Error { code, message, recoverable, .. }) => {
+                    Some((code.as_str(), message.contains("different account"), *recoverable))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, [("account_switch_required", true, true)], "{how}");
+        assert!(!flagged(&fx), "{how}");
+
+        let mut req = fx.request(SessionSettings::default(), Some(prior())).await;
+        req.allow_account_switch = true;
+        let mut h = adapter.spawn(req).await.unwrap();
+        h.send(input("hi")).await.unwrap();
+        let evs = collect_until(&mut h, is_turn_done).await;
+        assert!(!names(&evs).contains(&"error".to_string()), "{how}: {:?}", names(&evs));
+        assert!(flagged(&fx), "{how}");
+        h.shutdown().await.unwrap();
+    }
+    // 没有要续接的对话，就没有这个参数
+    let fx = Harness::new().script("text_stream.jsonl");
+    let mut req = fx.request(SessionSettings::default(), None).await;
+    req.allow_account_switch = true;
+    let mut h = adapter.spawn(req).await.unwrap();
+    fx.wait_stdin_or_argv().await;
+    assert!(!flagged(&fx));
+    h.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn crash_mid_turn_is_reported() {
     let fx = Harness::new().script("text_stream.jsonl").var("FAKE_CLAUDE_CRASH_AFTER", "3");
@@ -1602,14 +1654,132 @@ async fn cancel_under_a_flood_still_ends_with_a_cancelled_turn() {
     h.shutdown().await.unwrap();
 }
 
+fn interject_as(id: &str, text: &str) -> UserInput {
+    UserInput { message_id: id.into(), ..interject(text) }
+}
+
+fn interjections_read(evs: &[AgentEvent]) -> Vec<String> {
+    names(evs).into_iter().filter_map(|n| n.strip_prefix("INTERJECTION_READ:").map(str::to_owned)).collect()
+}
+
 #[tokio::test]
-async fn interjecting_is_unsupported() {
-    // Claude Code 的 stream-json 在 turn 中收到的用户消息会排到下一个 turn：不支持真正的插话（`capabilities.interject = false`）
-    let fx = Harness::new().script("text_stream.jsonl");
+async fn an_interjection_without_a_turn_is_refused() {
+    let fx = Harness::new().script("interject_own_round.jsonl").var("FAKE_CLAUDE_LIFECYCLE", "1");
     let mut h = fx.spawn(SessionSettings::default(), None).await;
-    // 没有进行中的 turn 时也一样：`interject = true` 绝不自己开 turn
-    assert!(matches!(h.send(interject("x")).await, Err(AdapterError::Unsupported(_))));
-    assert!(fx.stdin_messages().iter().all(|m| m["type"] != "user"));
+    // `interject = true` 绝不自己开 turn
+    assert!(matches!(h.send(interject("x")).await, Err(AdapterError::TurnEnded)));
+    h.send(input("go")).await.unwrap();
+    collect_until(&mut h, is_turn_done).await;
+    assert!(matches!(h.send(interject("x")).await, Err(AdapterError::TurnEnded)));
+    assert_eq!(user_messages(&fx).len(), 1);
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_interjection_waits_for_init_and_is_taken_into_the_running_turn() {
+    let fx = Harness::new().script("interject_folded.jsonl").var("FAKE_CLAUDE_LIFECYCLE", "1");
+    let mut h = fx.spawn(SessionSettings::default(), None).await;
+    let _ = next_event(&mut h).await; // Started
+    h.send(input("go")).await.unwrap();
+    // `init` 之前收到的先不写：更早写进去，CLI 会让它单独跑一轮
+    h.send(interject_as("early", "early")).await.unwrap();
+    fx.wait_stdin("the first user message", |m| m["type"] == "user").await;
+    assert_eq!(user_messages(&fx).len(), 1);
+
+    let mut evs = collect_until(&mut h, |e| matches!(e, AgentEvent::Event(Event::ToolCall { .. }))).await;
+    h.send(interject_as("late", "late")).await.unwrap();
+    evs.extend(collect_until(&mut h, is_turn_done).await);
+    assert_eq!(interjections_read(&evs), ["early", "late"]);
+    assert_eq!(text_of(&evs), "took both");
+    assert_eq!(turn_done(&evs), (1, TurnDoneReason::Completed));
+    // 确认排在 `turn_done` 之前，模型的回答也在确认之后
+    let order = names(&evs);
+    let at = |name: &str| order.iter().position(|n| n == name).unwrap();
+    assert!(at("INTERJECTION_READ:late") < at("text_delta").min(at("turn_done")), "{order:?}");
+
+    let sent = user_messages(&fx);
+    assert_eq!(
+        sent.iter().map(|m| m["message"]["content"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["go", "early", "late"]
+    );
+    let ids: std::collections::BTreeSet<_> = sent.iter().map(|m| m["uuid"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 3, "each message has its own uuid");
+    // 回退点只有开 turn 的那条消息
+    let points: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::RewindPoint { message_id, position, .. } => Some((message_id.as_str(), &position["user"])),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(points, [("m", &sent[0]["uuid"])]);
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_interjection_the_model_could_not_take_runs_inside_the_same_turn() {
+    let fx = Harness::new().script("interject_own_round.jsonl").var("FAKE_CLAUDE_LIFECYCLE", "1");
+    let mut h = fx.spawn(SessionSettings::default(), None).await;
+    h.send(input("go")).await.unwrap();
+    let mut evs = collect_until(&mut h, |e| matches!(e, AgentEvent::Event(Event::TextDone { .. }))).await;
+    h.send(interject_as("late", "late")).await.unwrap();
+    evs.extend(collect_until(&mut h, is_turn_done).await);
+    // CLI 跑了两轮（两个 result），上层只看到一个 turn，用量是两轮的
+    assert_eq!(evs.iter().filter(|e| is_turn_done(e)).count(), 1);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::TurnStarted)), "{:?}", names(&evs));
+    assert_eq!(text_of(&evs), "first second");
+    assert_eq!(interjections_read(&evs), ["late"]);
+    let usage = evs.iter().find_map(|e| match e {
+        AgentEvent::Event(Event::TurnDone { usage, .. }) => usage.clone(),
+        _ => None,
+    });
+    let usage = usage.unwrap();
+    assert_eq!((usage.input_tokens, usage.cost_usd), (Some(17), Some(0.03)));
+    assert!(!h.is_busy());
+
+    h.send(input("next")).await.unwrap();
+    let evs = collect_until(&mut h, is_turn_done).await;
+    assert_eq!((text_of(&evs).as_str(), turn_done(&evs)), ("third", (2, TurnDoneReason::Completed)));
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_also_drops_the_interjections_claude_has_not_taken() {
+    let fx = Harness::new().script("interject_cancelled.jsonl").var("FAKE_CLAUDE_LIFECYCLE", "1");
+    let mut h = fx.spawn(SessionSettings::default(), None).await;
+    h.send(input("go")).await.unwrap();
+    let mut evs = collect_until(&mut h, |e| matches!(e, AgentEvent::Event(Event::TextDone { .. }))).await;
+    h.send(interject_as("late", "late")).await.unwrap();
+    h.cancel().await.unwrap();
+    assert!(matches!(h.send(interject("too late")).await, Err(AdapterError::TurnEnded)));
+    evs.extend(collect_until(&mut h, is_turn_done).await);
+    assert_eq!(turn_done(&evs), (1, TurnDoneReason::Cancelled));
+    // 没读到的不确认，daemon 会标「送达不确定」
+    assert!(interjections_read(&evs).is_empty());
+    let interrupts = control_requests(&fx, "interrupt");
+    assert_eq!(interrupts.len(), 1);
+    assert_eq!(interrupts[0]["request"], json!({"subtype": "interrupt", "cancel_queued": true}));
+
+    // 进程还在，下一条消息照常开 turn
+    h.send(input("next")).await.unwrap();
+    let evs = collect_until(&mut h, is_turn_done).await;
+    assert_eq!((text_of(&evs).as_str(), turn_done(&evs)), ("after", (2, TurnDoneReason::Completed)));
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cli_without_message_lifecycles_takes_no_interjections() {
+    // 探测之后 CLI 被换成老版本：等到 `init` 才知道
+    let fx = Harness::new().script("interject_folded.jsonl");
+    let mut h = fx.spawn(SessionSettings::default(), None).await;
+    h.send(input("go")).await.unwrap();
+    h.send(interject_as("early", "early")).await.unwrap();
+    let mut evs = collect_until(&mut h, |e| matches!(e, AgentEvent::Event(Event::ToolCall { .. }))).await;
+    assert!(matches!(h.send(interject("late")).await, Err(AdapterError::TurnEnded)));
+    evs.extend(collect_until(&mut h, is_turn_done).await);
+    assert_eq!(turn_done(&evs), (1, TurnDoneReason::Completed));
+    assert!(interjections_read(&evs).is_empty());
+    assert_eq!(user_messages(&fx).len(), 1);
     h.shutdown().await.unwrap();
 }
 
@@ -2141,4 +2311,18 @@ fn assert_prompt(fx: &Harness, instructions: &str) -> std::path::PathBuf {
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
     path
+}
+
+#[tokio::test]
+async fn background_tasks_are_stopped_and_read_through_control_requests() {
+    let fx = Harness::new().script("text_stream.jsonl");
+    let mut h = fx.spawn(SessionSettings::default(), None).await;
+    h.stop_task("t1").await.unwrap();
+    let output = h.task_output("shell").await.unwrap();
+    assert_eq!((output.output.as_str(), output.total_bytes, output.truncated), ("tick 1\ntick 2\n", 9000, true));
+    // 子 agent、workflow 没有输出可读
+    assert!(matches!(h.task_output("agent").await, Err(AdapterError::Unsupported(_))));
+    assert_eq!(control_requests(&fx, "stop_task")[0]["request"], json!({"subtype": "stop_task", "task_id": "t1"}));
+    h.shutdown().await.unwrap();
+    assert!(matches!(h.stop_task("t1").await, Err(AdapterError::Exited(_))));
 }

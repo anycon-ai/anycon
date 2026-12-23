@@ -76,6 +76,8 @@ export interface MessageListProps {
   /** 权限模式 id 是不是危险模式（mode_change 请求据此醒目警示）。 */
   isDangerousMode?: (id: string) => boolean
   onRetryTurn?: () => void
+  /** 错误是 `account_switch_required` 时的「用现在的账号继续」：确认之后重试。和 `onRetryTurn` 给在同一条错误上。 */
+  onAllowAccountSwitch?: () => void
   /**
    * 「可能没有送达」的用户消息上的「重发」：用新的 `message_id` 再发一遍同样的内容和附件引用。不给（离线、已归档）就只显示提示。
    * 不会自动重发，由用户决定。
@@ -258,7 +260,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
           const historical = (archivedBlocks.get(b.seq) ?? []).filter((block) => block.type !== 'rewind' || block.scope === 'files')
           const folded = buildRows({
             ...p, blocks: historical, pending: [], readOnly: true, sessionId: undefined, onRespond: undefined,
-            onRewind: undefined, onRestoreRewound: undefined, onResendMessage: undefined, onRetryTurn: undefined, onFork: undefined, activity: null, git: undefined,
+            onRewind: undefined, onRestoreRewound: undefined, onResendMessage: undefined, onRetryTurn: undefined, onAllowAccountSwitch: undefined, onFork: undefined, activity: null, git: undefined,
             liveFinish: null, running: false,
           }, t, opts)
           const focusedUser = historical.some((block) => block.type === 'user' && block.seq === p.focusSeq)
@@ -357,7 +359,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         break
       }
       case 'error':
-        rows.push({ key: b.key, node: <ErrorView block={b} autoUnavailable={b.key === latestErrorKey} onRetry={b.key === retryKey ? p.onRetryTurn : undefined} /> })
+        rows.push({ key: b.key, node: <ErrorView block={b} autoUnavailable={b.key === latestErrorKey} onRetry={b.key === retryKey ? p.onRetryTurn : undefined} onAllowAccountSwitch={b.key === retryKey ? p.onAllowAccountSwitch : undefined} /> })
         break
       case 'system': {
         const git = p.git

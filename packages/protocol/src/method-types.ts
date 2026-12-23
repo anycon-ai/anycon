@@ -202,6 +202,8 @@ import type {
   SessionSummary,
   SessionSyncBaseParams,
   SessionSyncBaseResult,
+  SessionTaskOutputResult,
+  SessionTaskParams,
   SessionWatchParams,
   Todo,
   TodoAddParams,
@@ -317,6 +319,9 @@ export interface RequestMethods {
   'session.import': { params: SessionImportParams; result: SessionSummary }
   'session.send': { params: SessionSendParams; result: SessionSendResult }
   'session.cancel': { params: SessionIdParams; result: Empty }
+  'session.allow_account_switch': { params: SessionIdParams; result: Empty }
+  'session.task_stop': { params: SessionTaskParams; result: Empty }
+  'session.task_output': { params: SessionTaskParams; result: SessionTaskOutputResult }
   'session.set_settings': { params: SessionSetSettingsParams; result: SessionSetSettingsResult }
   'session.watch': { params: SessionWatchParams; result: Empty }
   'session.unwatch': { params: SessionIdParams; result: Empty }

@@ -255,6 +255,32 @@ async fn opencode_mirror_spawn_reports_a_missing_model_to_b() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn opencode_mirror_spawn_tells_b_unsafe_and_uncheckable_configurations_apart() {
+    for (failure, expected) in [
+        ("bash", "OpenCode's configuration cannot guarantee isolation for a mirrored workspace"),
+        ("unknown_flag", "OpenCode did not report a configuration that anycon can check, so it cannot be mirrored; this OpenCode version may not be supported"),
+    ] {
+        let (_home, mut run) = fake_run(vec![("FAKE_OPENCODE_PREFLIGHT".into(), failure.into())], false).await;
+        let error = run
+            .remote
+            .call::<Value>(
+                &run.daemon,
+                MIRROR_SPAWN,
+                json!({
+                    "run_id":run.id, "agent":"opencode", "settings":{"model":"fast"},
+                    "context":{"environment":"The remote workspace uses a POSIX shell."}, "tools":[read_tool()],
+                }),
+            )
+            .await
+            .unwrap_err();
+        // 只有固定的说明到 B，不带预检停在哪一步，也不带命令的输出
+        assert_eq!(error.message, expected, "{failure}");
+        run.daemon.stop().await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn opencode_mirror_settings_wait_for_preflight() {
     let (_home, mut run) = fake_run(vec![("FAKE_OPENCODE_SLOW_MODEL".into(), "1".into())], false).await;
     run.spawn(&[read_tool()], false).await;

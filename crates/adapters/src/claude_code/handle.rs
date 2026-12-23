@@ -9,6 +9,7 @@
 //! 关闭顺序：关 stdin → 短暂等待 → SIGINT → 5 秒 → SIGKILL（整个进程组），见 `JsonlChild::shutdown`。
 //! 不管怎么退出，leader 一走整个进程组都会被清掉（工具派生的后台进程不留）。
 //! 取消：先发 `interrupt` 控制请求，3 秒内没有 `result` 就补一个 SIGINT。
+//! 插话：turn 进行中直接把用户消息写进 stdin，CLI 在两次模型请求之间取走它；送达由翻译器按 `command_lifecycle` 帧确认。
 //!
 //! **stdout 单行上限**（8 MiB，见 `JsonlChild`）：超长 = 协议错误，进程被杀，事件流里是 `Error { agent_exited }`
 //! （turn 进行中时）+ `Exited { error: Some("… protocol error …") }`。
@@ -24,9 +25,9 @@ use std::time::Duration;
 
 use anycon_agent_api::{
     AdapterConfig, AdapterError, AgentEvent, AgentHandle, PermissionDecision, Result, ResumeHandle, SettingsApply,
-    SpawnRequest, UserInput,
+    SpawnRequest, TaskReply, UserInput,
 };
-use anycon_protocol::{AgentInfo, Event, SessionSettings};
+use anycon_protocol::{AgentInfo, Event, SessionSettings, SessionTaskOutputResult};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -36,7 +37,7 @@ use crate::common::{JsonlChild, ShutdownTimings, SpawnSpec, DEFAULT_MAX_LINE_BYT
 use super::input;
 use super::permissions::{self, NativePending};
 use super::process::{self, LaunchOptions};
-use super::translate::{ControlAck, Out, Translator, UserTurn};
+use super::translate::{ControlAck, Interjection, Out, Translator, UserTurn};
 use super::workspace;
 
 /// 各种等待时间。生产用默认值；测试里缩短。
@@ -133,6 +134,11 @@ impl ClaudeHandle {
                 }
             }
         }
+        // 换了登录账号之后，CLI 不带这个参数就不肯续接。镜像运行不给：账号在提供 agent 的节点上，确认不经过那边
+        let resuming = opts.resume_id.is_some() && req.workspace.is_none();
+        if resuming && req.allow_account_switch {
+            args.push(process::ALLOW_ACCOUNT_SWITCH.into());
+        }
         if let Some(source) = req.fork_from.as_ref().filter(|r| r.launch_args[process::REWIND_EMPTY] != true) {
             process::check_session_id("fork source", &source.agent_session_id)?;
             args.extend([format!("--resume={}", source.agent_session_id), "--fork-session".into()]);
@@ -172,6 +178,7 @@ impl ClaudeHandle {
         let mut translator =
             Translator::new(req.cwd.to_string_lossy().into_owned(), resume.launch_args.clone(), Some(session_id));
         translator.set_rewind_context(empty, rewinding, opts.file_checkpoints);
+        translator.set_account_switch_ask(resuming && !req.allow_account_switch);
         if let Some(workspace) = &req.workspace {
             translator.set_workspace(workspace.parents.clone());
             if let Some(review) = &workspace.review {
@@ -219,23 +226,52 @@ impl ClaudeHandle {
         *self.shared.busy.borrow()
     }
 
-    /// 发一个控制请求并等回执。
-    async fn control(&self, request: Value) -> Result<ControlAck> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-        self.shared.acks.lock().expect("acks lock").insert(id.clone(), tx);
-        let line = json!({ "type": "control_request", "request_id": id, "request": request });
-        if !self.child.send_json(&line) {
-            self.shared.acks.lock().expect("acks lock").remove(&id);
+    /// 插话：把消息送进正在进行的 turn。绝不开新 turn。
+    async fn interject(&mut self, input: UserInput) -> Result<()> {
+        if self.child.has_exited() {
             return Err(AdapterError::Exited("claude is not running".into()));
         }
-        match tokio::time::timeout(self.timings.control_timeout, rx).await {
-            Ok(Ok(ack)) => Ok(ack),
-            Ok(Err(_)) => Err(AdapterError::Exited("claude exited before answering a control request".into())),
-            Err(_) => {
-                self.shared.acks.lock().expect("acks lock").remove(&id);
-                Err(AdapterError::Protocol("timed out waiting for claude to answer a control request".into()))
-            }
+        if !self.shared.translator.lock().expect("translator lock").accepts_interjection() {
+            return Err(AdapterError::TurnEnded);
+        }
+        let images = input::load_images(&input).await?;
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let mut msg = input::user_message(&input.content, images);
+        msg["uuid"] = json!(uuid);
+        // 先登记再写：读任务随时可能处理到这一轮的 `result`，那时要已经知道后面还有一条消息
+        let submitted =
+            self.shared.translator.lock().expect("translator lock").submit_interjection(msg, input.message_id, uuid);
+        match submitted {
+            Interjection::TurnEnded => Err(AdapterError::TurnEnded),
+            Interjection::Held => Ok(()),
+            Interjection::Write(msg) if self.child.send_json(&msg) => Ok(()),
+            Interjection::Write(_) => Err(AdapterError::Exited("claude is not running".into())),
+        }
+    }
+
+    /// 发一个控制请求并等回执。请求在调用时就写出去，返回的 future 只等回执、不借用 handle。
+    fn control(&self, request: Value) -> impl std::future::Future<Output = Result<ControlAck>> + Send + 'static {
+        let shared = self.shared.clone();
+        let timeout = self.timings.control_timeout;
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        shared.acks.lock().expect("acks lock").insert(id.clone(), tx);
+        let line = json!({ "type": "control_request", "request_id": id, "request": request });
+        let sent = self.child.send_json(&line);
+        async move {
+            let result = if !sent {
+                Err(AdapterError::Exited("claude is not running".into()))
+            } else {
+                match tokio::time::timeout(timeout, rx).await {
+                    Ok(Ok(ack)) => return Ok(ack),
+                    Ok(Err(_)) => Err(AdapterError::Exited("claude exited before answering a control request".into())),
+                    Err(_) => {
+                        Err(AdapterError::Protocol("timed out waiting for claude to answer a control request".into()))
+                    }
+                }
+            };
+            shared.acks.lock().expect("acks lock").remove(&id);
+            result
         }
     }
 
@@ -374,7 +410,7 @@ fn dispatch(shared: &Shared, child: &JsonlChild, tx: &mpsc::UnboundedSender<Agen
             shared.pending.lock().expect("pending lock").clear();
             child.send_json(&msg);
         }
-        // translator 自己能答的控制请求（如不能交给用户的 elicitation）：直接写回去
+        // translator 自己能答的控制请求（如不能交给用户的 elicitation）、等到 `init` 的插话：直接写进去
         Out::Reply(line) => {
             child.send_json(&line);
         }
@@ -430,7 +466,11 @@ async fn read_loop(
     tokio::time::sleep(Duration::from_millis(50)).await;
     let stderr = if shared.mirrored { String::new() } else { child.stderr_tail() };
 
-    let fin = shared.translator.lock().expect("translator lock").finish();
+    let (fin, account_switch) = {
+        let mut t = shared.translator.lock().expect("translator lock");
+        let ask = t.asks_account_switch(&stderr);
+        (t.finish(), ask)
+    };
     if !invalid_fork {
         for out in fin.out {
             dispatch(&shared, &child, &tx, out);
@@ -463,7 +503,15 @@ async fn read_loop(
     } else {
         Some(format!("claude exited unexpectedly ({detail})"))
     };
-    if fin.died_mid_turn {
+    if account_switch {
+        let _ = tx.send(AgentEvent::Event(Event::Error {
+            code: process::ACCOUNT_SWITCH_REQUIRED.to_string(),
+            message: crate::common::truncate_bytes(stderr.trim(), 1024),
+            recoverable: true,
+            resets_at_ms: None,
+            limit_scope: None,
+        }));
+    } else if fin.died_mid_turn {
         let message = if overflow {
             format!("Claude Code sent a line over the {DEFAULT_MAX_LINE_BYTES}-byte limit and was stopped ({detail})")
         } else {
@@ -492,8 +540,7 @@ impl AgentHandle for ClaudeHandle {
 
     async fn send(&mut self, input: UserInput) -> Result<()> {
         if input.interject {
-            // stream-json 里 turn 进行中收到的用户消息会排到下一个 turn，不是真正的插话（`capabilities.interject = false`）
-            return Err(AdapterError::Unsupported("Claude Code cannot take input during a turn".into()));
+            return self.interject(input).await;
         }
         if self.child.has_exited() {
             return Err(AdapterError::Exited("claude is not running".into()));
@@ -663,10 +710,19 @@ impl AgentHandle for ClaudeHandle {
         if !self.busy() {
             return Ok(());
         }
-        self.shared.translator.lock().expect("translator lock").mark_cancel_requested();
+        let queued = {
+            let mut t = self.shared.translator.lock().expect("translator lock");
+            t.mark_cancel_requested();
+            t.has_queued_interjections()
+        };
+        // 只有插话在排队时才带 `cancel_queued`：没有它，CLI 停下当前这一轮之后会接着为插话开新的一轮；而开 turn 的那条消息
+        // 还没开始处理时带上它，那条消息会被直接丢掉，不会有 `result`
+        let mut request = json!({ "subtype": "interrupt" });
+        if queued {
+            request["cancel_queued"] = json!(true);
+        }
         let id = uuid::Uuid::new_v4().to_string();
-        self.child
-            .send_json(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }));
+        self.child.send_json(&json!({ "type": "control_request", "request_id": id, "request": request }));
 
         // 兜底：一段时间内没有 `result` 就 SIGINT（Windows 上终止进程树）。只认发起取消的这个 turn：`busy` 是 watch，
         // 收尾后紧接着开始的下一个 turn 会把那一下 false 盖掉，单看 `busy` 会把下一个 turn 一起打断。
@@ -689,6 +745,33 @@ impl AgentHandle for ClaudeHandle {
             }
         });
         Ok(())
+    }
+
+    /// CLI 对不认识的 id 和已经结束的任务也回成功。停掉的是子 agent 或 workflow、又没有 turn 在跑时，CLI 会自己开一轮
+    /// 处理「任务被停了」的通知，和任务自己结束时一样（`TurnStarted`）。
+    fn stop_task(&self, task_id: &str) -> TaskReply<()> {
+        let ack = self.control(json!({ "subtype": "stop_task", "task_id": task_id }));
+        Box::pin(async move {
+            match ack.await? {
+                ack if ack.ok => Ok(()),
+                ack => Err(AdapterError::Unsupported(
+                    ack.error.unwrap_or_else(|| "claude refused to stop the task".into()),
+                )),
+            }
+        })
+    }
+
+    fn task_output(&self, task_id: &str) -> TaskReply<SessionTaskOutputResult> {
+        let ack = self.control(json!({ "subtype": "get_task_output", "task_id": task_id }));
+        Box::pin(async move {
+            let ack = ack.await?;
+            if !ack.ok {
+                tracing::debug!(error = ?ack.error, "claude: no task output");
+                return Err(AdapterError::Unsupported("Claude Code has no output for this task".into()));
+            }
+            serde_json::from_value(ack.response)
+                .map_err(|_| AdapterError::Protocol("unexpected answer to get_task_output".into()))
+        })
     }
 
     async fn shutdown(&mut self) -> Result<()> {

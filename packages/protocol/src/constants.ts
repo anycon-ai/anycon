@@ -140,6 +140,12 @@ export const METHODS = {
   SESSION_IMPORT: 'session.import',
   SESSION_SEND: 'session.send',
   SESSION_CANCEL: 'session.cancel',
+  /** 人确认：下一次续接可以把对话交给 agent 现在登录的账号（`error` 的 `account_switch_required`） */
+  SESSION_ALLOW_ACCOUNT_SWITCH: 'session.allow_account_switch',
+  /** 停掉一个后台任务；agent 支持时（`AgentCapabilities.task_control`） */
+  SESSION_TASK_STOP: 'session.task_stop',
+  /** 读一个后台 shell 的输出（最后一段）；agent 支持时 */
+  SESSION_TASK_OUTPUT: 'session.task_output',
   SESSION_SET_SETTINGS: 'session.set_settings',
   SESSION_WATCH: 'session.watch',
   SESSION_UNWATCH: 'session.unwatch',

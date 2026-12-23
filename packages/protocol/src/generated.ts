@@ -1793,6 +1793,8 @@ export interface ProtocolSchema {
   session_summary: SessionSummary;
   session_sync_base_params: SessionSyncBaseParams;
   session_sync_base_result: SessionSyncBaseResult;
+  session_task_output_result: SessionTaskOutputResult;
+  session_task_params: SessionTaskParams;
   session_watch_params: SessionWatchParams;
   session_workspace: SessionWorkspace;
   session_workspace_mode: SessionWorkspaceMode;
@@ -1990,6 +1992,10 @@ export interface AgentCapabilities {
    * 决策档案里的规则注入不到它的会话里（§ 23.5）。
    */
   system_prompt?: boolean;
+  /**
+   * 能单独停下一个后台任务、读后台命令的输出（`session.task_stop` / `session.task_output`）。旧节点缺省为 false。
+   */
+  task_control?: boolean;
   /**
    * 会不会发 `thinking_delta`。
    */
@@ -6549,6 +6555,33 @@ export interface SessionSyncBaseResult {
    */
   conflicts?: string[];
   outcome: SyncOutcome;
+}
+/**
+ * `session.task_output` 的结果：后台命令输出的结尾一段。
+ */
+export interface SessionTaskOutputResult {
+  /**
+   * 命令打印的原文，可能带终端控制序列。还没有输出时是空串。
+   */
+  output: string;
+  /**
+   * 全部输出的字节数。
+   */
+  total_bytes: number;
+  /**
+   * `output` 只是结尾一段，前面的没有带上。
+   */
+  truncated?: boolean;
+}
+/**
+ * `session.task_stop` / `session.task_output` 的参数：会话里的一个后台任务。
+ */
+export interface SessionTaskParams {
+  session_id: string;
+  /**
+   * `task` 事件的 `id`。
+   */
+  task_id: string;
 }
 export interface SessionWatchParams {
   rewind_events?: boolean;

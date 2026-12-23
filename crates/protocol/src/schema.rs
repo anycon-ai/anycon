@@ -237,6 +237,8 @@ pub struct ProtocolSchema {
     pub session_rewind_check_params: SessionRewindCheckParams,
     pub session_rewind_result: SessionRewindResult,
     pub session_rewind_check_result: SessionRewindCheckResult,
+    pub session_task_params: SessionTaskParams,
+    pub session_task_output_result: SessionTaskOutputResult,
     pub session_fork_params: SessionForkParams,
     pub session_fork_check_params: SessionForkCheckParams,
     pub session_fork_check_result: SessionForkCheckResult,

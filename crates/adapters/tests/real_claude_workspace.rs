@@ -233,6 +233,7 @@ impl Fixture {
             config,
             resume: None,
             fork_from: None,
+            allow_account_switch: false,
             agent_info: Arc::new(info),
             workspace: Some(WorkspaceBinding {
                 review: None,

@@ -37,8 +37,8 @@ use anycon_protocol::{
     SessionCreateParams, SessionEvent, SessionForkCheckParams, SessionForkCheckResult, SessionForkParams,
     SessionForkSource, SessionHistoryParams, SessionHistoryResult, SessionListParams, SessionListResult,
     SessionPromoteParams, SessionSearchParams, SessionSendParams, SessionSendResult, SessionSetSettingsParams,
-    SessionSetSettingsResult, SessionSettings, SessionStatus, SessionSummary, SessionWorkspace, TaskStatus,
-    TurnDoneReason, UsageTotals, WorktreeState,
+    SessionSetSettingsResult, SessionSettings, SessionStatus, SessionSummary, SessionTaskOutputResult,
+    SessionTaskParams, SessionWorkspace, TaskStatus, TurnDoneReason, UsageTotals, WorktreeState,
 };
 use futures::future::{BoxFuture, FutureExt, Shared};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
@@ -139,7 +139,11 @@ const RESOLVED_MEMORY: usize = 2048;
 
 enum AgentStart {
     Fresh,
-    Resume(ResumeHandle),
+    /// `allow_account_switch`：用户为这一次续接确认过，可以把对话交给 agent 现在登录的账号。
+    Resume {
+        from: ResumeHandle,
+        allow_account_switch: bool,
+    },
     Fork(ResumeHandle),
 }
 
@@ -159,6 +163,14 @@ enum DriverCmd {
         decision: PermissionDecision,
     },
     Cancel,
+    StopTask {
+        task_id: String,
+        reply: oneshot::Sender<anycon_agent_api::Result<()>>,
+    },
+    TaskOutput {
+        task_id: String,
+        reply: oneshot::Sender<anycon_agent_api::Result<SessionTaskOutputResult>>,
+    },
     SetSettings {
         settings: SessionSettings,
         reply: oneshot::Sender<anycon_agent_api::Result<SettingsApply>>,
@@ -302,6 +314,8 @@ struct St {
     pre_plan_mode: Option<String>,
     /// 本 turn 里 adapter 已经报告过 `agent_exited`（避免 `Exited` 处理时重复发 error）。
     saw_exit_error: bool,
+    /// 用户确认了可以用 agent 现在登录的账号续接（`session.allow_account_switch`）。下一次拉起进程时用掉，不落库。
+    allow_account_switch: bool,
     /// 正在关闭的旧进程；下一次拉起前要等它关完。
     closing: Option<ClosingFut>,
     /// 收尾因哪一次关闭被拦下；人恢复只确认这次关闭。
@@ -496,6 +510,7 @@ impl St {
             deleted: false,
             pre_plan_mode: None,
             saw_exit_error: false,
+            allow_account_switch: false,
             closing: None,
             flow_exit_unconfirmed: None,
             pending_flow_takeover: Default::default(),
@@ -2980,13 +2995,25 @@ impl Sessions {
             None => None,
         };
         // 取拉起参数（持锁很短），拉起过程中不持锁，期间到达的消息进 backlog，最终一起合并
-        let (agent, cwd_project, recorded_loc, scratch_id, settings, resume, fork_from, gen, has_wt) = {
+        let (
+            agent,
+            cwd_project,
+            recorded_loc,
+            scratch_id,
+            settings,
+            resume,
+            fork_from,
+            gen,
+            has_wt,
+            allow_account_switch,
+        ) = {
             let mut st = sess.st.lock().await;
             if st.deleted || st.turn.as_ref().map(|t| t.turn_id) != Some(turn_id) {
                 return;
             }
             st.closing = None;
             st.driver_gen += 1;
+            let allow_account_switch = std::mem::take(&mut st.allow_account_switch);
             if let Some(r) = old_resume {
                 adopt_closing_resume(&mut st, r);
             }
@@ -3012,11 +3039,12 @@ impl Sessions {
                 st.row.pending_fork.clone(),
                 st.driver_gen,
                 st.wt.is_some(),
+                allow_account_switch,
             )
         };
         let agent_start = match (fork_from, resume) {
             (Some(source), _) => AgentStart::Fork(source),
-            (None, Some(resume)) => AgentStart::Resume(resume),
+            (None, Some(from)) => AgentStart::Resume { from, allow_account_switch },
             (None, None) => AgentStart::Fresh,
         };
         // 工作目录：项目每次都重新解析（missing / 被换成符号链接 / 按当前规则不再允许 → not_found），并且要和会话创建时
@@ -3227,16 +3255,17 @@ impl Sessions {
             .agents
             .info(agent)
             .ok_or_else(|| AdapterError::NotInstalled(format!("agent {agent} has no probe result")))?;
-        let (resume, fork_from) = match start {
-            AgentStart::Fresh => (None, None),
-            AgentStart::Resume(resume) => (Some(resume), None),
-            AgentStart::Fork(source) if info.capabilities.fork => (None, Some(source)),
+        let (resume, fork_from, allow_account_switch) = match start {
+            AgentStart::Fresh => (None, None, false),
+            AgentStart::Resume { from, allow_account_switch } => (Some(from), None, allow_account_switch),
+            AgentStart::Fork(source) if info.capabilities.fork => (None, Some(source), false),
             AgentStart::Fork(_) => return Err(AdapterError::Unsupported("agent does not support session.fork".into())),
         };
         let forking = fork_from.is_some();
         let mut req = self.d.agents.spawn_request(adapter.as_ref(), info, session_id, cwd, settings);
         req.resume = resume;
         req.fork_from = fork_from;
+        req.allow_account_switch = allow_account_switch;
         let handle = adapter.spawn(req).await?;
         if let Some(pid) = handle.pid() {
             self.agent_pids.lock().unwrap().insert(session_id.to_string(), (gen, pid));
@@ -3875,7 +3904,8 @@ impl Sessions {
                 self.emit(st, ev).await;
             }
             Event::Error { code, message, recoverable, resets_at_ms, limit_scope } => {
-                if code == "agent_exited" {
+                // 这两种错误说的就是进程为什么退出，随后的退出不再报一次
+                if code == "agent_exited" || code == "account_switch_required" {
                     st.saw_exit_error = true;
                 }
                 // 限额类的恢复时间和范围照原样透传；daemon 不因为限额自动重试或排队
@@ -4081,17 +4111,19 @@ impl Sessions {
             // 没有 turn 在跑时 agent 自己退出了
             self.deny_all(st, "agent exited").await;
             if failed {
-                self.emit(
-                    st,
-                    Event::Error {
-                        code: "agent_exited".into(),
-                        message: error.unwrap_or_else(|| format!("agent exited (code {code:?})")),
-                        recoverable: true,
-                        resets_at_ms: None,
-                        limit_scope: None,
-                    },
-                )
-                .await;
+                if !st.saw_exit_error {
+                    self.emit(
+                        st,
+                        Event::Error {
+                            code: "agent_exited".into(),
+                            message: error.unwrap_or_else(|| format!("agent exited (code {code:?})")),
+                            recoverable: true,
+                            resets_at_ms: None,
+                            limit_scope: None,
+                        },
+                    )
+                    .await;
+                }
                 self.set_status(st, SessionStatus::Error, None).await;
                 self.notify_error(st).await;
             } else {
@@ -4597,6 +4629,56 @@ impl Sessions {
             self.wt_release_turn(&st);
         }
         Ok(())
+    }
+
+    /// 用户确认：下一次续接可以把对话交给 agent 现在登录的账号（`error` 的 `account_switch_required`，daemon.md § 7.4）。
+    /// 只用一次；进程还在时没有要续接的，拒绝，免得留着在以后某次拉起时悄悄用掉。
+    pub async fn allow_account_switch(&self, session_id: &str) -> RpcResult<()> {
+        let sess = self.get(session_id)?;
+        let mut st = sess.st.lock().await;
+        if st.driver.is_some() || st.turn.is_some() {
+            return Err(crate::worktree::err_reason(
+                ErrorCode::Invalid,
+                "the agent is running, there is nothing to resume",
+                "agent_running",
+            ));
+        }
+        st.allow_account_switch = true;
+        Ok(())
+    }
+
+    /// 停下一个后台任务；turn 和别的任务照常。
+    pub async fn task_stop(&self, p: SessionTaskParams) -> RpcResult<()> {
+        let driver = self.task_driver(&p, true).await?;
+        let (reply, rx) = oneshot::channel();
+        let _ = driver.send(DriverCmd::StopTask { task_id: p.task_id, reply });
+        task_reply(rx).await
+    }
+
+    /// 读一个后台命令的输出（结尾一段）。刚结束的任务也能读，agent 进程退出之后不能。
+    pub async fn task_output(&self, p: SessionTaskParams) -> RpcResult<SessionTaskOutputResult> {
+        let driver = self.task_driver(&p, false).await?;
+        let (reply, rx) = oneshot::channel();
+        let _ = driver.send(DriverCmd::TaskOutput { task_id: p.task_id, reply });
+        task_reply(rx).await
+    }
+
+    /// 后台任务所在的 agent 进程。任务表跟着进程走（[`St::tasks`]），进程没了就都是 `not_found`。
+    async fn task_driver(&self, p: &SessionTaskParams, running: bool) -> RpcResult<mpsc::UnboundedSender<DriverCmd>> {
+        let sess = self.get(&p.session_id)?;
+        let st = sess.st.lock().await;
+        if !self.d.agents.info(&st.row.agent).is_some_and(|info| info.capabilities.task_control) {
+            return Err(err(ErrorCode::Unsupported, "this agent's background tasks cannot be controlled one by one"));
+        }
+        let task = st.tasks.get(&p.task_id).filter(|t| !running || !task_status_of(&t.snap).is_terminal());
+        match (task, &st.driver) {
+            (Some(_), Some(driver)) => Ok(driver.tx.clone()),
+            _ => Err(crate::worktree::err_reason(
+                ErrorCode::NotFound,
+                "the background task is no longer running",
+                "task",
+            )),
+        }
     }
 
     pub async fn set_settings(
@@ -6040,6 +6122,15 @@ async fn driver_loop(
                             tracing::warn!(session = %sid, error = %e, "cancel failed");
                         }
                     }
+                    // 回执在别的任务里等：agent 答得慢也不挡这个会话的事件和取消
+                    DriverCmd::StopTask { task_id, reply } => {
+                        let done = handle.stop_task(&task_id);
+                        tokio::spawn(async move { reply.send(done.await) });
+                    }
+                    DriverCmd::TaskOutput { task_id, reply } => {
+                        let output = handle.task_output(&task_id);
+                        tokio::spawn(async move { reply.send(output.await) });
+                    }
                     DriverCmd::SetSettings { settings, reply } => {
                         let _ = reply.send(handle.set_settings(&settings).await);
                     }
@@ -6080,6 +6171,16 @@ async fn driver_loop(
     // 回收残留（幂等；进程组里可能还有它派生的子进程）
     if let Err(e) = tokio::time::timeout(Duration::from_secs(5), handle.shutdown()).await.unwrap_or(Ok(())) {
         tracing::debug!(session = %sid, error = %e, "cleanup after the agent exited failed");
+    }
+}
+
+/// 等 driver 转来的任务控制结果。
+async fn task_reply<T>(rx: oneshot::Receiver<anycon_agent_api::Result<T>>) -> RpcResult<T> {
+    match rx.await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(AdapterError::Unsupported(m))) => Err(err(ErrorCode::Unsupported, m)),
+        Ok(Err(e)) => Err(err(ErrorCode::AgentUnavailable, e.to_string())),
+        Err(_) => Err(err(ErrorCode::AgentUnavailable, "the agent exited")),
     }
 }
 

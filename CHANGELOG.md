@@ -4,15 +4,26 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code: a message you send while Claude is working now reaches it during the turn, at its next step, instead of waiting for the turn to end. If Claude is already writing its final answer, it handles your message right after. Stopping the turn also drops messages it has not read yet; they are marked "May not have been delivered" with a Resend button. This needs Claude Code 2.1.332 or later; with older versions messages wait for the next turn as before.
+- Claude Code: stop one background task without stopping the rest. Running tasks (commands, subagents and workflows) have a Stop button in the conversation and in the list above the message box. Background commands also have an Output button that shows the last 8 KiB they printed and keeps up while they run. Stopping the turn still stops background subagents too. This needs Claude Code 2.1.332 or later.
+- Claude Code: if you signed in to another Claude account on the node, Claude Code can refuse to resume a conversation started with the previous one. The session now explains this and offers "Use this account". Continuing shares the whole conversation, including files Claude has read, with the account that is signed in now, so Anycon asks each time instead of doing it for you. You can also sign in to the original account and retry.
+- Protocol and TypeScript SDK: `session.task_stop` and `session.task_output`, available when the agent reports `capabilities.task_control`; in the SDK they are `session.stopTask(id)` and `session.taskOutput(id)`.
+
 ### Changed
 
 - Agent and model are now picked in one place when you start a session or hand a to-do to an agent. Agent logos are in a column on the left, with that agent's models and thinking level on the right. Switching back to an agent keeps what you had picked for it.
 - Agents are shown with their own logos instead of letters in the sidebar, session lists and the info panel.
+- Mirroring: Codex can now be mirrored whatever its version. Before, only 0.171 was accepted, so mirroring stopped working after a Codex update. Each launch still reads back the configuration Codex applied and refuses to run if its command tool, apps, image generation, plugins or web search are not off. This check cannot notice a new local tool that a later Codex version adds behind a switch of its own.
+- Mirroring: OpenCode can now be mirrored whatever its version. Before, only 1.19 was accepted. The check before each launch is unchanged: OpenCode does not run unless it reports that its built-in tools, other MCP servers, custom agents and plugins are off. OpenCode 2.x does not pass this check yet, so it is listed as available but refuses to start; the error now says that the OpenCode version may not be supported.
 
 ### Fixed
 
 - When your browser loses its connection to the hub, the session page no longer says "Node offline". It now shows "No hub connection" or "Connecting", and says "Node offline" only when the hub reports that the node is offline. The new session form, node pages and settings, files, to-dos, the inbox, rules, flows, Twin, and "nothing was sent" errors make the same distinction.
 - The red "disconnected from the hub" banner now appears about two seconds after the connection drops and stays until it is back. Before, it could stay hidden while a reconnect attempt hung.
+- Mirroring with Codex: the agent sometimes started its first turn without the tools for the remote project and answered that they were not available. Codex now waits for them, and says so if they fail to start.
+- Codex: reaching a gateway's spending limit is now shown as a usage limit instead of a general agent error.
 - Dragging the thinking level slider to the highest level now applies it. Before, the slider showed the highest level, but closing the picker went back to the previous one. Clicking the slider was not affected.
 
 ## [0.6.4] - 2026-12-22

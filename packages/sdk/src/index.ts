@@ -241,6 +241,7 @@ export type {
   SessionSettings,
   SessionSummary,
   SessionSyncBaseResult,
+  SessionTaskOutputResult,
   SessionWorkspace,
   SessionWorktree,
   SyncOutcome,

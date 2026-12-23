@@ -1,14 +1,20 @@
 // 后台任务（`task` 事件，spec/web.md § 4.6）的界面：挂在工具行下面或单独成块的进度，以及输入框上方的「N 个后台任务在运行」。
-import { createContext, useContext, useMemo, useState } from 'react'
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
 import { Popover } from 'radix-ui'
-import { Check, ChevronRight, CircleDashed, CircleMinus, CircleSlash, Loader2, X } from 'lucide-react'
+import { Check, ChevronRight, CircleDashed, CircleMinus, CircleSlash, Loader2, Square, Terminal, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
+import { describeErrorIn } from '@/lib/errors'
 import { compactNumber, formatDuration } from '@/lib/format'
+import { toast } from '@/stores/ui'
+import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Chip, type Tone } from '@/ui/Misc'
 import type { TaskSnapshot } from '../reducer'
+import { stopTask } from '../taskControl'
 import { agentCounts, agentDisplayState, groupAgents, taskDisplayStatus, type AgentDisplayState, type TaskDisplayStatus } from '../tasks'
+import { useTaskControl } from './taskControlContext'
+import { TaskOutput } from './TaskOutput'
 
 /**
  * 会话里的后台任务还可能有进展吗（`tasksLive`）。不可能时，快照停在 `running` 的显示成「已停止」。
@@ -101,6 +107,52 @@ function Summary({ text }: { text: string }) {
   )
 }
 
+/**
+ * 一个任务的「输出」（后台命令）和「停止」（在跑的）按钮，以及点开的输出。能不能操作看 `TaskControlContext`；都没有时两个都是 null。
+ * 停下之后的状态以 agent 报的 `task` 快照为准，这里不自己改。
+ */
+function useTaskControls(task: TaskSnapshot, status: TaskDisplayStatus): { buttons: ReactNode; output: ReactNode } {
+  const { t } = useTranslation()
+  const control = useTaskControl()
+  const [outputOpen, setOutputOpen] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const running = status === 'running'
+  if (!control) return { buttons: null, output: null }
+  const name = task.title.trim() || t('task.title')
+  const stop = (): void => {
+    setStopping(true)
+    stopTask(control.nodeId, control.sessionId, task.id)
+      .catch((e: unknown) => toast.error(describeErrorIn(e, t, 'task.stopErrors')))
+      .finally(() => setStopping(false))
+  }
+  const hasOutput = task.kind === 'shell'
+  const buttons =
+    hasOutput || running ? (
+      <span className="inline-flex shrink-0 items-center">
+        {hasOutput ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="px-2"
+            icon={<Terminal className="size-4" aria-hidden />}
+            aria-expanded={outputOpen}
+            aria-label={t('task.outputOf', { name })}
+            onClick={() => setOutputOpen(!outputOpen)}
+            data-testid="task-output-toggle"
+          >
+            {t('task.output')}
+          </Button>
+        ) : null}
+        {running ? (
+          <Button variant="ghost" size="sm" className="px-2" icon={<Square className="size-4" aria-hidden />} loading={stopping} aria-label={t('task.stopNamed', { name })} onClick={stop} data-testid="task-stop">
+            {t('task.stop')}
+          </Button>
+        ) : null}
+      </span>
+    ) : null
+  return { buttons, output: hasOutput && outputOpen ? <TaskOutput control={control} taskId={task.id} running={running} /> : null }
+}
+
 function AgentRow({ agent, taskStatus }: { agent: TaskSnapshot['agents'][number]; taskStatus: TaskDisplayStatus }) {
   const { t } = useTranslation()
   const state = agentDisplayState(agent, taskStatus)
@@ -155,20 +207,25 @@ export function TaskPanel({ task }: { task: TaskSnapshot }) {
   const groups = useMemo(() => groupAgents(task.phases, task.agents), [task.phases, task.agents])
   const expandable = task.agents.length > 0
   const open = expandable && (userOpen ?? (status === 'running' || status === 'failed'))
-  const line = cn('flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 py-0.5 text-left', status === 'failed' ? 'text-danger' : 'text-fg-subtle')
+  const { buttons, output } = useTaskControls(task, status)
+  const line = cn('flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 py-0.5 text-left', status === 'failed' ? 'text-danger' : 'text-fg-subtle')
   return (
     <div className="text-sm" data-testid="task" data-kind={task.kind} data-status={status} data-task-id={task.id}>
-      {expandable ? (
-        <button type="button" className={cn(line, 'hover:text-fg-muted')} aria-expanded={open} onClick={() => setUserOpen(!open)}>
-          <Headline task={task} status={status} />
-          <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
-        </button>
-      ) : (
-        <div className={line}>
-          <Headline task={task} status={status} />
-        </div>
-      )}
+      <div className="flex max-w-full flex-wrap items-center gap-x-2">
+        {expandable ? (
+          <button type="button" className={cn(line, 'hover:text-fg-muted')} aria-expanded={open} onClick={() => setUserOpen(!open)}>
+            <Headline task={task} status={status} />
+            <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
+          </button>
+        ) : (
+          <div className={line}>
+            <Headline task={task} status={status} />
+          </div>
+        )}
+        {buttons}
+      </div>
       {task.summary ? <Summary text={task.summary} /> : null}
+      {output}
       {open ? (
         <div className="mt-1 overflow-hidden rounded-lg border border-border bg-bg" data-testid="task-agents">
           {groups.map((g, i) => (
@@ -202,7 +259,22 @@ export function TaskList({ tasks }: { tasks: readonly TaskSnapshot[] }) {
   )
 }
 
-/** 输入框上方的「N 个后台任务在运行」：点开列出在跑的任务（名字、状态、用量）。 */
+/** 弹层里在跑的一个任务。 */
+function RunningTask({ task }: { task: TaskSnapshot }) {
+  const { buttons, output } = useTaskControls(task, 'running')
+  return (
+    <li data-testid="background-task" data-task-id={task.id}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-fg-subtle">
+        <Headline task={task} status="running" />
+        {buttons}
+      </div>
+      {task.summary ? <Summary text={task.summary} /> : null}
+      {output}
+    </li>
+  )
+}
+
+/** 输入框上方的「N 个后台任务在运行」：点开列出在跑的任务（名字、状态、用量），能单独停、能看命令的输出。 */
 export function BackgroundTasksChip({ tasks, count, idle }: { tasks: readonly TaskSnapshot[]; count: number; idle: boolean }) {
   const { t } = useTranslation()
   // 认出来的不够数（事件不在已加载的历史里、旧 daemon 不报）：多出来的另起一行
@@ -225,12 +297,7 @@ export function BackgroundTasksChip({ tasks, count, idle }: { tasks: readonly Ta
           <h3 className="pb-1.5 text-sm font-medium">{t('task.listTitle')}</h3>
           <ul className="scroll-thin max-h-72 space-y-2 overflow-y-auto">
             {tasks.map((task) => (
-              <li key={task.id} data-testid="background-task" data-task-id={task.id}>
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-fg-subtle">
-                  <Headline task={task} status="running" />
-                </div>
-                {task.summary ? <Summary text={task.summary} /> : null}
-              </li>
+              <RunningTask key={task.id} task={task} />
             ))}
             {unknown > 0 ? (
               <li className="text-sm text-fg-subtle" data-testid="background-task-other">

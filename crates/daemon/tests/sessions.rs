@@ -936,6 +936,68 @@ async fn agent_crash_becomes_error_and_next_send_recovers() {
     td.shutdown().await;
 }
 
+/// agent 因为换了登录账号不肯续接（daemon.md § 7.4）：错误只报一次；人确认之后，只有下一次拉起带着许可。
+#[tokio::test]
+async fn an_account_switch_is_allowed_by_a_person_for_the_next_launch_only() {
+    let td = TestDaemon::start().await;
+    let mut a = td.client("a");
+    let s = create(&td, &mut a, Some("hold one")).await;
+    let refusal = || {
+        AgentEvent::Event(Event::Error {
+            code: "account_switch_required".into(),
+            message: "add --allow-account-switch".into(),
+            recoverable: true,
+            resets_at_ms: None,
+            limit_scope: None,
+        })
+    };
+    let errors = |evs: &[SessionEvent]| -> Vec<String> {
+        evs.iter()
+            .filter_map(|e| match &e.event {
+                Event::Error { code, .. } => Some(code.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let allow = json!({ "session_id": s.id });
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Running).await);
+    // 进程还在：没有要续接的
+    let e = a.call::<serde_json::Value>(&td, methods::SESSION_ALLOW_ACCOUNT_SWITCH, allow.clone()).await.unwrap_err();
+    assert_eq!((code(&e), e.data.unwrap().reason.as_deref()), (ErrorCode::Invalid, Some("agent_running")));
+
+    // turn 中途退出（原因只写在 stderr 里）
+    let exited = || AgentEvent::Exited { code: Some(1), error: Some("claude exited unexpectedly".into()) };
+    td.fake.handle(0).inject(refusal()).await;
+    td.fake.handle(0).inject(exited()).await;
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Error).await);
+    assert_eq!(errors(&history(&td, &mut a, &s.id).await), ["account_switch_required"]);
+
+    // 没有确认就重发：不带许可。这次先收尾再退出（原因写在 `result` 里）
+    send(&td, &mut a, &s.id, "hold two").await;
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Running).await);
+    td.fake.handle(1).inject(refusal()).await;
+    td.fake
+        .handle(1)
+        .inject(AgentEvent::Event(Event::TurnDone { turn_id: 1, reason: TurnDoneReason::Error, usage: None }))
+        .await;
+    td.fake.handle(1).inject(exited()).await;
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Error).await);
+    assert_eq!(errors(&history(&td, &mut a, &s.id).await), ["account_switch_required"; 2]);
+
+    // 只有人能确认；确认只管下一次拉起
+    let mut mcp = td.local_mcp_client();
+    let e = mcp.call::<serde_json::Value>(&td, methods::SESSION_ALLOW_ACCOUNT_SWITCH, allow.clone()).await.unwrap_err();
+    assert_eq!(code(&e), ErrorCode::Forbidden);
+    a.call::<serde_json::Value>(&td, methods::SESSION_ALLOW_ACCOUNT_SWITCH, allow).await.unwrap();
+    send(&td, &mut a, &s.id, "please crash").await;
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Error).await);
+    send(&td, &mut a, &s.id, "hello").await;
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Idle).await);
+    let allowed: Vec<bool> = td.fake.spawns.lock().unwrap().iter().map(|s| s.allow_account_switch).collect();
+    assert_eq!(allowed, [false, false, true, false]);
+    td.shutdown().await;
+}
+
 #[tokio::test]
 async fn spawn_failures_report_agent_errors_and_trigger_reprobe() {
     let td = TestDaemon::start().await;

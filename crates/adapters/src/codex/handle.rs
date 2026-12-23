@@ -285,12 +285,8 @@ impl CodexHandle {
         let rpc = &self.shared.rpc;
         let child = &self.child;
         let t = self.timings.handshake;
-        let initialized = match rpc.request("initialize", initialize_params(), t).await {
-            Ok(response) => response,
-            Err(e) => return Err(startup_failure(&self.shared, child, e, "initialize").await),
-        };
-        if server.is_some() {
-            workspace::verify_version(&initialized)?;
+        if let Err(e) = rpc.request("initialize", initialize_params(), t).await {
+            return Err(startup_failure(&self.shared, child, e, "initialize").await);
         }
         rpc.notify("initialized");
         if let Some(server) = server {

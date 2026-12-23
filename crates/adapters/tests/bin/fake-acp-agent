@@ -97,6 +97,12 @@ if OPENCODE and args[:1] == ["debug"]:
         if fail == "invalid":
             print("PRIVATE_PREFLIGHT_OUTPUT")
             sys.exit(0)
+        if fail == "unknown_flag":
+            print("PRIVATE_PREFLIGHT_OUTPUT", file=sys.stderr)
+            sys.exit(1)
+        if fail == "config_sources":
+            print(json.dumps([{"type": "document", "path": "PRIVATE_PREFLIGHT_OUTPUT", "info": config}]))
+            sys.exit(0)
         if "mcp" not in config:
             config["mcp"] = {"first": {"type": "local", "command": ["local"]}, "second": {"type": "remote", "url": "https://test.invalid"}}
         elif fail == "active_mcp":

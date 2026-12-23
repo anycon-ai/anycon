@@ -590,6 +590,10 @@ export async function deleteSession(nodeId: string, sessionId: string, opts: { w
 export async function restartSession(nodeId: string, sessionId: string): Promise<void> {
   await rpc().request(nodeId, 'session.restart', { session_id: sessionId })
 }
+/** 人确认了：下一次续接可以把对话交给 agent 现在登录的账号（`error` 的 `account_switch_required`）。只管一次。 */
+export async function allowAccountSwitch(nodeId: string, sessionId: string): Promise<void> {
+  await rpc().request(nodeId, 'session.allow_account_switch', { session_id: sessionId })
+}
 export async function promoteSession(nodeId: string, sessionId: string, name: string): Promise<void> {
   await rpc().request(nodeId, 'session.promote', { session_id: sessionId, name })
 }

@@ -1261,26 +1261,31 @@ async fn opencode_mirror_failed_preflights_do_not_launch_or_expose_the_configura
 
     let logs = std::sync::Arc::new(Mutex::new(String::new()));
     let _guard = tracing::subscriber::set_default(Capture(logs.clone()));
-    for failure in [
-        "bash",
-        "question",
-        "invalid_tool",
-        "empty_tools",
-        "malformed_tools",
-        "allow_default",
-        "wrong_model",
-        "invalid",
-        "timeout",
-        "active_mcp",
-        "active_agent",
-        "plugin",
+    // 命令没给出能核对的结果，和核对出不安全的配置，是两条不同的错误
+    const UNSAFE: &str = anycon_adapters::acp::MIRROR_ISOLATION_ERROR;
+    const UNCHECKED: &str = anycon_adapters::acp::MIRROR_UNCHECKED_ERROR;
+    for (failure, expected) in [
+        ("bash", UNSAFE),
+        ("question", UNSAFE),
+        ("invalid_tool", UNSAFE),
+        ("empty_tools", UNSAFE),
+        ("malformed_tools", UNSAFE),
+        ("allow_default", UNSAFE),
+        ("wrong_model", UNSAFE),
+        ("invalid", UNCHECKED),
+        ("unknown_flag", UNCHECKED),
+        ("config_sources", UNCHECKED),
+        ("timeout", UNCHECKED),
+        ("active_mcp", UNSAFE),
+        ("active_agent", UNSAFE),
+        ("plugin", UNSAFE),
     ] {
         let h = fake_opencode().var("FAKE_OPENCODE_PREFLIGHT", failure);
         let req = opencode_request(&h).await;
         let result =
             tokio::time::timeout(Duration::from_secs(18), h.adapter.spawn(req)).await.expect("bounded preflight");
         let Err(error) = result else { panic!("preflight accepted {failure}") };
-        assert!(error.to_string().contains(anycon_adapters::acp::MIRROR_ISOLATION_ERROR));
+        assert!(error.to_string().contains(expected), "{failure}: {error}");
         assert!(!error.to_string().contains("PRIVATE_PREFLIGHT_OUTPUT"));
         assert!(h.launches().is_empty());
         assert_eq!(std::fs::read_dir(&h.project).unwrap().count(), 0);
@@ -1398,7 +1403,7 @@ async fn opencode_mirror_sends_slash_commands_as_plain_user_messages() {
 }
 
 #[tokio::test]
-async fn acp_mirrorability_follows_the_registry_version_and_configured_arguments() {
+async fn acp_mirrorability_follows_the_registry_and_configured_arguments_but_not_the_version() {
     let mut h = fake_opencode();
     let info = h.adapter.probe(&h.probe_ctx()).await;
     assert!(info.capabilities.mirrorable);
@@ -1408,10 +1413,15 @@ async fn acp_mirrorability_follows_the_registry_version_and_configured_arguments
     let req = opencode_request(&h).await;
     assert!(matches!(h.adapter.spawn(req).await, Err(AdapterError::Unsupported(_))));
 
-    let h = fake_opencode().var("FAKE_ACP_AGENT_VERSION", "1.20.0");
-    assert!(!h.info().await.capabilities.mirrorable);
-    let h = fake_opencode().var("FAKE_ACP_AGENT_VERSION", "unknown").var("FAKE_ACP_VERSION_TEXT", "unknown");
-    assert!(!h.info().await.capabilities.mirrorable);
+    for version in ["1.4.0", "1.20.0", "2.6.7", "unknown"] {
+        let h = fake_opencode().var("FAKE_ACP_AGENT_VERSION", version).var("FAKE_ACP_VERSION_TEXT", version);
+        assert!(h.info().await.capabilities.mirrorable, "{version}");
+        // 版本不拦，拉起前的预检照样要过
+        let mut handle = h.adapter.spawn(opencode_request(&h).await).await.unwrap();
+        started(&mut handle).await;
+        assert!(h.log_entries().iter().any(|entry| entry["kind"] == "debug"), "{version}");
+        handle.shutdown().await.unwrap();
+    }
 
     for id in ["gemini", "user-acp"] {
         let h = AcpHarness::with_id(id).var("FAKE_OPENCODE", "1");

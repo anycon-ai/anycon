@@ -2045,7 +2045,21 @@
     "agentsDone": "{{done}}/{{total}} 个 agent 完成",
     "phase": "阶段 {{n}}",
     "attempt": "第 {{n}} 次尝试",
-    "cached": "缓存"
+    "cached": "缓存",
+    "output": "输出",
+    "stop": "停止",
+    "stopNamed": "停止 {{name}}",
+    "outputOf": "{{name}} 的输出",
+    "outputTruncated": "只显示最后 8 KiB，共 {{total}}",
+    "outputNone": "还没有输出。",
+    "outputEmpty": "这个命令没有输出。",
+    "stopErrors": {
+      "not_found": "这个任务已经结束了。"
+    },
+    "outputErrors": {
+      "not_found": "输出已经读不到了。",
+      "unsupported": "这个任务没有可以显示的输出。"
+    }
   },
   "notice": {
     "agentDisconnected": "agent 的连接断开了。",
@@ -3708,6 +3722,8 @@
     "syncFailed": "没能和节点「{{node}}」完全同步，当前看到的内容可能不是最新的。原因：{{error}}"
   },
   "agentError": {
+    "account_switch_required": "Claude Code 没有续接这段对话：它是用另一个账号开始的，和节点上现在登录的账号不同。用现在的账号继续，整段对话（包括 Claude 读过的文件）都会交给这个账号。想留在原来的账号，就在节点上重新登录那个账号，再重试。",
+    "useThisAccount": "用现在的账号继续",
     "mirror_auto_unavailable": "这个 agent 现在不能用「自动」模式：对它所在节点的审查器的信任被关掉了，或者那个节点不再提供审查器。换一个权限模式再发。",
     "rewind_resume_rejected": "Claude Code 无法从保存的位置续接。回退到更早的消息可以替换这个位置。回到一段全新对话的第一条消息会开启新的 Claude Code 会话。",
     "agent_reconnecting": "与模型的连接中断，正在重连…",

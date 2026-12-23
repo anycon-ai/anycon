@@ -15,8 +15,6 @@ use super::conn::LaunchSpec;
 
 const SERVER: &str = "workspace";
 pub(super) const TOOL_PREFIX: &str = "workspace_";
-// 每加一个主、次版本组合都要重跑真实 OpenCode 测试。
-const TESTED_VERSIONS: &[(u64, u64)] = &[(1, 19)];
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 // 全局配置原有键的顺序不会因覆盖而改变，可能仍排在通配符后面。
 // write / apply_patch 共用 edit 权限，MCP resource 工具共用 read 权限。
@@ -58,6 +56,9 @@ const PROVIDER_PREFIXES: &[&str] = &["OPENAI_", "ANTHROPIC_", "OPENROUTER_", "AW
 
 const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 pub const ISOLATION_ERROR: &str = "OpenCode's configuration cannot guarantee isolation for a mirrored workspace";
+/// 预检命令没有给出能核对的结果。OpenCode 换了命令、参数或输出格式时也是这一条，和「核对出不安全的配置」分开说。
+pub const UNCHECKED_ERROR: &str =
+    "OpenCode did not report a configuration that anycon can check, so it cannot be mirrored; this OpenCode version may not be supported";
 pub const MODEL_REQUIRED: &str = "OpenCode mirroring requires an explicit model";
 
 /// ACP 注册表条目可以选择的镜像对接层。
@@ -91,25 +92,13 @@ impl Mirror {
         }
     }
 
-    pub(super) fn supports(self, command_override: Option<&str>, version: Option<&semver::Version>) -> bool {
-        self.unsupported_check(command_override, version).is_none()
-    }
-
-    pub(super) fn unsupported_check(
-        self,
-        command_override: Option<&str>,
-        version: Option<&semver::Version>,
-    ) -> Option<&'static str> {
-        let no_args = command_override.map(str::trim).filter(|command| !command.is_empty()).is_none_or(|command| {
-            parse_command(command).is_ok_and(|spec| workspace::mirror_command_supported(&spec.args))
-        });
+    /// 不看版本：每次拉起前的预检都核对 OpenCode 实际生效的配置，对不上或读不出来就不拉起。
+    pub(super) fn supports(self, command_override: Option<&str>) -> bool {
         match self {
             Self::OpenCode => {
-                if !no_args {
-                    return Some("command_override");
-                }
-                (!version.is_some_and(|version| TESTED_VERSIONS.contains(&(version.major, version.minor))))
-                    .then_some("version")
+                command_override.map(str::trim).filter(|command| !command.is_empty()).is_none_or(|command| {
+                    parse_command(command).is_ok_and(|spec| workspace::mirror_command_supported(&spec.args))
+                })
             }
         }
     }
@@ -177,6 +166,11 @@ fn isolation_failure(step: &'static str, check: &'static str) -> AdapterError {
     AdapterError::Spawn(format!("{ISOLATION_ERROR} ({step})"))
 }
 
+fn unchecked_failure(step: &'static str, reason: &'static str, exit_code: Option<i32>) -> AdapterError {
+    tracing::warn!(agent = "opencode", step, check = "command", reason, exit_code, "mirror preflight failed");
+    AdapterError::Spawn(format!("{UNCHECKED_ERROR} ({step})"))
+}
+
 async fn debug_json(program: &Path, cwd: &Path, env: &HashMap<String, String>, args: &[&str]) -> Result<Value> {
     // --pure 也用于预检，避免 debug agent 为了枚举工具加载外部插件。
     let args = args.iter().copied().chain(["--pure"]).map(str::to_owned).collect::<Vec<_>>();
@@ -197,19 +191,12 @@ async fn debug_json(program: &Path, cwd: &Path, env: &HashMap<String, String>, a
         None
     };
     if let Some(reason) = reason {
-        tracing::warn!(
-            agent = "opencode",
-            step,
-            check = "command",
-            reason,
-            exit_code = out.code,
-            "mirror preflight failed"
-        );
-        return Err(AdapterError::Spawn(format!("{ISOLATION_ERROR} ({step})")));
+        return Err(unchecked_failure(step, reason, out.code));
     }
-    let result: Value = serde_json::from_str(&out.stdout).map_err(|_| isolation_failure(step, "invalid_json"))?;
+    let result: Value =
+        serde_json::from_str(&out.stdout).map_err(|_| unchecked_failure(step, "invalid_json", out.code))?;
     if !result.is_object() {
-        return Err(isolation_failure(step, "response_object"));
+        return Err(unchecked_failure(step, "response_object", out.code));
     }
     Ok(result)
 }

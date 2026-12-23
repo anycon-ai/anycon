@@ -1501,6 +1501,7 @@ async fn mirror_adapter_rejects_being_used_as_another_mirrors_source() {
         config: Default::default(),
         resume: None,
         fork_from: None,
+        allow_account_switch: false,
         agent_info: td.ctx.agents.info(agent).unwrap(),
         workspace: Some(WorkspaceBinding {
             review: None,

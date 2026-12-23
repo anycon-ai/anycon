@@ -473,6 +473,26 @@ pub struct SessionCreateParams {
     pub origin_session: Option<SessionId>,
 }
 
+/// `session.task_stop` / `session.task_output` 的参数：会话里的一个后台任务。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionTaskParams {
+    pub session_id: SessionId,
+    /// `task` 事件的 `id`。
+    pub task_id: String,
+}
+
+/// `session.task_output` 的结果：后台命令输出的结尾一段。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionTaskOutputResult {
+    /// 命令打印的原文，可能带终端控制序列。还没有输出时是空串。
+    pub output: String,
+    /// 全部输出的字节数。
+    pub total_bytes: u64,
+    /// `output` 只是结尾一段，前面的没有带上。
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionRewindCheckParams {
     pub session_id: SessionId,

@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Agent and model are now picked in one place when you start a session or hand a to-do to an agent. Agent logos are in a column on the left, with that agent's models and thinking level on the right. Switching back to an agent keeps what you had picked for it.
+- Agents are shown with their own logos instead of letters in the sidebar, session lists and the info panel.
+
 ### Fixed
 
 - When your browser loses its connection to the hub, the session page no longer says "Node offline". It now shows "No hub connection" or "Connecting", and says "Node offline" only when the hub reports that the node is offline. The new session form, node pages and settings, files, to-dos, the inbox, rules, flows, Twin, and "nothing was sent" errors make the same distinction.

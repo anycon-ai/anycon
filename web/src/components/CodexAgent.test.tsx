@@ -208,7 +208,7 @@ describe('Codex: new-session form', () => {
     rpc.handlers['session.create'] = () => summary({ id: 's1', agent: 'codex' })
     const user = userEvent.setup()
     mountForm()
-    expect(screen.queryByTestId('new-session-agent')).toBeNull() // 只有一个可用 agent
+    expect(screen.getByTestId('option-model')).not.toHaveAttribute('data-agent') // 只有一个可用 agent：没有得选
     expect(screen.getByTestId('option-mode')).toHaveAttribute('data-value', 'workspace')
     await user.type(screen.getByTestId('composer-input'), 'fix the bug')
     await user.click(screen.getByTestId('composer-send'))
@@ -226,16 +226,33 @@ describe('Codex: new-session form', () => {
   it('lets the user pick Codex among several agents and then shows Codex’s controls', async () => {
     const user = userEvent.setup()
     mountForm([mockAgent(), codexAgent()])
-    // agent 选择器是下拉：触发器上带当前 agent 的 id，选项在打开之后才有
-    expect(screen.getByTestId('new-session-agent')).toHaveAttribute('data-value', 'mock')
-    await user.click(screen.getByTestId('new-session-agent'))
-    expect(await screen.findByTestId('new-session-agent-mock')).toHaveAttribute('aria-checked', 'true')
-    await user.click(screen.getByTestId('new-session-agent-codex'))
-    expect(screen.getByTestId('new-session-agent')).toHaveAttribute('data-value', 'codex')
-    expect(screen.getByTestId('option-model')).toHaveTextContent('Codex Large')
+    // agent 和模型在同一个弹层里：触发器上带当前 agent 的 id，左边那一列在打开之后才有
+    const trigger = screen.getByTestId('option-model')
+    expect(trigger).toHaveAttribute('data-agent', 'mock')
+    await user.click(trigger)
+    expect(await screen.findByTestId('option-agent-mock')).toHaveAttribute('aria-checked', 'true')
+    await user.click(screen.getByTestId('option-agent-codex'))
+    expect(trigger).toHaveAttribute('data-agent', 'codex')
+    expect(trigger).toHaveTextContent('Codex Large')
     expect(screen.getByTestId('option-mode')).toHaveTextContent('Workspace')
-    await openThinking(user)
+    // 弹层没关，右边已经是 Codex 的模型和思考等级
+    expect(screen.getByTestId('option-agent-codex')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('option-model-codex-mini')).toBeInTheDocument()
+    expect(screen.queryByTestId('option-model-mock-small')).toBeNull()
     expect(screen.getByTestId('option-thinking-thumb')).toHaveAttribute('aria-valuemax', '3')
+  })
+
+  it('keeps what was picked for an agent when flipping to another one and back', async () => {
+    const user = userEvent.setup()
+    mountForm([mockAgent(), codexAgent()])
+    const trigger = screen.getByTestId('option-model')
+    await user.click(trigger)
+    await user.click(await screen.findByTestId('option-agent-codex'))
+    await user.click(screen.getByTestId('option-model-codex-mini'))
+    await user.click(screen.getByTestId('option-agent-mock'))
+    expect(trigger).toHaveTextContent('Mock Large')
+    await user.click(screen.getByTestId('option-agent-codex'))
+    expect(trigger).toHaveAttribute('data-value', 'codex-mini')
   })
 
   it('preselects the node’s full_access default and sends it without another confirmation', async () => {

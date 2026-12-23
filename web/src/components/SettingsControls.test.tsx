@@ -471,3 +471,78 @@ describe('SettingsControls slash commands', () => {
     expect(screen.getByText('No matching commands')).toBeInTheDocument()
   })
 })
+
+describe('SettingsControls with a choice of agents', () => {
+  const claude = mockAgent({ id: 'claude-code', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus', default: true }] })
+  const bare = mockAgent({ id: 'opencode', label: 'OpenCode', models: [], allow_custom_model: false })
+  const list = [mockAgent(), claude, bare]
+
+  function Agents({ layout, agents = list, onAgent }: { layout?: 'inline' | 'stacked'; agents?: AgentInfo[]; onAgent?: (id: string) => void }) {
+    const [id, setId] = useState(agents[0]!.id)
+    const agent = agents.find((a) => a.id === id)!
+    const [sel, setSel] = useState<Selection>(resolveDefaults(agent, []))
+    const pick = (next: string): void => {
+      onAgent?.(next)
+      setId(next)
+      setSel(resolveDefaults(agents.find((a) => a.id === next)!, []))
+    }
+    return <SettingsControls agent={agent} agents={{ list: agents, onChange: pick }} value={sel} onChange={setSel} customKey={`n:${id}`} idPrefix="option" layout={layout} />
+  }
+
+  it('lists the agents as logos next to the models, names them for screen readers, and swaps the right side in place', async () => {
+    const user = userEvent.setup()
+    render(<Agents />)
+    const trigger = screen.getByTestId('option-model')
+    expect(trigger).toHaveAccessibleName('Agent: Mock, Model: Mock Large, Thinking: high')
+    await user.click(trigger)
+    const rail = within(screen.getByRole('radiogroup', { name: 'Agent' }))
+    expect(rail.getAllByRole('radio').map((r) => r.textContent)).toEqual(['MMock', 'Claude Code', 'OpenCode'])
+    expect(rail.getByRole('radio', { name: 'Claude Code' }).querySelector('svg path')).not.toBeNull()
+
+    await user.click(rail.getByRole('radio', { name: 'Claude Code' }))
+    expect(rail.getByRole('radio', { name: 'Claude Code' })).toBeChecked()
+    expect(screen.getByTestId('option-agent-panel')).toHaveTextContent('Claude Code')
+    // 只有一个模型也列出来；它没有思考等级，滑块不在
+    expect(screen.getByTestId('option-model-opus')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByTestId('option-thinking-slider')).toBeNull()
+
+    await user.click(rail.getByRole('radio', { name: 'OpenCode' }))
+    expect(screen.getByTestId('option-agent-panel')).toHaveTextContent('does not report a model list')
+    expect(trigger).toHaveTextContent('OpenCode')
+  })
+
+  it('moves through the agents with the arrow keys without switching, and switches with Enter', async () => {
+    const user = userEvent.setup()
+    const onAgent = vi.fn()
+    render(<Agents onAgent={onAgent} />)
+    await user.click(screen.getByTestId('option-model'))
+    act(() => screen.getByTestId('option-agent-mock').focus())
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByTestId('option-agent-claude-code')).toHaveFocus()
+    expect(onAgent).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(onAgent).toHaveBeenCalledExactlyOnceWith('claude-code')
+    expect(screen.getByTestId('option-agent-claude-code')).toHaveFocus()
+  })
+
+  it('stacked: switching the agent keeps the popover open, picking a model closes it, and the slider stays in the sheet', async () => {
+    const user = userEvent.setup()
+    render(<Agents layout="stacked" />)
+    await user.click(screen.getByTestId('option-model'))
+    const popover = screen.getByTestId('option-model-popover')
+    expect(within(popover).queryByTestId('option-thinking-slider')).toBeNull()
+    await user.click(screen.getByTestId('option-agent-claude-code'))
+    expect(popover).toBeInTheDocument()
+    await user.click(screen.getByTestId('option-model-opus'))
+    expect(screen.queryByTestId('option-model-popover')).toBeNull()
+    expect(screen.getByTestId('option-model')).toHaveAttribute('data-agent', 'claude-code')
+  })
+
+  it('has no agent column when there is only one agent to pick', async () => {
+    const user = userEvent.setup()
+    render(<Agents agents={[mockAgent()]} />)
+    await user.click(screen.getByTestId('option-model'))
+    expect(screen.queryByTestId('option-agents')).toBeNull()
+    expect(screen.getByTestId('option-model')).not.toHaveAttribute('data-agent')
+  })
+})

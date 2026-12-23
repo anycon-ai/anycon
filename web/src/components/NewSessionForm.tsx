@@ -25,7 +25,7 @@ import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { cn } from '@/ui/cn'
 import { Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
-import { AgentPicker, MirrorAgentLocation } from './AgentPicker'
+import { MirrorAgentLocation } from './AgentPicker'
 import { Composer } from './Composer'
 import { NoAgentsNotice } from './AgentIssueCards'
 import { DangerousDefaultHint, optionTrigger, SettingsControls, TRUNCATE_LABEL } from './SettingsControls'
@@ -157,25 +157,22 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
         context={contextControls}
         placeholder={project ? t('composer.placeholderProject', { project }) : t('composer.placeholderScratch')}
         attachments={support ? { nodeId, accept: support.images, files: support.files, limits: support.limits, disabledReason: offline ? unreachableText(t, entry?.conn, 'composer.attachOffline') : undefined } : undefined}
-        options={(layout, ctl) => {
-          const stacked = layout === 'stacked'
-          return (
-            <SettingsControls
-              agent={agent}
-              value={selection}
-              onChange={(next, info) => {
-                setSelection(next)
-                if (info?.thinkingAdjusted && next.thinking) toast.info(t('options.thinkingAdjusted', { value: next.thinking }))
-              }}
-              dangerousForbidden={entry?.dangerousForbidden}
-              customKey={`${nodeId}:${agent.id}`}
-              idPrefix="option"
-              layout={layout}
-              onInsertCommand={ctl.insertCommand}
-              right={choices.length > 1 || !!agent.host ? <AgentPicker agents={choices} value={agent.id} onChange={setChosen} stacked={stacked} testId="new-session-agent" /> : null}
-            />
-          )
-        }}
+        options={(layout, ctl) => (
+          <SettingsControls
+            agent={agent}
+            agents={{ list: choices, onChange: setChosen }}
+            value={selection}
+            onChange={(next, info) => {
+              setSelection(next)
+              if (info?.thinkingAdjusted && next.thinking) toast.info(t('options.thinkingAdjusted', { value: next.thinking }))
+            }}
+            dangerousForbidden={entry?.dangerousForbidden}
+            customKey={`${nodeId}:${agent.id}`}
+            idPrefix="option"
+            layout={layout}
+            onInsertCommand={ctl.insertCommand}
+          />
+        )}
         onSend={async (prompt, attachments) => {
           setBusy(true)
           setCreating({ messageId: 'creating', content: prompt, attachments, createdAt: Date.now(), state: 'sending' })

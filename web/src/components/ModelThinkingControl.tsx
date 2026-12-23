@@ -1,14 +1,26 @@
 import { useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Popover, Slider } from 'radix-ui'
+import type { TFunction } from 'i18next'
 import { Check, ChevronDown, Cpu } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, Choice } from '@/protocol'
+import { agentDisplayLabel, mirrorAgentProblem } from '@/features/mirror/agent'
 import { findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
 import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
+import { AgentGlyph } from './AgentGlyph'
+import { AgentLabel, MirrorMark } from './AgentPicker'
+
+/** 还能换 agent 的地方（新建会话、派发）给的可选项。 */
+export interface AgentChoices {
+  list: readonly AgentInfo[]
+  onChange: (id: string) => void
+}
 
 export interface ModelThinkingControlProps {
   agent: AgentInfo
+  /** 给了、且有得选（两个以上，或当前是镜像 agent）时，弹层左边多一列 agent。 */
+  agents?: AgentChoices
   value: Selection
   onChange: (next: Selection, info?: { thinkingAdjusted?: boolean }) => void
   stacked: boolean
@@ -29,10 +41,19 @@ export interface ModelThinkingControlProps {
  * - 内联：一个按钮（模型名、等级），弹层上半是模型列表、下半是思考等级的分档滑块。选了模型弹层不关，
  *   下面的滑块立刻换成新模型的那组等级。
  * - 堆叠（底部弹层）：模型是撑满一行的按钮、弹层里只有模型列表（选了就关）；滑块直接铺在底部弹层里，不再套一层。
+ *
+ * 能换 agent 时（`agents`）两种布局的弹层都分成两栏：左边竖排各 agent 的 logo，右边是选中的那个的名字、模型（和滑块）。
+ * 点 logo 就换过去，弹层不关；高度固定，换来换去时左边那一列不会跟着内容跳。
  */
-export function ModelThinkingControl({ agent, value, onChange, stacked, disabled, idPrefix, triggerClassName, isPending, titleFor, customs, onCustom }: ModelThinkingControlProps) {
+export function ModelThinkingControl({ agent, agents, value, onChange, stacked, disabled, idPrefix, triggerClassName, isPending, titleFor, customs, onCustom }: ModelThinkingControlProps) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
+  const [open, setOpenState] = useState(false)
+  // 点了用不了的（镜像）agent：右边写它为什么用不了，选中的不变
+  const [peekId, setPeekId] = useState<string | null>(null)
+  const setOpen = (next: boolean): void => {
+    setOpenState(next)
+    if (!next) setPeekId(null)
+  }
   const models = agent.models ?? []
   const model = findModel(agent, value.model)
   const choices = thinkingChoices(agent, value.model)
@@ -40,7 +61,9 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
   // 只有一个模型且不允许自定义时不显示模型
   const showModels = models.length > 1 || agent.allow_custom_model === true
   const showThinking = choices.length > 0
-  if (!showModels && !showThinking) return null
+  const rail = agents && (agents.list.length > 1 || !!agent.host) ? agents : undefined
+  if (!showModels && !showThinking && !rail) return null
+  const peeked = rail?.list.find((a) => a.id === peekId && agentBlocked(a))
 
   const modelText = model?.label ?? (value.model || t('options.modelAgentDefault'))
   const thinkingText = thinking ? thinking.label || thinking.id : (value.thinking ?? t('options.thinking'))
@@ -74,33 +97,83 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
   const slider = (
     <ThinkingSlider choices={choices} value={value.thinking} onPick={pickThinking} disabled={disabled} pending={isPending('thinking')} idPrefix={idPrefix} />
   )
-  const popoverCls = 'anim-pop z-50 flex max-h-[min(25rem,var(--radix-popover-content-available-height))] w-72 max-w-[92vw] flex-col rounded-lg border border-border bg-surface shadow-pop'
+  const popoverCls = cn(
+    'anim-pop z-50 flex max-w-[92vw] rounded-lg border border-border bg-surface shadow-pop',
+    rail ? 'h-[min(27rem,var(--radix-popover-content-available-height))] w-84' : 'max-h-[min(25rem,var(--radix-popover-content-available-height))] w-72 flex-col',
+  )
+  // 弹层的内容：有左边那一列时，右边是选中 agent 的名字加原来的内容；只有一个模型也列出来，不然右边是空的
+  const popoverBody = (list: ReactNode, footer?: ReactNode): ReactNode =>
+    rail ? (
+      <>
+        <AgentRail
+          agents={rail.list}
+          value={agent.id}
+          peeked={peeked?.id}
+          idPrefix={idPrefix}
+          onPick={(id) => {
+            setPeekId(null)
+            if (id !== agent.id) rail.onChange(id)
+          }}
+          onPeek={setPeekId}
+        />
+        <div key={(peeked ?? agent).id} className="flex min-w-0 flex-1 flex-col" data-testid={`${idPrefix}-agent-panel`}>
+          <p className="flex min-w-0 shrink-0 px-3 pb-1 pt-2.5 text-xs font-medium text-fg-muted">
+            <AgentLabel agent={peeked ?? agent} />
+          </p>
+          {peeked ? (
+            <p className="px-3 py-1 text-sm text-fg-muted [overflow-wrap:anywhere]" role="status" data-testid={`${idPrefix}-agent-problem`}>
+              {agentProblem(t, peeked)}
+            </p>
+          ) : (
+            <>
+              <div className="flex min-h-0 flex-1 flex-col">{models.length > 0 || customs.length > 0 || custom ? list : <p className="px-3 py-1 text-sm text-fg-muted">{t('options.noModelList')}</p>}</div>
+              {footer}
+            </>
+          )}
+        </div>
+      </>
+    ) : (
+      <>
+        {list}
+        {footer}
+      </>
+    )
+  // 触发按钮上的 agent：logo（镜像的带标记）；还没有模型可写时，按钮上的字是 agent 的名字
+  const agentMark = rail ? (
+    <>
+      <AgentGlyph agent={agent.id} size="sm" className="text-current" />
+      {agent.host && !stacked ? <MirrorMark /> : null}
+    </>
+  ) : null
+  const agentLabel = agentDisplayLabel(agent)
+  const agentName = rail ? [`${t('options.agent')}: ${agentLabel}`, ...(agent.host ? [t('mirror.kind')] : [])] : []
 
   if (stacked) {
     return (
       <>
-        {showModels ? (
+        {showModels || rail ? (
           <div className="space-y-1">
-            <p className="text-xs font-medium text-fg-subtle">{t('options.model')}</p>
+            <p className="text-xs font-medium text-fg-subtle">{rail ? t('options.agentAndModel') : t('options.model')}</p>
             <Popover.Root open={open} onOpenChange={setOpen}>
               <Popover.Trigger asChild>
-                <button type="button" disabled={disabled} title={titleFor('model')} className={cn(triggerClassName, isPending('model') && 'text-fg-subtle')} data-testid={`${idPrefix}-model`} data-value={value.model} data-pending={isPending('model') || undefined} aria-label={[`${t('options.model')}: ${modelText}`, ...(model?.tags ?? [])].join(', ')}>
-                  <Cpu className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
-                  <span className="flex-1 truncate text-left">{modelText}</span>
+                <button type="button" disabled={disabled} title={titleFor('model')} className={cn(triggerClassName, isPending('model') && 'text-fg-subtle')} data-testid={`${idPrefix}-model`} data-value={value.model} data-agent={rail ? agent.id : undefined} data-pending={isPending('model') || undefined} aria-label={[...agentName, `${t('options.model')}: ${modelText}`, ...(model?.tags ?? [])].join(', ')}>
+                  {agentMark ?? <Cpu className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />}
+                  {rail ? <AgentLabel agent={agent} /> : null}
+                  <span className={cn('min-w-0 flex-1 truncate text-left', rail && 'text-fg-muted')}>{modelText}</span>
                   <Tags tags={model?.tags} />
                   <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
                 </button>
               </Popover.Trigger>
               <Popover.Portal>
-                <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label={t('options.model')} className={popoverCls} data-testid={`${idPrefix}-model-popover`}>
-                  {modelList(() => setOpen(false))}
+                <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label={rail ? t('options.agentAndModel') : t('options.model')} className={popoverCls} data-testid={`${idPrefix}-model-popover`}>
+                  {popoverBody(modelList(() => setOpen(false)))}
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
           </div>
         ) : null}
         {showThinking ? (
-          <div className="space-y-1 pb-3" title={titleFor('thinking')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined}>
+          <div key={agent.id} className="space-y-1 pb-3" title={titleFor('thinking')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined}>
             {slider}
           </div>
         ) : null}
@@ -110,28 +183,30 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
 
   // 按钮上的两段文字各自标排队中的浅色；悬停说明哪一段排队都给（离线时两者都是离线说明）
   const title = titleFor(isPending('thinking') ? 'thinking' : 'model')
-  const label = [...(showModels ? [`${t('options.model')}: ${modelText}`, ...(model?.tags ?? [])] : []), ...(showThinking ? [`${t('options.thinking')}: ${thinkingText}`] : [])].join(', ')
+  const label = [...agentName, ...(showModels || rail ? [`${t('options.model')}: ${modelText}`, ...(model?.tags ?? [])] : []), ...(showThinking ? [`${t('options.thinking')}: ${thinkingText}`] : [])].join(', ')
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
         <button
           type="button"
           disabled={disabled}
-          title={title}
+          title={title ?? (rail ? agentLabel : undefined)}
           className={triggerClassName}
-          data-testid={showModels ? `${idPrefix}-model` : `${idPrefix}-thinking-trigger`}
-          data-value={showModels ? value.model : undefined}
+          data-testid={showModels || rail ? `${idPrefix}-model` : `${idPrefix}-thinking-trigger`}
+          data-value={showModels || rail ? value.model : undefined}
+          data-agent={rail ? agent.id : undefined}
           data-pending={(showModels && isPending('model')) || undefined}
           aria-label={label}
         >
-          {showModels ? (
+          {agentMark}
+          {showModels || rail ? (
             <>
-              <span className={cn('truncate', isPending('model') && 'text-fg-subtle')}>{modelText}</span>
+              <span className={cn('truncate', isPending('model') && 'text-fg-subtle')}>{rail && !value.model ? agentLabel : modelText}</span>
               <Tags tags={model?.tags} />
             </>
           ) : null}
           {showThinking ? (
-            <span className={cn('shrink-0', showModels && 'ml-0.5', isPending('thinking') && 'text-fg-subtle')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined} data-max={thinkingAtMax || undefined}>
+            <span className={cn('shrink-0', (showModels || rail) && 'ml-0.5', isPending('thinking') && 'text-fg-subtle')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined} data-max={thinkingAtMax || undefined}>
               {thinkingText}
             </span>
           ) : null}
@@ -139,16 +214,76 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} collisionPadding={8} aria-label={showModels && showThinking ? t('options.modelAndThinking') : showModels ? t('options.model') : t('options.thinking')} className={popoverCls} data-testid={`${idPrefix}-model-popover`}>
-          {showModels ? modelList() : null}
-          {showThinking ? (
-            <div className={cn('shrink-0 px-3 pb-3 pt-2.5', showModels && 'border-t border-border')}>
-              {slider}
-            </div>
-          ) : null}
+        <Popover.Content align="end" sideOffset={6} collisionPadding={8} aria-label={rail ? t('options.agentAndModel') : showModels && showThinking ? t('options.modelAndThinking') : showModels ? t('options.model') : t('options.thinking')} className={popoverCls} data-testid={`${idPrefix}-model-popover`}>
+          {popoverBody(
+            showModels || rail ? modelList() : null,
+            showThinking ? <div className={cn('shrink-0 px-3 pb-3 pt-2.5', (showModels || rail) && 'border-t border-border')}>{slider}</div> : null,
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+  )
+}
+
+/** 列在里面但选不了的 agent（镜像 agent 的节点离线、连接被撤之类）。 */
+function agentBlocked(agent: AgentInfo): boolean {
+  return agent.status !== 'ready' || !agent.enabled
+}
+
+function agentProblem(t: TFunction, agent: AgentInfo): string {
+  return (agent.host ? mirrorAgentProblem(t, agent) : undefined) ?? t('agent.status.disabled')
+}
+
+/** 单选组里的方向键：上下键、Home / End 在项之间移动焦点，空格 / 回车才选中。 */
+function moveRadioFocus(e: KeyboardEvent<HTMLElement>): void {
+  const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')]
+  const i = items.findIndex((el) => el === document.activeElement)
+  const next = e.key === 'ArrowDown' ? (i + 1) % items.length : e.key === 'ArrowUp' ? (i - 1 + items.length) % items.length : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : -1
+  if (next < 0 || items.length === 0) return
+  e.preventDefault()
+  items[next]?.focus()
+}
+
+/**
+ * 弹层左边竖排的 agent：只有 logo，名字在悬停提示和读屏文字里，选中的那个的名字写在右边最上面。
+ * 用不了的置灰但还能点：触屏没有悬停提示，点了由右边写原因（`onPeek`）。
+ */
+function AgentRail({ agents, value, peeked, idPrefix, onPick, onPeek }: { agents: readonly AgentInfo[]; value: string; peeked: string | undefined; idPrefix: string; onPick: (id: string) => void; onPeek: (id: string) => void }) {
+  const { t } = useTranslation()
+  return (
+    <div role="radiogroup" aria-label={t('options.agent')} aria-orientation="vertical" onKeyDown={moveRadioFocus} className="scroll-thin flex shrink-0 flex-col gap-1 overflow-y-auto rounded-l-[inherit] border-r border-border bg-bg-subtle p-1.5" data-testid={`${idPrefix}-agents`}>
+      {agents.map((agent) => {
+        const checked = agent.id === value
+        const blocked = agentBlocked(agent)
+        const name = agentDisplayLabel(agent)
+        const problem = blocked ? agentProblem(t, agent) : undefined
+        return (
+          <button
+            key={agent.id}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            aria-disabled={blocked || undefined}
+            tabIndex={checked ? 0 : -1}
+            title={[name, ...(agent.host ? [t('mirror.kind')] : []), ...(problem ? [problem] : [])].join(' · ')}
+            className={cn(
+              'relative grid size-9 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg focus-visible:-outline-offset-2 pointer-coarse:size-11 forced-colors:focus-visible:outline-[Highlight]',
+              checked && 'bg-accent-subtle text-accent-text hover:bg-accent-subtle hover:text-accent-text',
+              agent.id === peeked && 'bg-bg-hover',
+            )}
+            data-testid={`${idPrefix}-agent-${agent.id}`}
+            onClick={() => (blocked ? onPeek(agent.id) : onPick(agent.id))}
+          >
+            {/* 选中不只靠底色：左边一条强调色，强制颜色模式下也在 */}
+            {checked ? <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-accent forced-colors:bg-[Highlight]" aria-hidden /> : null}
+            <AgentGlyph agent={agent.id} size="lg" className={cn('text-current', blocked && 'opacity-50')} />
+            <span className="sr-only">{name}</span>
+            {agent.host ? <MirrorMark className="absolute bottom-0.5 right-0.5 rounded-sm bg-surface p-px" /> : null}
+            {problem ? <span className="sr-only">{problem}</span> : null}
+          </button>
+        )
+      })}
+    </div>
   )
 }
 
@@ -168,14 +303,6 @@ function ModelList({ agent, value, customs, idPrefix, onPick, onCustom }: { agen
   const models = agent.models ?? []
   const ids = [...models.map((m) => m.id), ...customs]
   const tabbable = ids.includes(value) ? value : ids[0]
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')]
-    const i = items.findIndex((el) => el === document.activeElement)
-    const next = e.key === 'ArrowDown' ? (i + 1) % items.length : e.key === 'ArrowUp' ? (i - 1 + items.length) % items.length : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : -1
-    if (next < 0 || items.length === 0) return
-    e.preventDefault()
-    items[next]?.focus()
-  }
   const row = (id: string, body: ReactNode) => {
     const checked = id === value
     return (
@@ -187,7 +314,7 @@ function ModelList({ agent, value, customs, idPrefix, onPick, onCustom }: { agen
   }
   return (
     <div className="scroll-thin min-h-0 overflow-y-auto p-1">
-      <div role="radiogroup" aria-label={t('options.model')} onKeyDown={onKeyDown}>
+      <div role="radiogroup" aria-label={t('options.model')} onKeyDown={moveRadioFocus}>
         {models.map((m) =>
           row(
             m.id,

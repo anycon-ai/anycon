@@ -364,7 +364,7 @@ describe('Composer', () => {
         onSend={() => {}}
         attachments={{ nodeId: 'n', accept: ['image/png'] }}
         context={<span data-testid="ctx">project</span>}
-        options={(layout, ctl) => <SettingsControls agent={agent} value={resolveDefaults(agent, [])} onChange={() => {}} customKey="n:mock" idPrefix="option" layout={layout} onInsertCommand={ctl.insertCommand} right={<span data-testid="agent-picker">agent</span>} />}
+        options={(layout, ctl) => <SettingsControls agent={agent} value={resolveDefaults(agent, [])} onChange={() => {}} customKey="n:mock" idPrefix="option" layout={layout} onInsertCommand={ctl.insertCommand} />}
       />,
     )
     const box = screen.getByTestId('composer-box')
@@ -380,7 +380,7 @@ describe('Composer', () => {
     expect(screen.getByTestId('composer-context')).toContainElement(screen.getByTestId('ctx'))
     expect(start).toContainElement(screen.getByTestId('option-commands'))
     expect(end.lastElementChild).toBe(screen.getByTestId('composer-send'))
-    expect(end).toContainElement(screen.getByTestId('agent-picker'))
+    expect(end).toContainElement(screen.getByTestId('option-model'))
   })
 
   it('wide without options (or options not ready yet): the card lays out + and Send itself', () => {

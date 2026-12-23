@@ -114,6 +114,14 @@ describe('what is needed before it can be sent', () => {
   })
 })
 
+/** 换 agent：和模型在同一个弹层里，点左边那一列；选完收起弹层。 */
+async function pickAgent(user: ReturnType<typeof userEvent.setup>, id: string): Promise<void> {
+  await user.click(screen.getByTestId('dispatch-model'))
+  await user.click(await screen.findByTestId(`dispatch-agent-${id}`))
+  expect(screen.getByTestId('dispatch-model')).toHaveAttribute('data-agent', id)
+  await user.keyboard('{Escape}')
+}
+
 describe('“no push, no pull request”', () => {
   it('is ticked by default and sent as true for an agent that declares the option; the generic options do not show it twice', async () => {
     const user = userEvent.setup()
@@ -150,7 +158,7 @@ describe('“no push, no pull request”', () => {
     setup([mockAgent(), claude()])
     render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={vi.fn()} />)
     expect(screen.getByTestId('dispatch-no-push-warning')).toBeInTheDocument()
-    await chooseOption(user, screen.getByTestId('dispatch-agent'), 'claude')
+    await pickAgent(user, 'claude')
     expect(screen.queryByTestId('dispatch-no-push-warning')).toBeNull()
     expect(screen.getByTestId('dispatch-send')).toBeEnabled()
   })
@@ -239,9 +247,9 @@ describe('sending', () => {
     await user.click(screen.getByTestId('dispatch-send'))
     expect(await screen.findByTestId('dispatch-error')).toHaveTextContent(/safe to try again|will not start a second/i)
     // 换了 agent：参数变了，新的 message_id
-    await chooseOption(user, screen.getByTestId('dispatch-agent'), 'mock')
+    await pickAgent(user, 'mock')
     await user.click(screen.getByTestId('dispatch-no-push'))
-    await chooseOption(user, screen.getByTestId('dispatch-agent'), 'claude')
+    await pickAgent(user, 'claude')
     await user.click(screen.getByTestId('dispatch-no-push')) // 回到第一次的参数
     await user.click(screen.getByTestId('dispatch-send'))
     await waitFor(() => expect(dispatchCalls()).toHaveLength(2))
@@ -463,9 +471,10 @@ it('offers mirror choices for dispatch and switches to the mirror modes when sel
   const mirror = mirroredAgent()
   setup([claude(), mirror, mirroredAgent({ id: 'offline', status: 'error', issue: { code: 'host_offline', message: 'offline' } })])
   render(<DispatchDialog item={item({ project: 'plain' })} open onOpenChange={vi.fn()} />)
-  await user.click(screen.getByTestId('dispatch-agent'))
+  await user.click(screen.getByTestId('dispatch-model'))
   expect(screen.getByTestId('dispatch-agent-offline')).toHaveAttribute('aria-disabled', 'true')
   await user.click(screen.getByTestId(`dispatch-agent-${mirror.id}`))
+  await user.keyboard('{Escape}')
   expect(screen.getByTestId('mirror-agent-location')).toHaveTextContent('runs on Builder')
   await user.click(screen.getByTestId('dispatch-mode'))
   expect(screen.getByTestId('dispatch-mode-accept_edits')).toHaveTextContent('Accept edits automatically')
@@ -474,4 +483,13 @@ it('offers mirror choices for dispatch and switches to the mirror modes when sel
   await user.click(screen.getByTestId('dispatch-no-push'))
   await user.click(screen.getByTestId('dispatch-send'))
   await waitFor(() => expect(dispatchCalls()[0]).toMatchObject({ agent: mirror.id, no_push: false, settings: { mode: 'accept_edits' } }))
+})
+
+it('with nothing usable but listed mirror agents: lists them with the reason instead of a model picker', async () => {
+  const user = userEvent.setup()
+  setup([mirroredAgent({ id: 'offline', status: 'error', issue: { code: 'host_offline', message: 'offline' } })])
+  render(<DispatchDialog item={item({ project: 'plain' })} open onOpenChange={vi.fn()} />)
+  expect(screen.queryByTestId('dispatch-model')).toBeNull()
+  await user.click(screen.getByTestId('dispatch-agent'))
+  expect(screen.getByTestId('dispatch-agent-offline')).toHaveTextContent('The node hosting this agent is offline.')
 })

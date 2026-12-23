@@ -9,16 +9,23 @@ import { AgentGlyph } from './AgentGlyph'
 import { optionTrigger } from './SettingsControls'
 
 export function AgentLabel({ agent }: { agent: AgentInfo }) {
-  const { t } = useTranslation()
   if (!agent.host) return <span className="min-w-0 truncate">{agent.label}</span>
   const label = agentDisplayLabel(agent)
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <span className="min-w-0 truncate" title={label}>{label}</span>
-      <span title={t('mirror.kind')} className="shrink-0 text-accent-text">
-        <Copy className="size-3" aria-hidden />
-        <span className="sr-only">{t('mirror.kind')}</span>
-      </span>
+      <MirrorMark />
+    </span>
+  )
+}
+
+/** 「镜像」标记：这个 agent 跑在别的节点上。 */
+export function MirrorMark({ className }: { className?: string }) {
+  const { t } = useTranslation()
+  return (
+    <span title={t('mirror.kind')} className={cn('shrink-0 text-accent-text', className)}>
+      <Copy className="size-3" aria-hidden />
+      <span className="sr-only">{t('mirror.kind')}</span>
     </span>
   )
 }
@@ -29,6 +36,7 @@ export function MirrorAgentLocation({ agent }: { agent: AgentInfo }) {
   return <p className="mb-1 text-xs text-fg-muted [overflow-wrap:anywhere]" data-testid="mirror-agent-location">{t('mirror.location', { name: cleanHintText(agent.host.name) || agent.host.node_id })}</p>
 }
 
+/** 只选 agent 的下拉（流程的角色）。模型和思考等级要一起选的地方（新建会话、派发）用 `ModelThinkingControl` 的 `agents`。 */
 export function AgentPicker({ agents, value, onChange, stacked, testId, disabled, label }: {
   agents: readonly AgentInfo[]
   value: string

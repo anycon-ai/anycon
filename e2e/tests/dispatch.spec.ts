@@ -24,7 +24,7 @@ import {
   TURN_TIMEOUT,
   pairNewBrowser,
   type PairedBrowser,
-  chooseOption,
+  chooseDispatchAgent,
 } from '../helpers/ui.js'
 
 interface DaemonTodo {
@@ -116,8 +116,7 @@ test.describe.serial('让 agent 处理', () => {
     await expect(page.getByTestId('dispatch-dialog')).toBeVisible()
 
     // 有别的 agent（比如本机装了 Claude Code）时选 mock
-    if ((await page.getByTestId('dispatch-agent').count()) > 0)
-      await chooseOption(page.getByTestId('dispatch-agent'), 'mock')
+    await chooseDispatchAgent(page, 'mock')
     // mock agent 声明了 `no_push`：缺省勾着，没有「这个 agent 挡不住 push」的说明；取消勾选之后写明会让 agent 能 push
     await expect(page.getByTestId('dispatch-no-push')).toBeChecked()
     await expect(page.getByTestId('dispatch-no-push-warning')).toHaveCount(0)

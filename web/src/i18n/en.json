@@ -2217,6 +2217,8 @@
     "model": "Model",
     "thinking": "Thinking",
     "modelAndThinking": "Model and thinking",
+    "agentAndModel": "Agent and model",
+    "noModelList": "This agent does not report a model list. It uses its own default.",
     "mode": "Permission mode",
     "more": "More",
     "moreChanged": "More, {{count}} changed",

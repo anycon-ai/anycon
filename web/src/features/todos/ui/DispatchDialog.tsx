@@ -248,24 +248,13 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           </p>
         ) : null}
 
-        {hasMirror ? <AgentPicker agents={choices} value={agent?.id ?? ''} onChange={setAgentId} stacked testId="dispatch-agent" disabled={busy} /> : agents.length > 1 ? (
-          <label className="block space-y-1 font-medium">
-            {t('options.agent')}
-            <Select value={agent?.id ?? ''} onValueChange={setAgentId} data-testid="dispatch-agent">
-              {agents.map((a) => (
-                <SelectOption key={a.id} value={a.id}>
-                  {cleanHintText(a.label) || a.id}
-                </SelectOption>
-              ))}
-            </Select>
-          </label>
-        ) : null}
-
+        {/* 没有一个能用、但列着镜像 agent：没有可选的模型，只列出它们各自为什么用不了 */}
+        {!agent && hasMirror ? <AgentPicker agents={choices} value="" onChange={setAgentId} stacked testId="dispatch-agent" disabled={busy} /> : null}
         {agent ? <MirrorAgentLocation agent={agent} /> : null}
         {controlAgent && selection ? (
           <div data-testid="dispatch-settings">
             {dangerousDefault ? <DangerousDefaultHint agent={controlAgent} mode={dangerousDefault} /> : null}
-            <SettingsControls agent={controlAgent} value={selection} onChange={setSelection} dangerousForbidden={entry?.dangerousForbidden} customKey={`${nodeId}:${controlAgent.id}`} idPrefix="dispatch" layout="stacked" />
+            <SettingsControls agent={controlAgent} agents={{ list: choices, onChange: setAgentId }} disabled={busy} value={selection} onChange={setSelection} dangerousForbidden={entry?.dangerousForbidden} customKey={`${nodeId}:${controlAgent.id}`} idPrefix="dispatch" layout="stacked" />
           </div>
         ) : null}
 

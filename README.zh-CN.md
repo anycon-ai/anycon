@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://anycon.ai/zh/"><img src="docs/assets/readme/zh/banner.webp" width="100%" alt="Anycon — 开发机留在家里，出门带台轻薄本。用浏览器操作 Claude Code 和 Codex，无需 VPN。"></a>
+  <a href="https://anycon.ai/zh/"><img src="docs/assets/readme/zh/banner.webp" width="100%" alt="在手机浏览器中打开 Anycon，远程控制运行在 Mac mini 和 Windows 笔记本上的多个 Agent。"></a>
 </h1>
 
 **开发机留在家里，出门带台轻薄本。** 让 Claude Code、Codex 或[其他编程 agent](#支持的-agent) 在你的 Mac mini、工作站或服务器上改代码、跑测试。轻薄本打开浏览器就能派任务、看改动、预览网页，路上换手机也能批准命令。无需 VPN。

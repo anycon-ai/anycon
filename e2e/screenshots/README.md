@@ -8,7 +8,7 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `banner.webp` | 首屏横幅，叠放流程、审批和代码改动界面 |
+| `banner.webp` | 首屏横幅，手机通过 Anycon 同时连接 Mac mini 和 Windows 笔记本，主机配图来自本目录的 `mac-mini.webp` 和 `windows.webp` |
 | `mobile.webp` | 手机三联图，展示 Twin 分拣、待处理和改动 |
 | `flow.webp` | CSV 导出示例，展示计划审批、实现、审查、返工和验收 |
 | `machines.webp` | 远程检查示意图，左侧用官网的改动界面，右侧的 Linux 终端为示例输出 |

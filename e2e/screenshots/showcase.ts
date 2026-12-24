@@ -15,6 +15,13 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const logo =
   'data:image/svg+xml;base64,' + readFileSync(join(root, 'web/public/logo.svg')).toString('base64')
 
+function hardware(name: string) {
+  return (
+    'data:image/webp;base64,' +
+    readFileSync(new URL(`./${name}.webp`, import.meta.url)).toString('base64')
+  )
+}
+
 // 官网的演示用 data-win 标注每个元素的显示时段（秒），同一个元素可以有多段。
 async function screen(page: Page, scene: string, time: number, dark = false) {
   const panel = page.locator('#demo-panel-' + scene)
@@ -77,7 +84,6 @@ async function screens(page: Page, lang: Lang) {
     inbox: await screen(page, 'twin', 20),
     approval: await screen(page, 'approvals', 5.15),
     changes: await screen(page, 'changes', 4),
-    dark: await screen(page, 'changes', 4, true),
   }
 }
 
@@ -118,29 +124,47 @@ const css = `
     box-shadow:0 40px #41434c
   }
   .phone::after { left:auto; right:-3px; top:29%; height:14%; box-shadow:none; transform:rotate(180deg) }
-  .desktop { --radius:23px; --edge:8px; width:628px; left:583px; top:95px }
-  .front { left:538px; top:185px }
-  .back { right:44px; top:210px }
+  .front { --radius:39px; --edge:7px; width:256px; left:530px; top:48px }
+  .front .glass { background:#f6f7fa; border:var(--edge) solid #090a0e; padding:0 }
+  .front .glass img { border-bottom-left-radius:0; border-bottom-right-radius:0 }
+  .address { display:flex; align-items:center; justify-content:space-between; margin:6px 10px 0; padding:0 10px;
+    height:30px; background:white; box-shadow:0 1px 5px #18275025; border-radius:12px; font-size:12px; font-weight:500 }
+  .address svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+  .front .glass::after { content:''; display:block; width:82px; height:3px; margin:10px auto 5px; background:#111; border-radius:2px }
+  .connections { position:absolute; left:780px; top:148px }
+  .node { position:absolute; left:915px; width:302px; text-align:center; font-size:24px; font-weight:650; letter-spacing:-.6px }
+  .node img { display:block; margin:0 auto 14px; filter:drop-shadow(0 15px 12px #20326530) }
+  .node::after { content:''; display:inline-block; width:11px; height:11px; margin:0 0 3px 12px;
+    background:#0cb57a; border-radius:50%; box-shadow:0 0 0 5px #0cb57a20 }
   .trio { display:flex; justify-content:center; align-items:center; gap:72px; height:100% }
   .trio .phone { position:relative; --radius:46px; --edge:8px; width:321px }
   .trio .phone::before { box-shadow:0 62px #41434c }
 `
 
-function device(src: string, classes: string) {
-  return `<div class="device ${classes}"><div class="glass"><img src="${src}"></div></div>`
+function device(src: string, classes: string, toolbar = '') {
+  return `<div class="device ${classes}"><div class="glass"><img src="${src}">${toolbar}</div></div>`
 }
 
-function banner(shots: Awaited<ReturnType<typeof screens>>, lang: Lang) {
+function banner(approval: string, lang: Lang) {
   const zh = lang === 'zh'
+  const address = `<div class="address">
+    <svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="8" rx="2"/><path d="M3 14h14M3 17h14"/></svg>
+    hub.anycon.ai
+    <svg viewBox="0 0 20 20"><path d="M10 4a7 7 0 1 0 7 7M7 1l3 3-3 3"/></svg>
+  </div>`
   return `<div class="copy">
     <header><img src="${logo}">Anycon</header>
-    <h1>${zh ? '开发机留在家里。<br><b>出门带台轻薄本。</b>' : 'Agents at home.<br><b>Code anywhere.</b>'}</h1>
-    <p>${zh ? 'Claude Code 和 Codex 在你的主机上运行。<br>用浏览器看改动、批命令，无需 VPN。' : 'Run Claude Code or Codex on your machine.<br>Work from a laptop or phone. No VPN required.'}</p>
+    <h1>${zh ? '远程控制<br><b>多个 Agent</b>' : 'Control multiple<br><b>agents remotely</b>'}</h1>
+    <p>${zh ? '在多台电脑上运行 Claude Code 和 Codex。<br>用手机浏览器看改动、批命令，无需 VPN。' : 'Run Claude Code and Codex across machines.<br>Use your phone’s browser. No VPN required.'}</p>
     <footer><strong>anycon.ai</strong><i></i>${zh ? '开源 · 可自建' : 'Open source · Self-hostable'}</footer>
   </div>
-  ${device(shots.desktop, 'desktop')}
-  ${device(shots.approval, 'phone front')}
-  ${device(shots.dark, 'phone back')}`
+  <svg class="connections" width="180" height="300" fill="none" stroke="#6076ee" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 8">
+    <path d="M0 118C86 118 76 8 166 8"/>
+    <path d="M0 172C78 172 66 268 149 268"/>
+  </svg>
+  <div class="node" style="top:66px"><img width="242" src="${hardware('mac-mini')}">Mac mini</div>
+  <div class="node" style="top:310px"><img width="292" src="${hardware('windows')}">Windows</div>
+  ${device(approval, 'phone front', address)}`
 }
 
 // 流程示意与右侧官网的 CSV 示例对应。返工箭头只在实现和审查之间。
@@ -246,7 +270,7 @@ async function render(page: Page, lang: Lang, name: string, height: number, body
     const front = document.querySelector('.front')?.getBoundingClientRect()
     if (copy && front && front.left - copy.right < 32) throw new Error('Banner text too wide')
     for (const el of document.querySelectorAll(
-      '.device, .flow, .run, .label, .server, .transfer',
+      '.device, .node, .flow, .run, .label, .server, .transfer',
     )) {
       const rect = el.getBoundingClientRect()
       if (
@@ -276,7 +300,7 @@ try {
     const shots = await screens(source, lang)
     await source.close()
     const page = await browser.newPage({ deviceScaleFactor: 2 })
-    await render(page, lang, 'banner', 640, banner(shots, lang))
+    await render(page, lang, 'banner', 640, banner(shots.approval, lang))
     await render(page, lang, 'flow', 596, flow(shots.desktop, lang === 'zh'))
     await render(page, lang, 'machines', 530, machines(shots.project, lang === 'zh'))
     const phones = [shots.twin, shots.inbox, shots.changes]

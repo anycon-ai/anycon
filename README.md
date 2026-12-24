@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://anycon.ai/"><img src="docs/assets/readme/en/banner.webp" width="100%" alt="Anycon — Leave your dev machine at home. Use Claude Code or Codex from a laptop or phone without a VPN."></a>
+  <a href="https://anycon.ai/"><img src="docs/assets/readme/en/banner.webp" width="100%" alt="Use Anycon in your phone’s browser to remotely control multiple coding agents running on a Mac mini and a Windows laptop."></a>
 </h1>
 
 **Leave your dev machine at home. Take any laptop.** Run Claude Code, Codex, or [another coding agent](#supported-agents) on your Mac mini, workstation, or server. Open a browser to start a task, review the diff, and preview the running app. Switch to your phone to approve a command. No VPN required.

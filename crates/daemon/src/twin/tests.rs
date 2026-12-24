@@ -1345,7 +1345,8 @@ async fn done_closes_a_copy_of_an_auto_close_template_and_records_why() {
     assert_eq!((now.state, now.handler), (TodoState::Done, TodoHandler::Me));
     assert!(now.closed_ms.is_some());
     let events = history_of(&td, &copy.id).await;
-    let by = TodoActor { kind: TodoSourceKind::Repeat, id: Some(template.id.clone()), device_id: None };
+    let by =
+        TodoActor { kind: TodoSourceKind::Repeat, id: Some(template.id.clone()), device_id: None, session_id: None };
     assert!(events.contains(&TodoEventData::State { from: TodoState::Open, to: TodoState::Done, by }), "{events:?}");
     assert!(events.iter().any(|e| matches!(e, TodoEventData::HandedBack { done: true, .. })));
     assert!(events.iter().any(|e| matches!(e, TodoEventData::TwinDecision { action: TwinAction::Done, .. })));
@@ -2094,7 +2095,7 @@ async fn event(td: &TestDaemon, todo: &str, at: u64, data: TodoEventData) {
     td.ctx.store.todo_event_append(todo, at, data).await.unwrap();
 }
 fn by_human() -> TodoActor {
-    TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None }
+    TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None, session_id: None }
 }
 fn state_event(to: TodoState) -> TodoEventData {
     TodoEventData::State { from: TodoState::Open, to, by: by_human() }
@@ -2429,7 +2430,7 @@ async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
         dispatches: 0,
         worktree: None,
         last_seq: 0,
-        started_by: TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None },
+        started_by: TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None, session_id: None },
         started_ms: 1,
         finished_ms: None,
     };

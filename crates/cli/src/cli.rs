@@ -197,6 +197,10 @@ pub enum FlowCmd {
     /// Remove a saved flow
     Rm { id: String },
     /// Start a flow run on a to-do
+    ///
+    /// An agent in an anycon session can run this when the person in that session asked for it: the node accepts it
+    /// only while a turn that a person's message started is in progress, and records it as theirs through that
+    /// session.
     Run(FlowRunArgs),
     /// List recent flow runs
     Runs {
@@ -519,8 +523,11 @@ pub enum TodoCmd {
         id: String,
     },
     /// Hand an item to an agent: opens a session for it (in a new git worktree when the project allows it), links the
-    /// session to the item and keeps the item's state in step with the session. Not available inside an anycon agent
-    /// session
+    /// session to the item and keeps the item's state in step with the session.
+    ///
+    /// An agent in an anycon session can run this when the person in that session asked for it: the node accepts it
+    /// only while a turn that a person's message started is in progress, records it as theirs through that session,
+    /// and refuses agent modes that skip approvals.
     Run(TodoRunArgs),
     /// Create one copy of a repeating item right now, as if its time had come. The schedule is not changed. Not
     /// available inside an anycon agent session

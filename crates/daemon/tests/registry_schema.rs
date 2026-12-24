@@ -692,6 +692,7 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
             kind: anycon_protocol::TodoSourceKind::Local,
             id: None,
             device_id: None,
+            session_id: None,
         }),
         started_ms: 7,
         finished_ms: None,

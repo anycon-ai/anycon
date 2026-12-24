@@ -2042,6 +2042,65 @@ pub(crate) fn refuse_inside_agent_session(command: &str) -> Result<()> {
     Ok(())
 }
 
+/// 在 anycon 拉起的 agent 里运行 `todo run` / `flow run`：这是替用户做的，请求里要带上这个会话的 id，节点据此检查
+/// 这一轮是不是人发消息开的（docs/spec/daemon.md § 22.9）。不在 agent 里 → `None`，照常是人敲的命令。
+/// 环境里没有 `ANYCON_SESSION_ID`（一个进程服务所有会话的 ACP agent，daemon.md § 5.5）就说不出是哪个会话，拒绝。
+/// 和别的 `ANYCON_AGENT` 判断一样是**护栏，不是安全边界**。
+pub(crate) fn session_acting_for_user(command: &str) -> Result<Option<String>> {
+    if !crate::mcp::started_inside_a_session() {
+        return Ok(None);
+    }
+    let var = anycon_daemon::env::SESSION_ID_ENV;
+    match std::env::var(var).ok().filter(|s| !s.is_empty()) {
+        Some(id) => Ok(Some(id)),
+        None => Err(CliError::denied(
+            "forbidden",
+            format!(
+                "`anycon {command}` inside an anycon agent session needs {var} to tell which session is asking, and \
+                 it is not set (agents that serve all their sessions from one process do not get it). Tell the user, \
+                 who can run it from their own terminal or the web UI"
+            ),
+        )),
+    }
+}
+
+/// 节点要认 `origin_session`（`capabilities.dispatch_from_session`）：旧 daemon 会忽略这个参数，不做检查就执行。
+pub(crate) fn require_dispatch_from_session(info: &NodeInfo, command: &str) -> Result<()> {
+    if info.capabilities.dispatch_from_session {
+        return Ok(());
+    }
+    Err(CliError::denied(
+        "forbidden",
+        format!(
+            "`anycon {command}` inside an anycon agent session needs a node that advertises \
+             capabilities.dispatch_from_session; this node's daemon is older. Update the daemon, or tell the user to \
+             run it from their own terminal"
+        ),
+    ))
+}
+
+/// 节点因为 `origin_session` 拒绝了 `todo.dispatch` / `flow.start`（§ 22.9）：写明原因。读这句话的是会话里的 agent，
+/// 所以也写明接下来该怎么办。
+pub(crate) fn friendly_on_behalf(e: CliError, command: &str) -> CliError {
+    if e.code != "forbidden" {
+        return e;
+    }
+    let why = match e.reason.as_deref() {
+        Some("not_found") => "the node does not have the session this command runs in",
+        Some("unattended") => "this session was started by a flow run or by the twin, so no person is in it",
+        Some("turn") => "the current turn of this session was not started by a message from a person",
+        _ => return e,
+    };
+    CliError::new(
+        e.exit,
+        e.code,
+        format!(
+            "`anycon {command}` was refused: {why}. From inside a session, anycon starts work only when the person \
+             in that session asked for it. Tell the user, who can run it from their own terminal or the web UI"
+        ),
+    )
+}
+
 fn config_write_allowed(what: &str) -> Result<()> {
     refuse_inside_agent_session(&format!("config {what}"))
 }

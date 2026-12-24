@@ -2987,6 +2987,11 @@ export interface TodoActor {
    */
   id?: string | null;
   kind: TodoSourceKind;
+  /**
+   * 这件事是这个会话里的 agent 替人做的（docs/spec/daemon.md § 22.9）：`kind` / `device_id` 是开那一轮的人，
+   * 不是 agent。旧 daemon 没有这个字段。
+   */
+  session_id?: string | null;
 }
 /**
  * 执行失败的原因（§ 30.5）。
@@ -3367,6 +3372,11 @@ export interface FlowStartParams {
    */
   flow_id: string;
   limits?: FlowStartLimits | null;
+  /**
+   * 这次运行是哪个会话里的 agent 替用户开始的，含义和检查同 `todo.dispatch` 的 `origin_session`
+   * （docs/spec/daemon.md § 22.9）。anycon 拉起的 agent 里运行的 `anycon flow run` 总是带。
+   */
+  origin_session?: string | null;
   /**
    * 缺省用这一项的项目。
    */
@@ -4662,6 +4672,12 @@ export interface NodeCapabilities {
    * 支持本地直连（ADR-80）。旧 daemon 没有这个字段，读作 false。
    */
   direct?: boolean;
+  /**
+   * `todo.dispatch` 和 `flow.start` 认 `origin_session`：会话里的 agent 可以替用户派发和开始运行
+   * （docs/spec/daemon.md § 22.9）。旧 daemon 没有这个字段，读作 false：它会忽略 `origin_session`、不做那层检查，
+   * 所以 CLI 在 agent 里看到 false 就不发请求。
+   */
+  dispatch_from_session?: boolean;
   /**
    * daemon 能把任意类型的文件交给任何会话的 agent（非图片、agent 不原生收的图片落到会话工作目录，ADR-44）。
    * 为 false（旧 daemon）时客户端只能上传图片。
@@ -6659,6 +6675,12 @@ export interface TodoDispatchParams {
    * 只有 Twin 设备（另一个节点的 Twin）能带；别的调用方带了 → `invalid`（`data.field = "note"`，`data.reason = "not_allowed"`）。
    */
   note?: string | null;
+  /**
+   * 这次派发是哪个会话里的 agent 替用户发起的（docs/spec/daemon.md § 22.9）。自报的：带了它，daemon 多做一层检查
+   * （那个会话当前这一轮是不是人发消息开的），不通过 → `forbidden`（`data.field = "origin_session"`）。
+   * anycon 拉起的 agent 里运行的 `anycon todo run` 总是带（读 `ANYCON_SESSION_ID`）。
+   */
+  origin_session?: string | null;
   /**
    * 缺省用这一项的 `project`；两者都没有 → `invalid`（`data.field = "project"`）。给了而且和这一项的不同，派发成功时写回这一项。
    */

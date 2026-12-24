@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- An agent in a session can now hand a to-do to another agent or start a flow run when you ask it to: `anycon todo run` and `anycon flow run` work inside a session that anycon started. The node accepts them only while a turn that a person's message started is in progress, so sessions of flow runs, sessions the twin started and dispatched sessions on their first turn cannot use them. The to-do's history shows the person who started the turn and the session it went through, and the new session appears under that session in the sidebar. A session opened this way cannot use a mode that skips approvals. Agents that serve all their sessions from one process (ACP agents) cannot use this. anycon does not tell agents about these commands; mention the command in your message.
+- Protocol: `todo.dispatch` and `flow.start` take an optional `origin_session`, `TodoActor` has an optional `session_id`, and nodes that check `origin_session` report `capabilities.dispatch_from_session`.
+
 ## [0.6.5] - 2026-12-23
 
 ### Added

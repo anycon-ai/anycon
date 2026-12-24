@@ -1160,7 +1160,12 @@ async fn handler_changes_persist_broadcast_history_and_audit() {
         TodoEventData::Handler {
             from: TodoHandler::Me,
             to: TodoHandler::Twin,
-            by: TodoActor { kind: TodoSourceKind::Device, id: None, device_id: Some("dev-human".into()) },
+            by: TodoActor {
+                kind: TodoSourceKind::Device,
+                id: None,
+                device_id: Some("dev-human".into()),
+                session_id: None
+            },
         }
     );
     let entries = audit(&td, "todo.update").await;

@@ -1732,6 +1732,7 @@ async fn execute(
                     no_push: Some(true),
                     message_id: Some(uuid::Uuid::new_v4().to_string()),
                     note: None,
+                    origin_session: None,
                 },
                 p.note.as_deref(),
             )
@@ -1903,7 +1904,12 @@ async fn release(c: &Ctx, caller: &Caller, id: &str, run: &str, reason: &str, do
     .map_err(internal)?;
     let closed = match &auto_closed_by {
         Some(template) => {
-            let by = TodoActor { kind: TodoSourceKind::Repeat, id: Some(template.clone()), device_id: None };
+            let by = TodoActor {
+                kind: TodoSourceKind::Repeat,
+                id: Some(template.clone()),
+                device_id: None,
+                session_id: None,
+            };
             let data = TodoEventData::State { from: old_state, to: TodoState::Done, by };
             Some(crate::todo_dispatch::event_append_on(&mut tx, id, now, data).await.map_err(internal)?)
         }

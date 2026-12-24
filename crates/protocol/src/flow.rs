@@ -951,6 +951,10 @@ pub struct FlowStartParams {
     pub checks: BTreeMap<String, FlowRemoteCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<FlowStartLimits>,
+    /// 这次运行是哪个会话里的 agent 替用户开始的，含义和检查同 `todo.dispatch` 的 `origin_session`
+    /// （docs/spec/daemon.md § 22.9）。anycon 拉起的 agent 里运行的 `anycon flow run` 总是带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_session: Option<crate::SessionId>,
 }
 
 /// `flow.start` 的结果。
@@ -1459,7 +1463,8 @@ mod tests {
 
     #[test]
     fn run_and_exec_round_trip() {
-        let actor = crate::TodoActor { kind: crate::TodoSourceKind::Local, id: None, device_id: None };
+        let actor =
+            crate::TodoActor { kind: crate::TodoSourceKind::Local, id: None, device_id: None, session_id: None };
         let run = FlowRun {
             lanes: vec![],
             id: "r".into(),
@@ -1611,6 +1616,7 @@ mod tests {
             roles: BTreeMap::new(),
             checks: BTreeMap::new(),
             limits: None,
+            origin_session: None,
         };
         assert_eq!(serde_json::to_value(&min).unwrap(), json!({ "todo_id": "t", "flow_id": "f" }));
         let runs: FlowRunsParams = serde_json::from_value(json!({})).unwrap();

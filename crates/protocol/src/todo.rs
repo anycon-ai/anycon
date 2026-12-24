@@ -403,6 +403,11 @@ pub struct TodoDispatchParams {
     /// 只有 Twin 设备（另一个节点的 Twin）能带；别的调用方带了 → `invalid`（`data.field = "note"`，`data.reason = "not_allowed"`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 这次派发是哪个会话里的 agent 替用户发起的（docs/spec/daemon.md § 22.9）。自报的：带了它，daemon 多做一层检查
+    /// （那个会话当前这一轮是不是人发消息开的），不通过 → `forbidden`（`data.field = "origin_session"`）。
+    /// anycon 拉起的 agent 里运行的 `anycon todo run` 总是带（读 `ANYCON_SESSION_ID`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_session: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -506,6 +511,10 @@ pub struct TodoActor {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<DeviceId>,
+    /// 这件事是这个会话里的 agent 替人做的（docs/spec/daemon.md § 22.9）：`kind` / `device_id` 是开那一轮的人，
+    /// 不是 agent。旧 daemon 没有这个字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
 }
 
 /// 「经过」里的一条的内容；`kind` 是线路上的标签。
@@ -982,7 +991,12 @@ mod tests {
             data: TodoEventData::State {
                 from: TodoState::Open,
                 to: TodoState::Waiting,
-                by: TodoActor { id: None, kind: TodoSourceKind::Device, device_id: Some("d1".into()) },
+                by: TodoActor {
+                    id: None,
+                    kind: TodoSourceKind::Device,
+                    device_id: Some("d1".into()),
+                    session_id: None,
+                },
             },
         };
         let v = serde_json::to_value(&ev).unwrap();

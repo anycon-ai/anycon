@@ -44,6 +44,11 @@ pub struct NodeCapabilities {
     /// 支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。
     #[serde(default)]
     pub flow_parallel: bool,
+    /// `todo.dispatch` 和 `flow.start` 认 `origin_session`：会话里的 agent 可以替用户派发和开始运行
+    /// （docs/spec/daemon.md § 22.9）。旧 daemon 没有这个字段，读作 false：它会忽略 `origin_session`、不做那层检查，
+    /// 所以 CLI 在 agent 里看到 false 就不发请求。
+    #[serde(default)]
+    pub dispatch_from_session: bool,
     /// 运行可以把 `check` 步骤放到别的节点上执行（§ 30.22）；旧节点缺省为 false。
     #[serde(default)]
     pub flow_remote_check: bool,

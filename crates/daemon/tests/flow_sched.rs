@@ -59,7 +59,7 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
         dispatches: 0,
         worktree: None,
         last_seq: 0,
-        started_by: TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None },
+        started_by: TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None, session_id: None },
         started_ms,
         finished_ms: None,
     };

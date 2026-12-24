@@ -114,7 +114,6 @@ async fn writes_are_refused_in_an_agent_before_connecting_or_reading_files() {
         &["flow", "check", "set", "demo", "test", "--", "git", "status"],
         &["flow", "check", "rm", "demo", "test"],
         &["flow", "rm", PLAN_BUILD_REVIEW_ID],
-        &["flow", "run", "todo"],
         &["flow", "pause", "run"],
         &["flow", "cancel", "run"],
         &["flow", "resume", "run"],
@@ -129,6 +128,81 @@ async fn writes_are_refused_in_an_agent_before_connecting_or_reading_files() {
         assert_eq!(result.code, 5, "{args:?}: {}", result.stderr);
         assert!(result.stderr.contains("ANYCON_AGENT") && result.stderr.contains("run it from your own terminal"));
     }
+    // `flow run` 在 agent 里是替用户做的，要说得出是哪个会话（docs/spec/daemon.md § 22.9）；说不出就不连接
+    let result = anycon(home.path(), &["flow", "run", "todo"], None, AGENT).await;
+    assert_eq!(result.code, 5, "{}", result.stderr);
+    assert!(
+        result.stderr.contains("ANYCON_SESSION_ID") && result.stderr.contains("Tell the user"),
+        "{}",
+        result.stderr
+    );
+}
+
+/// 会话里的 agent 运行 `anycon flow run`：请求带上这个会话，节点只在这一轮是人发消息开的时候接受。
+#[tokio::test]
+async fn run_inside_an_agent_session_names_the_session_and_reports_a_refusal() {
+    let node = TestDaemon::start_with(&[], true).await;
+    setup_project(&node).await;
+    let todo = add_todo(&node).await;
+    let home = &node.paths.home;
+    let mut args = vec!["flow", "run", todo.as_str(), "--json"];
+    args.extend_from_slice(ALLOW_PUSH);
+
+    // 那一轮已经结束：拒绝，说明原因，没有运行
+    let mut c = node.local_cli_client();
+    let idle: Value = c
+        .call(
+            &node,
+            methods::SESSION_CREATE,
+            json!({ "agent": "fake", "project": "demo", "prompt": "say hello", "message_id": uuid::Uuid::new_v4().to_string() }),
+        )
+        .await
+        .unwrap();
+    let idle = idle["id"].as_str().unwrap().to_string();
+    let start = std::time::Instant::now();
+    loop {
+        let now: Value = c.call(&node, methods::SESSION_GET, json!({ "session_id": idle })).await.unwrap();
+        if now["status"] == "idle" {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "the session never became idle: {now}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let env = [("ANYCON_AGENT", "fake"), ("ANYCON_SESSION_ID", idle.as_str())];
+    let refused = anycon(home, &args, None, &env).await;
+    assert_eq!(refused.code, 5, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("`anycon flow run` was refused")
+            && refused.stderr.contains("was not started by a message from a person"),
+        "{}",
+        refused.stderr
+    );
+    let runs = ok(cli(&node, &["flow", "runs", "--json"]).await).json();
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 0, "{runs}");
+
+    // 人开的一轮还在跑：开始，发起者带这个会话
+    let held: Value = c
+        .call(
+            &node,
+            methods::SESSION_CREATE,
+            json!({ "agent": "fake", "project": "demo", "prompt": "please hold", "message_id": uuid::Uuid::new_v4().to_string() }),
+        )
+        .await
+        .unwrap();
+    let held = held["id"].as_str().unwrap().to_string();
+    let start = std::time::Instant::now();
+    loop {
+        let now: Value = c.call(&node, methods::SESSION_GET, json!({ "session_id": held })).await.unwrap();
+        if now["status"] == "running" {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "the session never started running: {now}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let env = [("ANYCON_AGENT", "fake"), ("ANYCON_SESSION_ID", held.as_str())];
+    let started = ok(anycon(home, &args, None, &env).await).json();
+    assert_eq!(started["run"]["started_by"], json!({ "kind": "local", "session_id": held }));
+    node.shutdown().await;
 }
 
 #[tokio::test]

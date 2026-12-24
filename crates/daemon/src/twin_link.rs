@@ -495,6 +495,7 @@ impl TwinLinks {
             no_push: None,
             message_id: Some(format!("twin-remote-{rid}")),
             note: note.map(|n| truncate_utf8(n, MAX_NOTE_BYTES).0),
+            origin_session: None,
         };
         let value = client.request(node, methods::TODO_DISPATCH, params, CALL_TIMEOUT).await.map_err(failure_of)?;
         let session_id = serde_json::from_value::<TodoDispatchResult>(value)

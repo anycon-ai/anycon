@@ -683,16 +683,30 @@ pub(crate) fn broadcast_event(clients: &Clients, todo_id: &str, event: TodoEvent
 /// 调用方在「经过」里的身份。
 pub fn actor_of(caller: &Caller) -> TodoActor {
     if caller.is_twin() {
-        TodoActor { id: Some(caller.device_id.clone()), kind: TodoSourceKind::Twin, device_id: None }
+        TodoActor { id: Some(caller.device_id.clone()), kind: TodoSourceKind::Twin, device_id: None, session_id: None }
     } else if caller.is_twin_device() {
-        TodoActor { id: None, kind: TodoSourceKind::Twin, device_id: Some(caller.device_id.clone()) }
+        TodoActor { id: None, kind: TodoSourceKind::Twin, device_id: Some(caller.device_id.clone()), session_id: None }
     } else if caller.is_mcp() {
-        TodoActor { id: None, kind: TodoSourceKind::Agent, device_id: None }
+        TodoActor { id: None, kind: TodoSourceKind::Agent, device_id: None, session_id: None }
     } else if caller.local {
-        TodoActor { id: None, kind: TodoSourceKind::Local, device_id: None }
+        TodoActor { id: None, kind: TodoSourceKind::Local, device_id: None, session_id: None }
     } else {
-        TodoActor { id: None, kind: TodoSourceKind::Device, device_id: Some(caller.device_id.clone()) }
+        TodoActor {
+            id: None,
+            kind: TodoSourceKind::Device,
+            device_id: Some(caller.device_id.clone()),
+            session_id: None,
+        }
     }
+}
+
+/// 审计里「替谁做的」：开那一轮的人，`{ kind, device_id? }`（§ 22.9）。
+pub(crate) fn on_behalf_audit(actor: &TodoActor) -> serde_json::Value {
+    let mut v = json!({ "kind": actor.kind });
+    if let Some(d) = &actor.device_id {
+        v["device_id"] = json!(d);
+    }
+    v
 }
 
 /// `todo.update` 改了状态（人改的）：这一项派发过、或者开始过流程运行的话，在「经过」里记一条 `state`（调用方持清单锁）。
@@ -1051,6 +1065,18 @@ pub(crate) async fn dispatch_inner(
     if caller.is_mcp() {
         return Err(forbidden());
     }
+    // 会话里的 agent 替用户派发（§ 22.9）：那个会话当前这一轮得是人发消息开的。Twin 的派发不走这条路
+    let behalf = match p.origin_session.as_deref() {
+        Some(_) if caller.is_twin() || caller.is_twin_device() => {
+            return Err(invalid(
+                "origin_session",
+                Some("not_allowed"),
+                "the twin cannot dispatch for a session".into(),
+            ));
+        }
+        Some(origin) => Some(crate::on_behalf::check(c, origin).await?),
+        None => None,
+    };
     let _w = c.store.todo_lock().lock().await;
     let old = c
         .store
@@ -1181,6 +1207,17 @@ pub(crate) async fn dispatch_inner(
     if declared {
         settings.options.insert(OPTION_NO_PUSH.to_string(), json!(no_push));
     }
+    // 替用户派发时不能用危险模式（§ 22.9），不看 `permissions.allow_dangerous_modes`：没给模式时看 agent 的缺省模式
+    if behalf.is_some() {
+        let effective = c.agents.apply_defaults(&p.agent, &info, settings.clone());
+        if effective.mode.as_deref().is_some_and(|m| c.agents.is_dangerous_mode(&p.agent, &info, m)) {
+            return Err(invalid(
+                "settings.mode",
+                Some("dangerous"),
+                "a session cannot dispatch a todo in a dangerous mode".into(),
+            ));
+        }
+    }
     let workspace = match p.workspace.clone() {
         Some(w) => Some(w),
         None => default_workspace(c, &project).await,
@@ -1218,7 +1255,8 @@ pub(crate) async fn dispatch_inner(
         settings,
         attachments: vec![],
         workspace,
-        origin_session: None,
+        // 替用户派发的：新会话记下是哪个会话开出来的（§ 7.8），它因此是子会话，自己不能再替用户派发
+        origin_session: behalf.as_ref().and_then(|b| b.session_id.clone()),
     };
     // 开会话：和 `session.create` 同一条路径。失败就整个失败，什么都没留下
     let session: SessionSummary = c.sessions.create_for_todo(caller, create, Some(old.id.clone()), rules).await?;
@@ -1234,8 +1272,11 @@ pub(crate) async fn dispatch_inner(
     if project_changed {
         new.project = given.clone();
     }
-    let unreviewed_cleared = old.unreviewed;
-    new.unreviewed = false;
+    // 收下只由人做（§ 21.2）：会话里的 agent 替用户派发不清 `unreviewed`
+    let unreviewed_cleared = old.unreviewed && behalf.is_none();
+    if unreviewed_cleared {
+        new.unreviewed = false;
+    }
     // `updated_ms` 只在派发自己真的改了这一项（项目、收下）时动；多一条关联不算修改内容
     if project_changed || unreviewed_cleared {
         new.updated_ms = crate::todos::next_updated_ms(now, old.updated_ms);
@@ -1246,7 +1287,7 @@ pub(crate) async fn dispatch_inner(
         agent: p.agent.clone(),
         workspace_mode,
         no_push,
-        by: actor_of(caller),
+        by: behalf.clone().unwrap_or_else(|| actor_of(caller)),
         rules: rule_ids,
         rules_skipped,
     };
@@ -1309,19 +1350,17 @@ pub(crate) async fn dispatch_inner(
             }),
         )
         .await;
-    c.audit
-        .record(
-            caller,
-            "todo.dispatch",
-            Some(&new.id),
-            json!({
-                "session_id": session.id,
-                "agent": p.agent,
-                "workspace_mode": workspace_mode,
-                "no_push": no_push,
-            }),
-        )
-        .await;
+    let mut detail = json!({
+        "session_id": session.id,
+        "agent": p.agent,
+        "workspace_mode": workspace_mode,
+        "no_push": no_push,
+    });
+    if let Some(b) = &behalf {
+        detail["origin_session"] = json!(b.session_id);
+        detail["on_behalf_of"] = on_behalf_audit(b);
+    }
+    c.audit.record(caller, "todo.dispatch", Some(&new.id), detail).await;
     let mut announced = new.clone();
     announced.activity = compute_activity(&c.sessions, &announced).await;
     c.sessions.todo_signal().note_sent(&new.id, announced.activity);

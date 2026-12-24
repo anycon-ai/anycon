@@ -5767,6 +5767,13 @@
             }
           ]
         },
+        "origin_session": {
+          "description": "这次运行是哪个会话里的 agent 替用户开始的，含义和检查同 `todo.dispatch` 的 `origin_session`\n（docs/spec/daemon.md § 22.9）。anycon 拉起的 agent 里运行的 `anycon flow run` 总是带。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "project": {
           "description": "缺省用这一项的项目。",
           "type": [
@@ -8429,6 +8436,11 @@
         "direct": {
           "default": false,
           "description": "支持本地直连（ADR-80）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "dispatch_from_session": {
+          "default": false,
+          "description": "`todo.dispatch` 和 `flow.start` 认 `origin_session`：会话里的 agent 可以替用户派发和开始运行\n（docs/spec/daemon.md § 22.9）。旧 daemon 没有这个字段，读作 false：它会忽略 `origin_session`、不做那层检查，\n所以 CLI 在 agent 里看到 false 就不发请求。",
           "type": "boolean"
         },
         "file_attachments": {
@@ -14570,6 +14582,13 @@
         },
         "kind": {
           "$ref": "#/definitions/TodoSourceKind"
+        },
+        "session_id": {
+          "description": "这件事是这个会话里的 agent 替人做的（docs/spec/daemon.md § 22.9）：`kind` / `device_id` 是开那一轮的人，\n不是 agent。旧 daemon 没有这个字段。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -14739,6 +14758,13 @@
         },
         "note": {
           "description": "Twin 的说明（≤ 2048 字节），接在第一条消息后面，不改这一项的正文（docs/spec/daemon.md § 26.4、§ 27.4）。\n只有 Twin 设备（另一个节点的 Twin）能带；别的调用方带了 → `invalid`（`data.field = \"note\"`，`data.reason = \"not_allowed\"`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin_session": {
+          "description": "这次派发是哪个会话里的 agent 替用户发起的（docs/spec/daemon.md § 22.9）。自报的：带了它，daemon 多做一层检查\n（那个会话当前这一轮是不是人发消息开的），不通过 → `forbidden`（`data.field = \"origin_session\"`）。\nanycon 拉起的 agent 里运行的 `anycon todo run` 总是带（读 `ANYCON_SESSION_ID`）。",
           "type": [
             "string",
             "null"

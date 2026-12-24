@@ -12,7 +12,10 @@ use serde_json::{json, Value};
 use crate::cli::{
     FlowApproveOptions, FlowCheckCmd, FlowCmd, FlowConfigArgs, FlowLimitArgs, FlowResumeArgs, FlowRunArgs,
 };
-use crate::commands::{refuse_inside_agent_session, resolve_mirror_agent, App};
+use crate::commands::{
+    friendly_on_behalf, refuse_inside_agent_session, require_dispatch_from_session, resolve_mirror_agent,
+    session_acting_for_user, App,
+};
 use crate::conn::Conn;
 use crate::error::{CliError, Result, EXIT_ERROR, EXIT_USAGE};
 use crate::node_links::by_id_or_name;
@@ -46,7 +49,8 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
         FlowCmd::Check(FlowCheckCmd::Rm { .. }) => Some("flow check rm"),
         FlowCmd::Save { .. } => Some("flow save"),
         FlowCmd::Rm { .. } => Some("flow rm"),
-        FlowCmd::Run(_) => Some("flow run"),
+        // 在 agent 里开始运行是替用户做的，由节点按会话检查（daemon.md § 22.9），不在这里一概拒绝
+        FlowCmd::Run(_) => None,
         FlowCmd::Pause { .. } => Some("flow pause"),
         FlowCmd::Cancel { .. } => Some("flow cancel"),
         FlowCmd::Resume(_) => Some("flow resume"),
@@ -57,6 +61,10 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
     if let Some(command) = write {
         refuse_inside_agent_session(command)?;
     }
+    let origin_session = match &cmd {
+        FlowCmd::Run(_) => session_acting_for_user("flow run")?,
+        _ => None,
+    };
 
     let conn = if matches!(cmd, FlowCmd::Check(FlowCheckCmd::Set { .. } | FlowCheckCmd::Rm { .. })) {
         if app.hub.is_some() || app.node.is_some() {
@@ -75,6 +83,9 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
             "unsupported",
             "this node does not advertise flow support (capabilities.flow)",
         ));
+    }
+    if origin_session.is_some() {
+        require_dispatch_from_session(&info, "flow run")?;
     }
     if matches!(cmd, FlowCmd::Draft { .. } | FlowCmd::Check(_)) && !info.capabilities.flow_routing {
         return Err(CliError::new(EXIT_ERROR, "unsupported", "this node does not advertise capabilities.flow_routing"));
@@ -150,9 +161,10 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
             let mut args = args;
             resolve_role_agents(&conn, &mut args.role).await?;
             let checks = resolve_checks(&conn, &todo, args.project.as_deref(), &args.check).await?;
-            let params = FlowStartParams { checks, ..start_params(todo, args) };
+            let params = FlowStartParams { checks, origin_session, ..start_params(todo, args) };
             display(app, &conn, methods::FLOW_START, params, |result: &FlowStartResult| render::flow_run(&result.run))
-                .await?;
+                .await
+                .map_err(|e| friendly_on_behalf(e, "flow run"))?;
         }
         FlowCmd::Runs { todo } => {
             let todo_id = match todo {
@@ -524,6 +536,7 @@ fn start_params(todo_id: String, args: FlowRunArgs) -> FlowStartParams {
         roles,
         checks: Default::default(),
         limits: limits(args.limits),
+        origin_session: None,
     }
 }
 

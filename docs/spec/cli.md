@@ -256,7 +256,8 @@ daemon 的拒绝原因翻成人话：不是周期项（`not_repeating`）、模�
 - `add` 带 `agent: true`，并把环境里的 `ANYCON_SESSION_ID` 作为 `origin_session`（会话存在才会被记下，[daemon.md § 21.2](daemon.md#212-todo)）。会话里的 agent 不需要配置 MCP 就能跑 `anycon` 命令，这是它记「之后要处理」最顺手的写法
 - `ls`、`history` 照常
 - `todo state` 除 `clear` 以外照常，请求带 `agent: true` 和 `origin_session`；`clear` 拒绝执行（退出码 5）。见下
-- `done` / `drop` / `reopen` / `rm` / `run` / `repeat-now` / `assign` / `edit` / `add --twin` / `add --repeat` 拒绝执行：退出码 5，stderr 说明这些在 anycon 拉起的 agent 里不可用、由人来做（`run` 的说明是「把清单项交给 agent 由你来做」，`repeat-now` 的说明是「执行周期项会给你和 Twin 增加工作」，别的是「关闭、重新打开、删除由你来做」）。这是 **CLI 自己**做的拒绝（daemon 看不到环境变量，只拦自报了 `mcp` 的连接）。和 `anycon mcp` 不给 agent 修改清单的工具是同一条界线
+- `run` 是替在这个会话里发消息的人做的（[daemon.md § 22.9](daemon.md#229-会话里的-agent-替用户派发开始运行)）：请求带 `origin_session`（环境里的 `ANYCON_SESSION_ID`），节点只在这个会话当前这一轮是人发消息开的、还在进行时接受，记成那个人经这个会话做的；不能选危险模式（`--mode`，或 agent 的缺省模式），不会把没收下的项收下。`--dry-run` 不派发，照常。拒绝都是退出码 5，stderr 写明原因，并让 agent 把情况告诉用户：环境里没有 `ANYCON_SESSION_ID`（ACP agent）、节点没有公布 `capabilities.dispatch_from_session`（这两种不发请求）；节点回 `forbidden` 时按 `data.reason` 说明（`not_found`：节点上没有这个会话；`unattended`：这个会话是流程运行或 Twin 开的；`turn`：这一轮不是人发消息开的）。`history` 把这样的派发写成 `by the agent in session <会话 id> for <人>`
+- `done` / `drop` / `reopen` / `rm` / `repeat-now` / `assign` / `edit` / `add --twin` / `add --repeat` 拒绝执行：退出码 5，stderr 说明这些在 anycon 拉起的 agent 里不可用、由人来做（`repeat-now` 的说明是「执行周期项会给你和 Twin 增加工作」，别的是「关闭、重新打开、删除由你来做」）。这是 **CLI 自己**做的拒绝（daemon 看不到环境变量，只拦自报了 `mcp` 的连接）。和 `anycon mcp` 不给 agent 修改清单的工具是同一条界线
 
 这是**护栏，不是安全边界**：`ANYCON_AGENT` 是 agent 能改的环境变量，能执行 shell 的 agent 本来也能直接发 RPC。它防的是 agent 照常干活时顺手改掉人的清单，对存心隐藏来源的本机进程没有约束力；daemon 把「带了 `agent: true`」的项、以及来自自报了 `local.set_client { client: "mcp" }` 的本机连接的项标成 agent 加的（后者同样是连接自报的）。
 
@@ -349,7 +350,7 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 
 所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more }`（取完本次查看的执行记录，`has_more` 为 `false`），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`，`check ls` 为 `{ checks }`，`check set` 为 `FlowCheck`，`check rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。
 
-anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status`、`check ls` 以及不带设置选项的 `config`。其余命令（包括 `draft`、`check set`、`check rm`）在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这是客户端护栏，权限边界见 [daemon.md § 30.12](daemon.md#3012-rpc)。
+anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status`、`check ls` 以及不带设置选项的 `config`。`run` 是替在这个会话里发消息的人做的（[daemon.md § 22.9](daemon.md#229-会话里的-agent-替用户派发开始运行)）：请求带 `origin_session`（环境里的 `ANYCON_SESSION_ID`），节点只在这个会话当前这一轮是人发消息开的、还在进行时接受，运行的 `started_by` 是那个人、另带会话 id；环境里没有 `ANYCON_SESSION_ID` 时在连接前拒绝，节点没有公布 `capabilities.dispatch_from_session` 时不发 `flow.start`，节点回 `forbidden`（`data.field = "origin_session"`）时写明原因，都是退出码 5。其余命令（包括 `draft`、`check set`、`check rm`、`pause`、`cancel`、`resume`、`approve`、`stop`）在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这些是客户端护栏，权限边界见 [daemon.md § 30.12](daemon.md#3012-rpc)。
 
 `status` 的大纲里，`check` 的执行写「passed」/「failed」，`--verbose` 时再打印命令输出的末尾；`judge` 的执行写选的值和理由；`choice` 写走了哪一支；答过的 question gate 写选的选项和回答，等着回答的打印问题和选项。`check ls` 的表头是 `PROJECT` / `NAME` / `TIME LIMIT` / `COMMAND`，时限用和输入相同的写法（`10m`、`2h`）。运行停在 `hold = judge` 时写明在等判断后端。节点没有公布 `capabilities.flow_routing` 时，`draft` 和 `check` 这组命令报 `unsupported`（退出码 1）。
 

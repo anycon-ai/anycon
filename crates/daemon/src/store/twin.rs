@@ -284,6 +284,15 @@ impl Store {
             .await?)
     }
 
+    /// 这个会话是不是 Twin 派出的（本机的 Twin，或者某台 Twin 设备）。
+    pub async fn twin_session_exists(&self, session_id: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM twin_sessions WHERE session_id=?")
+            .bind(session_id)
+            .fetch_one(self.pool())
+            .await?
+            > 0)
+    }
+
     /// Twin 设备派出的会话：`(设备 id, 会话 id)`。启动时读进推送过滤的归属索引。
     pub async fn twin_device_sessions(&self) -> Result<Vec<(String, String)>> {
         Ok(sqlx::query_as("SELECT requester, session_id FROM twin_sessions WHERE requester != 'local'")

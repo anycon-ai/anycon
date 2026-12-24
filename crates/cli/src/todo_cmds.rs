@@ -3,7 +3,8 @@
 //! 和别的客户端命令一样走 [`App::conn`]（本机 socket，或 `--hub` / `--node` 经 hub）。`<id>` 接受唯一前缀。
 //!
 //! 在 anycon 拉起的 agent 里运行时（环境里有 `ANYCON_AGENT`，和 `anycon mcp` 是同一个判断）：`add` 带 `agent: true` 和
-//! `origin_session`（读 `ANYCON_SESSION_ID`），`ls` / `history` 照常，`done` / `drop` / `reopen` / `rm` / `run` / `repeat-now` 拒绝执行。
+//! `origin_session`（读 `ANYCON_SESSION_ID`），`ls` / `history` 照常，`done` / `drop` / `reopen` / `rm` / `repeat-now` 拒绝执行。
+//! `run` 是替用户派发：带上这个会话的 id，节点只在这个会话当前这一轮是人发消息开的时候接受（daemon.md § 22.9）。
 //! 这是和 `anycon mcp` 不给 agent 修改清单的工具同一条界线的**护栏，不是安全边界**：agent 能改自己的环境
 //! （比如先清掉 `ANYCON_AGENT` 再运行），能执行 shell 的 agent 本来也能直接发 RPC。它防的是 agent 照常干活时顺手改掉人的清单。
 //!
@@ -16,7 +17,9 @@ use anycon_protocol::*;
 use serde_json::{json, Value};
 
 use crate::cli::{TodoAddArgs, TodoCmd, TodoEditArgs, TodoHistoryArgs, TodoLsArgs, TodoRunArgs};
-use crate::commands::{is_method_not_found, App};
+use crate::commands::{
+    friendly_on_behalf, is_method_not_found, require_dispatch_from_session, session_acting_for_user, App,
+};
 use crate::conn::Conn;
 use crate::error::{CliError, Result, EXIT_ERROR};
 use crate::output::{sanitize_label, table, visible};
@@ -34,11 +37,6 @@ fn refuse_inside_agent(what: &str) -> Result<()> {
             format!(
                 "`anycon todo repeat-now` is not available inside an anycon agent session ({AGENT_MARKER_ENV} is set): \
                  running a repeating to-do creates work for you and the twin. Run it from your own terminal."
-            )
-        } else if what == "run" {
-            format!(
-                "`anycon todo run` is not available inside an anycon agent session ({AGENT_MARKER_ENV} is set): handing \
-                 a to-do to an agent is left to you. Run it from your own terminal."
             )
         } else {
             format!(
@@ -667,8 +665,13 @@ fn friendly_dispatch(e: CliError, agent: &str) -> CliError {
 }
 
 async fn run(app: &App, a: TodoRunArgs) -> Result<u8> {
-    refuse_inside_agent("run")?;
+    // 在 agent 里派发是替用户做的：带上这个会话的 id（§ 22.9）。预览不开会话，不用带
+    let origin_session = if a.dry_run { None } else { session_acting_for_user("todo run")? };
     let conn = app.conn().await?;
+    if origin_session.is_some() {
+        let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
+        require_dispatch_from_session(&info, "todo run")?;
+    }
     let id = match resolve_todo(&conn, &a.id, false).await? {
         Ok(t) => t.id,
         Err(id) => id,
@@ -715,9 +718,12 @@ async fn run(app: &App, a: TodoRunArgs) -> Result<u8> {
         // 一次命令一个：回执丢了、重发时 daemon 返回第一次的结果，不开第二个会话
         message_id: Some(uuid::Uuid::new_v4().to_string()),
         note: None,
+        origin_session,
     };
-    let r: TodoDispatchResult =
-        conn.call(methods::TODO_DISPATCH, params).await.map_err(|e| friendly_dispatch(e, &agent))?;
+    let r: TodoDispatchResult = conn
+        .call(methods::TODO_DISPATCH, params)
+        .await
+        .map_err(|e| friendly_dispatch(friendly_on_behalf(e, "todo run"), &agent))?;
     if app.json() {
         app.out.json_line(&r);
         return Ok(0);
@@ -751,14 +757,21 @@ async fn run(app: &App, a: TodoRunArgs) -> Result<u8> {
 }
 
 fn describe_event(e: &TodoEvent) -> (String, Vec<String>) {
-    let by = |a: &TodoActor| match (&a.kind, &a.device_id) {
-        (TodoSourceKind::Device, Some(d)) => format!("device {}", sanitize_label(d, 40, "?")),
-        (TodoSourceKind::Local, _) => "this machine".to_string(),
-        (TodoSourceKind::Agent, _) => "an agent".to_string(),
-        (TodoSourceKind::Twin, _) => "the twin".to_string(),
-        (TodoSourceKind::Repeat, _) => "a repeating item".to_string(),
-        (TodoSourceKind::Device, None) => "a device".to_string(),
-        (TodoSourceKind::Unknown, _) => "someone".to_string(),
+    let by = |a: &TodoActor| {
+        let who = match (&a.kind, &a.device_id) {
+            (TodoSourceKind::Device, Some(d)) => format!("device {}", sanitize_label(d, 40, "?")),
+            (TodoSourceKind::Local, _) => "this machine".to_string(),
+            (TodoSourceKind::Agent, _) => "an agent".to_string(),
+            (TodoSourceKind::Twin, _) => "the twin".to_string(),
+            (TodoSourceKind::Repeat, _) => "a repeating item".to_string(),
+            (TodoSourceKind::Device, None) => "a device".to_string(),
+            (TodoSourceKind::Unknown, _) => "someone".to_string(),
+        };
+        // 会话里的 agent 替这个人做的（daemon.md § 22.9）
+        match &a.session_id {
+            Some(sid) => format!("the agent in session {} for {who}", sanitize_label(sid, 60, "?")),
+            None => who,
+        }
     };
     match &e.data {
         TodoEventData::Dispatched { session_id, agent, workspace_mode, no_push, by: who, rules, rules_skipped } => (

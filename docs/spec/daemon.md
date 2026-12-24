@@ -365,7 +365,7 @@ launchd / systemd 起的 daemon 没有用户 shell 的 `PATH`，`nvm`、`bun`、
 - **Windows** 上不跑登录 shell，直接用进程环境：用户的环境变量在注册表里，进程（包括计划任务拉起的 daemon）启动时就拿到了；从 Git Bash 里启动时的 `SHELL` 是 MSYS 路径，不用它。Windows 的变量名不区分大小写，daemon 环境里的键统一大写（`Path` 存成 `PATH`），叠加配置和会话 env 时同名变量互相覆盖，不会以两种写法并存
 - 从 daemon 环境里**剔除** `CLAUDECODE`、`CLAUDE_CODE_ENTRYPOINT`、`CLAUDE_CODE_SSE_PORT`、`CLAUDE_AGENT_SDK_VERSION`、`ANYCON_AGENT`、`ANYCON_SESSION_ID`（见下一条，拉起 agent 时再放回去）这类「我正在某个 agent 会话里」的标记：用户常在 Claude Code 的终端里敲 `anycon daemon`，不剔除的话拉起的 Claude Code 会拒绝嵌套启动。剔除只在 daemon 构造环境时做一次，adapter 不再重复剔除
 - **拉起 agent 时最后一步**往环境里放 `ANYCON_AGENT=1`（`DaemonEnv::for_session`），标记「这个进程是 anycon 拉起的 agent，或它的子进程」。它在 daemon 环境、`agents.env`、会话 `env` 都叠加完之后才写，所以谁也覆盖不了（会话 env 里 `ANYCON_` 前缀本来也在黑名单里）。`anycon mcp` 看到它就默认拒绝会改状态的工具，防止 agent 在 anycon 会话里经 MCP 再开会话（[ADR-49](../decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)）；这只是防误用的护栏，agent 能改自己的环境。探测（`agent.list` 的探测、`doctor`）用的环境不带它
-- 同一步还放 `ANYCON_SESSION_ID=<这个会话的 id>`（`DaemonEnv::for_session` 的 `session_id` 参数）：`anycon mcp` 的 `add_todo` 和 `anycon todo add` 读到它，在 `todo.add` 里带上 `origin_session`，让清单项记下从哪个会话来（§ 21.2）；`anycon new` 和 `anycon mcp` 的 `create_session` 读到它，在 `session.create` 里带上 `origin_session`，让新会话记下是谁建的（§ 7.8「来源会话」）。和 `ANYCON_AGENT` 一样写在最后，daemon 环境、`agents.env`、会话 `env` 都覆盖不了，探测环境里也没有。**ACP agent 例外**：它是一个进程服务多个会话（[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)），进程环境里放某一个会话的 id 对别的会话是错的，而且 ACP 按环境区分连接池，放了就成了一个会话一个进程；所以 ACP agent 拿不到 `ANYCON_SESSION_ID`（`ANYCON_AGENT` 照放），它里面的 `anycon todo add` / `add_todo` / `anycon new` 照常能用，只是清单项和新会话没有来源会话
+- 同一步还放 `ANYCON_SESSION_ID=<这个会话的 id>`（`DaemonEnv::for_session` 的 `session_id` 参数）：`anycon mcp` 的 `add_todo` 和 `anycon todo add` 读到它，在 `todo.add` 里带上 `origin_session`，让清单项记下从哪个会话来（§ 21.2）；`anycon new` 和 `anycon mcp` 的 `create_session` 读到它，在 `session.create` 里带上 `origin_session`，让新会话记下是谁建的（§ 7.8「来源会话」）；`anycon todo run` 和 `anycon flow run` 读到它，在 `todo.dispatch` / `flow.start` 里带上 `origin_session`，节点据此检查这一轮是不是人开的（§ 22.9）。和 `ANYCON_AGENT` 一样写在最后，daemon 环境、`agents.env`、会话 `env` 都覆盖不了，探测环境里也没有。**ACP agent 例外**：它是一个进程服务多个会话（[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)），进程环境里放某一个会话的 id 对别的会话是错的，而且 ACP 按环境区分连接池，放了就成了一个会话一个进程；所以 ACP agent 拿不到 `ANYCON_SESSION_ID`（`ANYCON_AGENT` 照放），它里面的 `anycon todo add` / `add_todo` / `anycon new` 照常能用，只是清单项和新会话没有来源会话；`anycon todo run` 和 `anycon flow run` 说不出是哪个会话，CLI 拒绝执行（§ 22.9）
 - `config.agents.env` 和 `agents.<id>.env` 追加 / 覆盖。这是运维配的环境，**最高优先级**：会话 `env` 不能覆盖里面出现的键
 - 每会话可再传 `env`（`session.create.settings.env`），但**默认整体被拒绝**（`permissions.allow_session_env = false`，ADR-31）。开启之后一个键要同时满足三条才接受，拒绝时返回 `invalid_settings { field: "env.<KEY>", reason }`（实现按 2 → 1 → 3 的顺序检查，所以黑名单键即使写进了允许列表也先按「黑名单」报错；配置加载时对这种允许项会 warn）：
   1. 在运维配置的**允许列表** `permissions.session_env_allow` 里（`anycon_agent_api::env_key_in_allowlist`：每项是精确键名或 `PREFIX_*`，大小写敏感（Windows 上不区分），裸 `*` 不是通配；默认空，所以只开开关不配列表等于什么都不放行）
@@ -1687,29 +1687,30 @@ Todo {
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `todo.dispatch` | C→D | `{ id, agent, project?, workspace?, settings?, no_push?, message_id? }` → `{ todo: Todo, session: SessionSummary }` |
+| `todo.dispatch` | C→D | `{ id, agent, project?, workspace?, settings?, no_push?, message_id?, origin_session? }` → `{ todo: Todo, session: SessionSummary }` |
 | `todo.dispatch_preview` | C→D | `{ id, no_push?, project? }` → `{ first_message, segments, rules_text }`（`project` 只影响 `rules_text`，§ 23.5）：此刻派发会发出的第一条消息，一字不差；`segments` 是同一条消息按段拆开（`[{ kind, text }]`，`kind` 是 `title` / `body` / `earlier_reports` / `state_usage` / `closing_report` / `no_push` / `twin_note`，按顺序用空行连起来就是 `first_message`；之后可能多出新的 `kind`，解析时落到 `unknown`；旧 daemon 没有这个字段，按空读）；`rules_text` 是此刻会注入这个会话的系统提示的规则文字（§ 23.5，没有生效的规则时为空串）。和 `todo.dispatch` 用同一个组装函数（`compose_first_message`）和同一套「之前的结果」的选法，同样先把这一项排着的结果记下来（持清单的锁），`no_push` 缺省 `true`。只有一个副作用：把这一项排着、还没记的结果先记进「经过」（有的话，和派发之前的那一步一样会广播 `todo.event`；这一项的 `activity` 因此变了才跟一条 `todo.changed`）；不开会话、不审计、不发推送通知；不改这一项的其余内容。`id` 不是小写 UUID → `invalid`；不存在 → `not_found`；已关闭 → `invalid`（`data.reason = "closed"`）；自报了 `mcp` 的本机连接 → `forbidden`。两次调用之间有新的结果记进来时，之后派发发出的会和预览不同（预览里写明「可能有变」）。客户端不自己拼这条消息 |
 | `todo.history` | C→D | `{ id, before_seq?, limit? }` → `{ events: [TodoEvent], has_more }`；按 `seq` 从新到旧，`limit` 缺省 50、上限 200（0 按 1）；`before_seq` 只给 `seq` 更小的，翻页用上一页最后一条的 `seq`。`id` 不存在 → `not_found`，不是小写 UUID → `invalid` |
 | `todo.event` | D→C notification | `{ todo_id, event: TodoEvent }`：「经过」多了一条，发给所有在线客户端 |
 
 `todo.dispatch` 的参数：
 
-- `id`：这一项。不是小写 UUID → `invalid`（`data.field = "id"`）；不存在 → `not_found`；已关闭（`done` / `dropped`）→ `invalid`（`data.field = "id"`，`data.reason = "closed"`）；周期项（带 `repeat` 的模板，§ 26.9）→ `invalid`（`data.field = "id"`，`data.reason = "repeat_template"`），派发的是它复制出来的每一次。`unreviewed` 的项由人派发，算一次人为修改，清掉 `unreviewed`（§ 21.2）。**谁拦、拦什么**：daemon 只拦自报了 `mcp` 的本机连接（`forbidden`，和 agent 不能修改清单项是同一条界线，§ 21.8）。`todo.dispatch` 没有「自报是 agent」的参数（`agent` 是 agent 的 id），daemon 看不到调用方的环境变量；anycon 拉起的 agent 里运行的 `anycon todo run` 是**CLI 自己**拒绝的（读 `ANYCON_AGENT`，§ 22.6）。两处都是护栏，不是边界：有 shell 的 agent 可以清掉环境变量再跑 CLI、自报成 `cli`，或者直接发 RPC，照样能派发；真正的限制是第一条消息由 daemon 生成、会话仍受审批和 `sessions.max_concurrent` 约束、派发缺省带「不 push、不开 PR」（§ 22.5，同样不是边界）。
+- `id`：这一项。不是小写 UUID → `invalid`（`data.field = "id"`）；不存在 → `not_found`；已关闭（`done` / `dropped`）→ `invalid`（`data.field = "id"`，`data.reason = "closed"`）；周期项（带 `repeat` 的模板，§ 26.9）→ `invalid`（`data.field = "id"`，`data.reason = "repeat_template"`），派发的是它复制出来的每一次。`unreviewed` 的项由人派发，算一次人为修改，清掉 `unreviewed`（§ 21.2）；会话里的 agent 替用户派发时不清（§ 22.9）。**谁拦、拦什么**：daemon 拦两种调用：自报了 `mcp` 的本机连接（`forbidden`，和 agent 不能修改清单项是同一条界线，§ 21.8）；带了 `origin_session` 而那个会话当前这一轮不是人开的（`forbidden`，§ 22.9）。daemon 看不到调用方的环境变量：anycon 拉起的 agent 里运行的 `anycon todo run` 由 **CLI** 读 `ANYCON_AGENT`、带上 `origin_session`（§ 22.6），daemon 再按 § 22.9 检查。这些都是护栏，不是边界：有 shell 的 agent 可以清掉环境变量再跑 CLI、自报成 `cli`，或者直接发不带 `origin_session` 的 RPC，照样能派发，而且记成人做的；真正的限制是第一条消息由 daemon 生成、会话仍受审批和 `sessions.max_concurrent` 约束、派发缺省带「不 push、不开 PR」（§ 22.5，同样不是边界）。
 - `project`：缺省用这一项的 `project`；两者都没有 → `invalid`（`data.field = "project"`）。空白的 `project` 按没给处理。给了而且和这一项的不同（按项目名比较，大小写 / 规范化的写法和 `session.create` 一致）→ 派发成功时把这一项的 `project` 改成它（同一次修改）。项目不存在 → `not_found`，和 `session.create` 一样。
 - `workspace`：同 `session.create`（§ 10.1）。缺省时可以开 worktree 的项目（`worktree_ready`，当场重新判断）用新的 worktree，否则在项目目录里；不看 `worktree.default`——派出去的活缺省不改在用户正在用的工作目录里（ADR-54 第 4 条）。在项目目录里干没有隔离：agent 的改动直接落在用户的工作目录里，客户端在派发前写明。第 4 步的 Twin 只派到 worktree。明确给了 `workspace` 的，以它为准，校验同 `session.create`（比如不是 git 项目却要 worktree → 同样的错误，什么都不留下）。
 - `agent` / `settings`：同 `session.create`（§ 6），同样的校验，危险模式同样受 `permissions.allow_dangerous_modes` 约束。不认识的 agent → `agent_unavailable`。
 - `no_push`：「不 push、不开 PR」（§ 22.5）。缺省 `true`。所选 agent 没有声明这个选项（`AgentInfo.options` 里没有 id 为 `no_push` 的布尔选项）而 `no_push = true` → `unsupported`（`data.field = "no_push"`，`data.reason = "no_push"`）：要派给这样的 agent，调用方得明确传 `false`。声明了的 agent，daemon 把 `settings.options.no_push` 设成 `no_push` 的值（`true` 或 `false`，覆盖调用方在 `settings.options` 里给的同名值）；没声明的 agent 带 `false` 时不写这个选项。
 - `message_id`：可选（≤ 128 字节，不含控制字符，否则 `invalid`），幂等，语义同 `session.create` 的 `message_id`：同一个值的重试（比如回执丢了）返回第一次的结果（同一个会话，不多一条关联、不多一条 `dispatched`、不多一条审计）。重试要求：找到的会话还在这一项的 `sessions` 里，并且 `agent`、`project`（有效的项目）、`no_push` 和第一次一样；不一样 → `invalid`（`data.field = "message_id"`）；已经用在别的项或别的用途上也是 `invalid`。会话属于这一项以前的派发（项被删了、又用同一个 id 建了回来）而不在现在的 `sessions` 里：当作新的派发，第一条消息用新的 id。它同时是会话第一条消息的 id。缺省由 daemon 生成（没有幂等）；CLI 和 SDK 每次调用生成一个。第一次派发出的会话之后被删除的话，重试查不到它，会当成新的派发。
+- `origin_session`：可选。这次派发是哪个会话里的 agent 替用户发起的；带了它，daemon 多做一层检查，通过之后的效果也有几处不同，都在 § 22.9。
 - 第一条消息由 daemon 生成（§ 22.4），调用方不能另给；不带附件。
 - 一项最多派发 20 次（含会话已被删除的），满了 → `invalid`（`data.field = "id"`，`data.reason = "too_many_sessions"`）。
 
-校验的顺序：`id` 的写法、`forbidden`、项存在、`message_id` 重试、已关闭、20 次上限、项目、`agent` 存在且可用（没装、没登录、没探测成功 → `agent_unavailable`，先于 `no_push`：这样的 agent 没有选项可看，不能让调用方去「放弃 no_push」）、`no_push`，然后才开会话（`session.create` 自己的校验：设置、危险模式、worktree、项目存在……）。
+校验的顺序：`id` 的写法、`forbidden`、`origin_session` 的检查（§ 22.9）、项存在、`message_id` 重试、已关闭、20 次上限、项目、`agent` 存在且可用（没装、没登录、没探测成功 → `agent_unavailable`，先于 `no_push`：这样的 agent 没有选项可看，不能让调用方去「放弃 no_push」）、`no_push`、替用户派发时的危险模式（§ 22.9），然后才开会话（`session.create` 自己的校验：设置、危险模式、worktree、项目存在……）。
 
 成功时：会话已经建立（排队、拉起和 `session.create` 一样，走的就是同一条路径，由 `Sessions::create_for_todo` 在会话行里记下 `todo_id`），`sessions` 多一个，「经过」记一条 `dispatched`，`todo.changed`（带 `activity`）、`todo.event`、`session.changed` 照常发。**派发不改 `state`**，也只在真的改了这一项的内容时才动 `updated_ms`：`project` 写回、`unreviewed` 清掉；多一条关联、`activity` 变了都不算（同 § 22.3 的理由）。**全部或全无**：开会话之前的校验失败、会话建不起来，都不改这一项、不记「经过」、不留会话；会话建好之后才发现关联写不进库（极少见）时，把会话删掉再报 `internal`，不留下半截。会话建起来之后进程拉不起来这类异步的失败，和 `session.create` 一样表现为会话进入 `error`，这一项的 `activity` 随之是 `waiting`（§ 22.3）。
 
 整个派发持清单的锁（§ 21 的 `todo_lock`）：同一时刻只有一个清单写操作，派发期间别的 `todo.add` / `update` 和记 `result` 都要等它。**代价**：开会话里的同步部分（项目和 worktree 的校验、名字分配，会跑几次 git，各有超时）也在这把锁里，慢的仓库上这段时间清单的写入会排队；锁没有拆开，是因为「20 次上限」「全部或全无」「同一个 `message_id` 只有一次」都靠派发期间没有别的写入来保证。清单的锁在会话锁之前取，会话那一侧只往队列里放东西（§ 22.3），所以两把锁不会互相等。
 
-审计 `todo.dispatch`：`target` 是项的 id，`detail` 是 `{ session_id, agent, workspace_mode, no_push }`（`workspace_mode` 是实际的 `local` / `worktree`），不记标题和正文。会话本身另记一条 `session.create`（`detail` 和 `session.create` RPC 一样：`agent`、`project`、`model`、`thinking`、`mode`、`dangerous`、`with_prompt`、`env_keys`，另带 `todo_dispatch: true`），在关联提交成功之后才写，失败的派发不留。
+审计 `todo.dispatch`：`target` 是项的 id，`detail` 是 `{ session_id, agent, workspace_mode, no_push }`（`workspace_mode` 是实际的 `local` / `worktree`），不记标题和正文；会话里的 agent 替用户派发的多两个字段 `origin_session` 和 `on_behalf_of`（§ 22.9）。会话本身另记一条 `session.create`（`detail` 和 `session.create` RPC 一样：`agent`、`project`、`model`、`thinking`、`mode`、`dangerous`、`with_prompt`、`env_keys`，另带 `todo_dispatch: true`），在关联提交成功之后才写，失败的派发不留。
 
 **worktree 的分支名不含标题的字词**：`session.create` 缺省从第一条消息里取英文单词做分支名的 slug，派发的第一条消息以标题开头，会让标题的字词进 `worktree.create` 的审计（`branch`、`path`）和日志（§ 21.5 不允许）。所以派发的会话用 `<worktree.branch_prefix>/todo-<项 id 的前 8 个字符>`，被占着就加 `-2`、`-3`…（和别的缺省分支名同一套去重）。调用方自己给了 `workspace.branch` 的，用它给的名字。
 
@@ -1740,7 +1741,7 @@ TodoEvent {
   seq:   u64          // 这一项内从 1 递增，没有空洞
   ts_ms: timestamp
   kind:  dispatched | result | state | handed_back | taken_over | twin_decision | twin_question | handler | pr_event | state_usage
-  // dispatched：{ session_id, agent, workspace_mode: local|worktree, no_push, by: { kind, device_id? }, rules?: [规则 id], rules_skipped?: "unsupported" }   rules / rules_skipped 见 § 23.5
+  // dispatched：{ session_id, agent, workspace_mode: local|worktree, no_push, by: { kind, device_id?, session_id? }, rules?: [规则 id], rules_skipped?: "unsupported" }   rules / rules_skipped 见 § 23.5
   // result：    { session_id, turn, text, truncated }   这一轮结束时 agent 的最后一段话
   // state：     { from, to, by: { kind, device_id? } }   人改了状态（会话引起的变化是 activity，不在这里）
   // handed_back：{ reason, run_id? }
@@ -1750,11 +1751,11 @@ TodoEvent {
   // handler：{ from: me|twin, to: me|twin, by }
   // pr_event：{ session_id, event: checks_failed|merged|closed|reviewed, url? }   不含评审和评论的正文，§ 26.9
   // state_usage：{ session_id, turn, reads, writes }   这一轮里 agent 读写跨次状态的次数，只有次数，§ 26.11
-  // by：{ kind, device_id?, id? }；twin 的 id 是请求方（local 或设备 id）
+  // by：{ kind, device_id?, id?, session_id? }；twin 的 id 是请求方（local 或设备 id）；session_id 有值表示这件事是那个会话里的 agent 替这个人做的（§ 22.9）
 }
 ```
 
-- **dispatched**：每次成功的派发一条（`by` 是发起的调用方：`local` / `device`）。
+- **dispatched**：每次成功的派发一条（`by` 是发起的调用方：`local` / `device`；会话里的 agent 替用户派发时，`by` 是开那一轮的人，另带 `session_id`，§ 22.9）。
 - **result**：关联会话每一轮结束（`turn_done`）时，daemon 取这一轮 agent 的最后一段文字——最后一个文字块（最后一段 `text_delta`，到 `text_done` 为止；中间的块和思考不算）——最多 4 KiB（按 UTF-8 字节，在码点边界截断，保留开头，`truncated = true`）。这一轮没有文字（只有工具调用）时记一条 `text` 为空的 result。`turn` 是会话里的 turn 号。时机和 § 14 的 `turn_finished` 一致：正常结束的一轮（`completed` / `max_turns` / `budget`）在结束时后台任务还在跑，就推迟到推迟的通知发出（agent 自己跑的那一轮结束，或任务都结束 15 秒后的兜底）的那一刻，一起记（用户又发了消息、进程被摘掉时，推迟的结果也在那一刻记，不丢）；agent 自己开的 turn 也各记一条；取消、出错的一轮没有「推迟」，结束时立即记，文字是到那时为止收到的。daemon 在两次记录之间重启会丢掉还没记的 `result`（它只在内存里）。
 - **state**：这一项派发过（`sessions` 非空）之后，人每改一次 `state`（`todo.update`）记一条，`by` 是发起这次 `todo.update` 的调用方（`{ kind, device_id? }`）。会话引起的变化是算出来的 `activity`，不进「经过」；派发本身不改 `state`。
 - **state_usage**：周期项复制出来的一项，这一轮里 agent 读或写过模板的跨次状态（§ 26.11）时，紧跟在这一轮的 `result` 之后记一条；没有读写的轮次不记。只有次数，不含键和值。
@@ -1808,8 +1809,8 @@ Leave your changes on the branch: do not push and do not open a pull request.   
   - 项目不能开 worktree 时写明「直接在项目目录里改，没有隔离」。
   - 「不 push、不开 PR」缺省勾上；所选 agent 没有这个选项时，勾选框显示为做不到，要派发必须手动取消勾选。
   - 能展开看 daemon 将要发出的完整第一条消息（包括带过去的之前的结果）：用 `todo.dispatch_preview`，换了 agent 以外的参数（`no_push`）或这一项变了时重新取；派发之前又有结果记进来的话，真正发出的可能和预览不同，对话框里这样标注。
-- **CLI**：`anycon todo run <id> [--agent <id>] [--model <id>] [--mode <id>] [--project <name>] [--local] [--allow-push] [--dry-run]`（`--dry-run`：用 `todo.dispatch_preview` 打印此刻会发出的第一条消息，什么都不发；终端转义显示成转义形式，`--json` 给原文）、`anycon todo history <id> [--json]`（[cli.md § 3.8](cli.md#38-anycon-todo)）。在 anycon 拉起的 agent 里 `run` 拒绝执行，和 `done` / `drop` 一样（§ 21.8）；`history` 只读，照常。
-- **`anycon mcp`**：不加派发的工具（ADR-49：`anycon mcp` 不做编排）。MCP 的工具都是固定映射到具体 RPC 的，没有通用的转发，所以经它够不着 `todo.dispatch`；自报了 `mcp` 的连接直接发 `todo.dispatch` 得到 `forbidden`。
+- **CLI**：`anycon todo run <id> [--agent <id>] [--model <id>] [--mode <id>] [--project <name>] [--local] [--allow-push] [--dry-run]`（`--dry-run`：用 `todo.dispatch_preview` 打印此刻会发出的第一条消息，什么都不发；终端转义显示成转义形式，`--json` 给原文）、`anycon todo history <id> [--json]`（[cli.md § 3.8](cli.md#38-anycon-todo)）。在 anycon 拉起的 agent 里，`run` 是替在这个会话里发消息的人做的：CLI 带上 `origin_session`（读 `ANYCON_SESSION_ID`），节点按 § 22.9 检查，不通过就拒绝；`--dry-run` 和 `history` 照常。
+- **`anycon mcp`**：不加派发的工具（ADR-49：`anycon mcp` 不做编排）。MCP 的工具都是固定映射到具体 RPC 的，没有通用的转发，所以经它够不着 `todo.dispatch`；自报了 `mcp` 的连接直接发 `todo.dispatch` 得到 `forbidden`，带不带 `origin_session` 都一样。
 - **SDK**：`node.todos.dispatch` / `dispatchPreview` / `history` 和 `todo_event` 事件。
 
 ### 22.7 代价 / 限制
@@ -1831,6 +1832,57 @@ Leave your changes on the branch: do not push and do not open a pull request.   
 | `sessions.todo_id` | 会话从哪一项派出（可空；创建时写，之后不变；导出 / 导入不带它，导入的会话没有来源项） |
 | `todo_sessions` | `(todo_id, session_id)` 主键、`seq`（这一项内的派发序号，从 1 起）。会话被删，这一行留着；这一项被删，这一项的行一起删 |
 | `todo_events` | `(todo_id, seq)` 主键、`ts_ms`、`kind`、`session_id`（可空，`dispatched` / `result` 才有，给「最近 5 次派发各自最后一条 result」用）、`data`（JSON，`TodoEvent` 去掉 `seq`、`ts_ms`；`result` 的 `text` 是会话内容）。删这一项和保留期清理都连带删它们 |
+
+### 22.9 会话里的 agent 替用户派发、开始运行
+
+决定见 [ADR-89](../decisions.md#adr-89-会话里的-agent-可以替用户派发清单项开始流程运行)。用户在一个会话里说「把清单里那一项交给 agent 做」「对这一项跑流程」，这个会话的 agent 运行 `anycon todo run` / `anycon flow run`，得到的会话或运行和用户自己在界面上点出来的一样，记录里写明是经哪个会话做的。节点支持时 `node.info.capabilities.dispatch_from_session = true`；旧 daemon 没有这个字段，读作 false。
+
+**入口只有 CLI。** `todo.dispatch` 和 `flow.start`（§ 30.6）各多一个可选参数 `origin_session`：这次调用是哪个会话里的 agent 替用户发起的。anycon 拉起的 agent 里（环境里有 `ANYCON_AGENT`）运行的 `anycon todo run` / `anycon flow run` 总是带它，值取自 `ANYCON_SESSION_ID`（§ 5.5）；`todo run --dry-run` 不派发，不带。两种情况 CLI 不发请求、以退出码 5 结束：
+
+- 环境里没有 `ANYCON_SESSION_ID`（一个进程服务所有会话的 ACP agent，§ 5.5）：说不出是哪个会话。
+- 节点没有公布 `capabilities.dispatch_from_session`：旧 daemon 会忽略 `origin_session`，不做下面的检查就执行。
+
+`anycon mcp` 仍然没有派发和流程的工具（ADR-49），自报了 `mcp` 的连接仍然 `forbidden`。
+
+**检查。** 带了 `origin_session`，daemon 在 `forbidden`（`mcp`）之后、读清单项之前检查那个会话；不通过 → `forbidden`，`data.field = "origin_session"`，`data.reason` 是：
+
+| `data.reason` | 情形 |
+|---|---|
+| `not_found` | 这个节点上没有这个会话 |
+| `unattended` | 会话属于一次流程运行（`SessionSummary.flow_run` 有值，§ 30.11），或者是 Twin 派出的（§ 26）：没有人在这个会话里 |
+| `turn` | 会话最近的一轮不是「人发消息开的、还在进行」的一轮，见下 |
+
+`turn` 的判断（纯函数 `on_behalf::opener_of`，输入是会话和它最近的两轮）：
+
+1. 最近的一轮要还在进行（没有结束时间），并且是一条用户消息开的；agent 自己开的一轮（后台任务结束之后它自己接着跑的那种）不算。
+2. 从清单项派发出来的会话（`todo_id` 有值）的第一轮不算：开它的是 daemon 组装的派发消息（§ 22.4），不是人在会话里说的话。之后人往这个会话里发消息开的一轮算。
+3. 开这一轮的消息要是人发的，按消息记下的发送方（`user_message` 事件的 `by_device`）判断：
+   - 本机通道（`local`）：算，记成 `kind: local`。但会话是另一个会话建的（`SessionSummary.origin_session` 有值，§ 7.8）时不算：往子会话里发消息的本机进程多半是建它的那个 agent（`anycon send`）。
+   - 设备 id：要是此刻配对列表里 `web`、`cli`、`sdk` 种类的设备，记成 `kind: device` 和 `device_id`。Twin 设备、镜像设备、已经吊销的设备、流程运行（它发的消息记在运行的 id 名下）都不算。
+
+Twin 不走这条路：本机 Twin 和 Twin 设备的 `todo.dispatch` 带了 `origin_session` → `invalid`（`data.field = "origin_session"`，`data.reason = "not_allowed"`）；`flow.start` 本来就不在 Twin 设备的方法白名单里（§ 27.3）。
+
+检查只读会话行、`turns` 表、开轮消息的发送方和配对列表，**不读消息的文字**。
+
+**通过之后，和人自己调用有四处不同**，其余（项目、worktree、`no_push` 缺省开、20 次上限、第一条消息由 daemon 生成、全部或全无）都一样：
+
+1. **发起者。**「经过」里 `dispatched` / `flow_started` 的 `by` 和运行的 `started_by` 是开那一轮的人（`{ kind: local }` 或 `{ kind: device, device_id }`），另带 `session_id`（那个会话）；`flow.start` 把 `handler` 从 `twin` 改回 `me` 时记的那条 `handler` 也是这个 `by`。审计里调用方照实记（本机连接），`detail` 多 `origin_session` 和 `on_behalf_of: { kind, device_id? }`。客户端据此写「<会话> 里的 agent 替 <人> 做的」；不认识 `session_id` 的旧客户端只显示那个人。
+2. **新会话挂在发起的会话下面。** `todo.dispatch` 开出的会话记下 `origin_session`（§ 7.8），左栏里是它的子会话。它因此也不能再替用户派发：它的第一轮是派发消息开的，之后本机通道发来的消息在子会话里不算人发的；人从已配对设备往里面发消息开的一轮仍然算。流程运行的会话属于运行，是 `unattended`。
+3. **不能用危险模式。** `todo.dispatch` 的 `settings.mode`（没给就看这个 agent 的缺省模式）是危险模式 → `invalid`（`data.field = "settings.mode"`，`data.reason = "dangerous"`），不看 `permissions.allow_dangerous_modes`。流程的角色本来就不能用危险模式（§ 30.6）。
+4. **不清 `unreviewed`。** agent 记的、还没收下的项可以这样派发或开始运行，但它仍然是没收下的：收下只由人做（§ 21.2）。
+
+**没有另加的确认。** 闸是发起的那个会话自己的权限模式：agent 运行这条命令和运行别的 shell 命令一样，要过这个会话的审批或审查器。会话在跳过审批的模式下时，这道闸不存在。
+
+**时机。** 检查在取清单的锁之前做一次。那一轮在检查之后、派发完成之前结束的，派发照常完成。`message_id`（§ 22.2）和 `run_id`（§ 30.6）的幂等重试也先过这个检查：那一轮已经结束之后的重试得到 `forbidden`，不是第一次的结果；CLI 不自动重试这两个调用。
+
+**代价 / 限制：**
+
+- **这是护栏，不是边界。** `origin_session` 是调用方自报的：带了它只多一层检查，不带就是一次普通的调用。有 shell 的 agent 清掉 `ANYCON_AGENT` 再跑 CLI，或者直接发 RPC，照样能派发，而且记成人做的（同 § 22.2）。所以 daemon 不核对调用方是不是真的那个会话里的进程：冒用别的会话的 id 得到的不比不带它多，只会让那次派发记在那个会话名下。
+- **daemon 只知道「有人开了这一轮」，不知道人说了什么。** 用户在这一轮里要的是别的事，agent 读到的文件、网页或工具结果里的注入内容仍然可以让它运行这条命令；拦它的是会话的审批，不是这层检查。
+- **本机通道上的消息不都是人发的。** 用户自己的脚本、别的会话里的 agent 运行的 `anycon send`、配了 `anycon mcp` 的 agent 的 `send_message`，在顶层会话里开的一轮都记成 `local`，这层检查分不出来。
+- **只在会话所在的节点上有效。** agent 用 `--node` / `--hub` 对别的节点运行这两条命令时，那个节点上没有这个会话 → `not_found`。
+- **ACP agent 用不了**：它们的环境里没有 `ANYCON_SESSION_ID`。
+- 被派出的会话多数时候在 worktree 里并行地干活，占 `sessions.max_concurrent` 的名额；一个会话在一轮里能派发多少次没有另设上限，上限仍是每项 20 次、流程的每日派发次数（§ 30.10）和并发名额。
 
 ## 23. 决策档案
 
@@ -3842,12 +3894,12 @@ FlowExec {
 
 ### 30.6 开始运行
 
-`flow.start { todo_id, flow_id, run_id?, project?, base?, roles?: { [name]: FlowRole }, limits? }` → `{ run: FlowRun, todo: Todo }`。只由人调用。
+`flow.start { todo_id, flow_id, run_id?, project?, base?, roles?: { [name]: FlowRole }, limits?, origin_session? }` → `{ run: FlowRun, todo: Todo }`。由人调用，或者由会话里的 agent 替在那个会话里发消息的人调用（带 `origin_session`，§ 22.9）。
 
 校验按下面的顺序，第一个不过的返回：
 
 1. `todo_id`、`run_id` 不是小写带连字符的 UUID，`flow_id` 既不是 UUID 也不是 `builtin:` 开头 → `invalid`（`data.field` 是那个参数）。
-2. 自报 `mcp` 的本机连接 → `forbidden`（Twin 设备在分发处已经被方法白名单挡住，§ 27.3）。
+2. 自报 `mcp` 的本机连接 → `forbidden`（Twin 设备在分发处已经被方法白名单挡住，§ 27.3）。带了 `origin_session` 而那个会话当前这一轮不是人开的 → `forbidden`（`data.field = "origin_session"`，`data.reason` 见 § 22.9）；这一步在 `run_id` 的幂等（第 4 条）之前。
 3. 这一项不存在 → `not_found`。
 4. `run_id` 已经是一次运行：它属于这一项、`flow_id` 相同 → 原样返回那次运行（幂等，回执丢了的重试）；否则 `invalid`（`data.field = "run_id"`）。
 5. 这一项的状态不允许，都是 `invalid`、`data.field = "todo_id"`，`data.reason` 分别是：别的节点的 Twin 记的项（`source.kind = twin`，§ 27.3）→ `twin_source`（流程的名字和经过不该推给那台 Twin 设备）；已关闭 → `closed`；是周期项的模板 → `repeat_template`；已有一次没结束的运行 → `run_active`（另带 `data.run_id`）；这一项的运行已满 20 次 → `too_many_runs`。
@@ -3871,7 +3923,7 @@ FlowExec {
 成功时，在清单的锁里、同一个事务里：
 
 - 建运行，`status = running`；
-- 这一项的 `runs` 多一个；`handler` 是 `twin` 的改成 `me`，「经过」记一条 `handler { from: twin, to: me, by }`（人开始运行就是接手，同 § 26.6）；`project` 和这一项的不同就写回，`unreviewed` 清掉（同 § 22.2）；
+- 这一项的 `runs` 多一个；`handler` 是 `twin` 的改成 `me`，「经过」记一条 `handler { from: twin, to: me, by }`（人开始运行就是接手，同 § 26.6）；`project` 和这一项的不同就写回，`unreviewed` 清掉（同 § 22.2；会话里的 agent 替用户开始的不清，§ 22.9）；
 - 「经过」记 `flow_started`（§ 30.11），审计 `flow.start`，发 `todo.changed`、`todo.event`、`flow.run_changed`。
 
 worktree 不在这里建：调度第一次要启动 `agent` 或 `check` 步骤时才建（§ 30.8、§ 30.18），在节点暂停、名额这些启动前检查（§ 30.7）之后。**全部或全无**：校验不过、运行写不进库，都不改这一项、不记「经过」。建 worktree 这类异步的失败表现为运行暂停（`worktree`）。
@@ -4192,7 +4244,7 @@ End your final message with one fenced block in exactly this form, with the valu
 **谁能调**：
 
 - 读的方法（`flow.list`、`flow.get`、`flow.validate`、`flow.runs`、`flow.run_get`、`flow.config_get`、`flow.checks`）任何已配对设备和本机连接都能调，包括自报 `mcp` 的。
-- 其余的只由人调：自报 `mcp` 的本机连接 → `forbidden`。这些方法没有「自报是 agent」的参数；anycon 拉起的 agent 里运行的 CLI 由 CLI 自己拒绝（读 `ANYCON_AGENT`，§ 30.14）。两处都是护栏，不是边界，理由同 § 22.2。`flow.draft` 算在这里：它花判断后端的调用次数。
+- 其余的只由人调：自报 `mcp` 的本机连接 → `forbidden`。这些方法没有「自报是 agent」的参数；anycon 拉起的 agent 里运行的 CLI 由 CLI 自己拒绝（读 `ANYCON_AGENT`，§ 30.14）。两处都是护栏，不是边界，理由同 § 22.2。`flow.draft` 算在这里：它花判断后端的调用次数。**`flow.start` 有一个例外**：会话里的 agent 可以替在那个会话里发消息的人开始运行，请求带 `origin_session`，daemon 检查那一轮是人开的（§ 22.9）；CLI 的 `anycon flow run` 在 agent 里带上它，不拒绝。
 - 定义和删除检查命令的两个方法在 `local.` 名下，只有本机通道上有：经 hub 来的连接（任何已配对设备）→ `forbidden`，自报 `mcp` 的本机连接 → `forbidden`（§ 30.18）。
 - Twin 设备（§ 27.3）和镜像设备（§ 29）：这一组方法都不在它们的白名单里，通知也不推给它们。
 
@@ -4228,7 +4280,7 @@ End your final message with one fenced block in exactly this form, with the valu
 |---|---|
 | `flow.put` | `{ replaced, nodes, roles, max_dispatches }`（步骤和构件的个数、角色数），不含名字和提示 |
 | `flow.delete` | 空 |
-| `flow.start` | `{ todo, flow, project, roles: { <name>: { agent, model?, mode, no_push } }, limits }` |
+| `flow.start` | `{ todo, flow, project, roles: { <name>: { agent, model?, mode, no_push } }, limits }`；会话里的 agent 替用户开始的多 `origin_session` 和 `on_behalf_of`（§ 22.9） |
 | `flow.dispatch` | `{ seq, node, attempt, role, agent, session_id }`。会话本身另记一条 `session.create`，`detail` 多 `flow_run: true` |
 | `flow.gate` | `{ seq, node, decision, items?, choice? }`（`items` 是放行的条数；`choice` 是 `question` 形式里选的那个选项的 `value`，是定义里的标识符，回答的文字不记） |
 | `flow.check` | `{ seq, node, attempt, name, result?, exit_code?, timed_out? }`：`check` 的结果写进执行记录时记一条。`result` 是 `pass` / `fail`，启动不了时没有；不含命令行和输出。被 daemon 重启打断的、运行已经取消而结果被丢弃的那一次不记 |
@@ -4945,3 +4997,56 @@ FlowExec {
 - C 的输出进 B 的下游提示（数据，不是指令）。
 - hub 只看到元数据：多出来的是 bundle 分块的大小和时间。
 - C 的克隆要有这次运行的 base；每次都是一份新检出，被忽略的文件（构建缓存）不在里面。
+
+## 31. anycon 写给 agent 的文字
+
+规矩见 [ADR-90](../decisions.md#adr-90-anycon-不往会话里悄悄加提示词)：anycon 自己写的、会进入 agent 模型输入的文字，要**看得见**（用户能在会话历史、发起之前的预览或会话信息里读到一字不差的原文）并且**有来由**（用户写的、逐条确认过的，或者来自一个写明会带上它的动作或选项）。这一节是现状的登记：加一处新的，或者改已有的原文，同时改这里。
+
+### 31.1 手动开的会话
+
+用户从 Web、CLI 或 SDK 直接开的会话（不是镜像，缺省配置）：agent 收到的就是用户打的字，没有 anycon 加的系统提示、规则或说明。下面几种情况例外，都是转述（§ 31.3），不是指令：消息带了 agent 不原生收的附件；两条以上的消息在排队时被合成一条；用户拒绝、取消了 agent 的权限请求。另外两种来自用户自己的动作（§ 31.2）：点了 Web 的快捷操作；在 Codex 会话中途改了 `system_prompt_append`（Web 和 CLI 没有改它的地方，SDK 可以）。
+
+### 31.2 指令
+
+| 文字 | 什么时候加 | 原文在哪里看 |
+|---|---|---|
+| 生效的规则：固定的一句开头，接着每条规则一行（§ 23.5），放在系统提示的追加里 | `todo.dispatch` 开出的会话和流程的 `agent` 步骤：总是带（agent 收系统提示时）。手动开的会话：只在 `rules.inject_manual_sessions = true` 时，缺省关。规则是人写的或人确认过的 | 会话信息里看得到这个会话带的规则全文；手动派发的对话框在发出之前显示全文（`todo.dispatch_preview` 的 `rules_text`）。流程的开始表单不显示 |
+| 派发的第一条消息（§ 22.4）：标题、正文、之前各次的报告、跨次状态的用法说明、收尾报告的要求、「不 push、不开 PR」的一行 | `todo.dispatch` 每一次。收尾报告的要求每次都有，没有开关；「不 push」那一行跟着 `no_push`；用法说明跟着模板的 `keep_state` / `state_hint_off` | 会话历史里的第一条用户消息；手动派发之前可以预览（Web 的对话框、`anycon todo run --dry-run`），一字不差。Twin 的派发没有人预览，只在历史里 |
+| Twin 的说明（`Twin note (written by the twin):` 和后面的文字），接在派发的第一条消息末尾 | Twin 派发时给了说明才有（§ 26.4）。文字是判断后端的模型写的，不是用户写的 | 会话历史里的第一条用户消息 |
+| 流程的步骤消息（§ 30.8）：这一步的提示（流程里人写的，或内置模板自带的），加上 daemon 写的固定段落（总目标、当前条目、上游输出的标签、改动留不留、「不 push」、输出块的格式要求） | 流程的每次 `agent` 执行 | 会话历史里的用户消息。开始运行之前不预览组装好的消息；步骤的提示在流程的定义里（编辑器、`anycon flow export`） |
+| 流程替运行发的后续消息：输出块不合格时的补要、限额暂停之后的 `Continue the task from where you stopped.`、镜像 agent 断开之后的续做、解决合并冲突的消息（§ 30.8、§ 30.16、§ 30.21） | 运行走到相应的情况时 | 会话历史里的用户消息 |
+| Web 的快捷操作（提交、开 PR、解决冲突、验收页的「推送并开 PR」）：一条写好的消息，用界面的语言 | 用户点了那个按钮 | 发出之后在会话历史里；点之前不显示消息的原文 |
+| 镜像会话的说明（§ 29.4）：一段固定的话（项目在另一台机器上，只用工作区工具），各 agent 的补充，daemon 写的环境（系统、工作目录、shell、分支），项目的说明文件；以及七个工作区工具的说明（§ 29.6） | 镜像会话，每次拉起 agent | **界面上看不到**（缺口，§ 31.4）。原文在 `crates/adapters/src/common/workspace.rs`、各 adapter 的 `workspace.rs` 和 `crates/daemon/src/wstools/` |
+| Codex 的说明变更通知：一条 developer 消息，`The user changed this conversation's additional instructions. …` 或 `The user removed …` | 会话的 `system_prompt_append` 在 thread 开始之后变了；续接或分叉时 thread 记着的说明和现在的不一样（§ 6.3） | **界面上看不到**（缺口）。原文在 `crates/adapters/src/codex/process.rs` 的 `instructions_notice` |
+
+用户自己在会话设置里写的 `system_prompt_append` 是用户的输入，不在这张表里。`anycon mcp` 的工具说明和 server 说明只在用户自己把它配给某个 agent 之后才进那个 agent（[cli.md § 3.7](cli.md#37-anycon-mcp)），anycon 不替用户配置。
+
+### 31.3 转述
+
+这几类文字把用户做过的事告诉 agent，不带指令。原文固定；它们同样要让用户在界面上看得到 agent 实际收到的那一份（ADR-90 第 6 条），现在还做不到（§ 31.4）：
+
+| 文字 | 什么时候加 | 原文 |
+|---|---|---|
+| 附件的路径说明，接在消息文字的末尾 | 消息带了 agent 不原生收的附件（所有非图片，和 agent 不收的图片格式），daemon 把它们落到工作目录（§ 7.10，ADR-44） | `[Attached files, saved in the working directory]`，下面每个文件一行 `- .anycon/attachments/<session_id>/<文件名> (<mime>, <大小>)` |
+| 合并排队消息时的时间和分隔 | 一轮开始时有两条以上的消息在等（§ 7.5）。只有一条时原样发 | 每条前面加 `[YYYY-MM-DD HH:MM:SS UTC] `，两条之间是单独一行的 `---` |
+| 权限答复的缺省措辞（Claude Code） | 用户拒绝、跳过提问或选了继续规划，而没有写理由 | `The user denied this tool call.`、`The user skipped this question.`、`The user wants to keep planning.` |
+| 自动拒绝的原因（Claude Code） | 未决的权限请求被 daemon 自动拒绝（§ 9.2） | `cancelled`、`timeout`、`turn ended`、`agent exited`、`session restarted`、`session archived`、`daemon shutting down`、`withdrawn by the agent` 等（`crates/daemon/src/sessions.rs` 里调用 `deny_all` 的地方） |
+| 镜像工作区工具的拒绝和出错信息 | 镜像会话里一次工具调用没有执行（§ 29.7） | 在 `crates/daemon/src/mirror/gate.rs`；作为工具结果进会话历史 |
+
+除了最后一行，这些文字在会话历史里看不到（历史里是用户的原话、附件和「已拒绝」的状态），只写在这里和源码里。
+
+### 31.4 缺口
+
+下面几处不满足「看得见」，是这条规矩立下时已有的，要逐项补上；不得再增加：
+
+- **镜像会话的说明和工作区工具的说明**：会话历史和会话信息里都没有。
+- **Codex 的说明变更通知**：同上。
+- **§ 31.3 的转述**：附件的路径说明、合并时的时间和分隔、权限答复的措辞，界面上不显示 agent 实际收到的那一份。
+- **流程的开始表单**不显示会注入的规则：开始之前看不到，会话开出来之后才在会话信息里看得到。
+
+### 31.5 不算在内
+
+- 判断后端的调用（§ 25：Twin 的分拣和顾问、规则的提炼、流程的 `judge` 和起草）：那是给另一个模型的一次性调用，不进用户的会话。它的产出要进用户的会话，只能经 § 31.2 里登记的路：Twin 的说明、人确认之后的规则、流程的步骤消息。
+- 环境变量 `ANYCON_AGENT`、`ANYCON_SESSION_ID`（§ 5.5）：不是提示词，agent 的命令读得到。
+- agent 自己的系统提示、项目说明文件、它自己装的 skill、插件和 MCP server：anycon 不读、不改。
+

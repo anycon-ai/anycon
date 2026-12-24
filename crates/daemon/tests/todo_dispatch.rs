@@ -280,7 +280,7 @@ async fn dispatch_opens_a_worktree_session_and_links_it() {
             assert_eq!((session_id.as_str(), agent.as_str()), (r.session.id.as_str(), "fake"));
             assert_eq!(*workspace_mode, SessionWorkspaceMode::Worktree);
             assert!(!no_push);
-            assert_eq!(*by, TodoActor { id: None, kind: TodoSourceKind::Local, device_id: None });
+            assert_eq!(*by, TodoActor { id: None, kind: TodoSourceKind::Local, device_id: None, session_id: None });
         }
         other => panic!("{other:?}"),
     }
@@ -471,7 +471,15 @@ async fn an_mcp_connection_cannot_dispatch_but_a_paired_device_can() {
     let h = wait_history(&td, &mut cli, &t.id, 1).await;
     match &h.last().unwrap().data {
         TodoEventData::Dispatched { by, .. } => {
-            assert_eq!(*by, TodoActor { id: None, kind: TodoSourceKind::Device, device_id: Some("dev-phone".into()) })
+            assert_eq!(
+                *by,
+                TodoActor {
+                    id: None,
+                    kind: TodoSourceKind::Device,
+                    device_id: Some("dev-phone".into()),
+                    session_id: None
+                }
+            )
         }
         other => panic!("{other:?}"),
     }
@@ -756,7 +764,7 @@ async fn a_persons_state_is_never_changed_by_session_activity() {
         vec![(
             TodoState::Open,
             TodoState::Waiting,
-            TodoActor { id: None, kind: TodoSourceKind::Local, device_id: None }
+            TodoActor { id: None, kind: TodoSourceKind::Local, device_id: None, session_id: None }
         )]
     );
     td.shutdown().await;

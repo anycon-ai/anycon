@@ -50,6 +50,7 @@ pub mod logtail;
 pub mod mirror;
 pub mod node_os;
 pub mod notify;
+pub mod on_behalf;
 pub mod peers;
 pub mod preview;
 pub mod remote_config;

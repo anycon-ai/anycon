@@ -375,7 +375,12 @@ async fn insert_copy(
     .await
     .map_err(internal)?;
     let handler_event = if copy.handler != TodoHandler::Me {
-        let by = TodoActor { kind: TodoSourceKind::Repeat, id: Some(template.id.clone()), device_id: None };
+        let by = TodoActor {
+            kind: TodoSourceKind::Repeat,
+            id: Some(template.id.clone()),
+            device_id: None,
+            session_id: None,
+        };
         let data = TodoEventData::Handler { from: TodoHandler::Me, to: copy.handler, by };
         Some(crate::todo_dispatch::event_append_on(tx, &copy.id, now, data).await.map_err(internal)?)
     } else {

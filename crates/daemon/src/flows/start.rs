@@ -70,6 +70,11 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
     if caller.is_mcp() {
         return Err(forbidden_human());
     }
+    // 会话里的 agent 替用户开始运行（§ 22.9）：那个会话当前这一轮得是人发消息开的
+    let behalf = match p.origin_session.as_deref() {
+        Some(origin) => Some(crate::on_behalf::check(c, origin).await?),
+        None => None,
+    };
     let run_id = p.run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let (_w, old, flow, bounds, given, project, (base, base_display, base_sha)) = loop {
         // 3. 这一项存在
@@ -224,7 +229,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         dispatches: 0,
         worktree: None,
         last_seq: 0,
-        started_by: actor_of(caller),
+        started_by: behalf.clone().unwrap_or_else(|| actor_of(caller)),
         started_ms,
         finished_ms: None,
     };
@@ -241,13 +246,16 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
     if project_changed {
         new.project = given.clone();
     }
-    let unreviewed_cleared = old.unreviewed;
-    new.unreviewed = false;
+    // 收下只由人做（§ 21.2）：会话里的 agent 替用户开始运行不清 `unreviewed`
+    let unreviewed_cleared = old.unreviewed && behalf.is_none();
+    if unreviewed_cleared {
+        new.unreviewed = false;
+    }
     let handler_changed = old.handler == TodoHandler::Twin;
     if handler_changed {
         new.handler = TodoHandler::Me;
     }
-    let by = actor_of(caller);
+    let by = run.started_by.clone();
     // 项自己的内容变了（项目、收下、处理人）才动 `updated_ms`；多一次运行不算修改内容
     let item_changed = project_changed || unreviewed_cleared || handler_changed;
     if item_changed {
@@ -309,20 +317,18 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
             (name, v)
         })
         .collect();
-    c.audit
-        .record(
-            caller,
-            "flow.start",
-            Some(&run.id),
-            json!({
-                "todo": new.id,
-                "flow": run.flow_id,
-                "project": run.project,
-                "roles": role_audit,
-                "limits": run.limits,
-            }),
-        )
-        .await;
+    let mut detail = json!({
+        "todo": new.id,
+        "flow": run.flow_id,
+        "project": run.project,
+        "roles": role_audit,
+        "limits": run.limits,
+    });
+    if let Some(b) = &behalf {
+        detail["origin_session"] = json!(b.session_id);
+        detail["on_behalf_of"] = crate::todo_dispatch::on_behalf_audit(b);
+    }
+    c.audit.record(caller, "flow.start", Some(&run.id), detail).await;
     new.runs.push(run.id.clone());
     new.activity = compute_activity(&c.sessions, &new).await;
     c.sessions.todo_signal().note_sent(&new.id, new.activity);

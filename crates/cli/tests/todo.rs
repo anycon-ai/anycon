@@ -462,39 +462,92 @@ async fn run_hands_an_item_to_an_agent_and_history_shows_what_happened() {
     n.stop().await;
 }
 
+/// 等会话到某个状态（`anycon ls --all --json`）。
+async fn wait_session_status(n: &Node, session: &str, status: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let ls = n.cli(&["ls", "--all", "--json"]).await.json();
+        let now = ls["sessions"].as_array().unwrap().iter().find(|s| s["id"] == session).map(|s| s["status"].clone());
+        if now.as_ref().and_then(Value::as_str) == Some(status) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "session {session} never became {status}: {now:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// 会话里的 agent 运行 `anycon todo run`：是替在这个会话里发消息的人做的（docs/spec/daemon.md § 22.9）。
+/// 说不出是哪个会话、或者这一轮不是人开的 → 退出码 5，什么都不改。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn run_is_refused_inside_an_agent_session_but_history_is_not() {
+async fn run_inside_an_agent_session_works_only_for_the_person_who_opened_the_turn() {
     let n = node().await;
     std::fs::create_dir_all(n.ws.join("proj")).unwrap();
     let t = n.add("Guarded").await;
     let id = t["id"].as_str().unwrap().to_string();
-    let agent_env = [("ANYCON_AGENT", "1")];
-    let r =
-        n.cli_env(&["todo", "run", &id[..8], "--agent", "mock", "--project", "proj", "--allow-push"], &agent_env).await;
+    let run = ["todo", "run", &id[..8], "--agent", "mock", "--project", "proj", "--allow-push", "--local"];
+    let untouched = || async {
+        let after = n.todos(false).await;
+        assert_eq!(
+            (after[0]["state"].as_str(), after[0]["sessions"].as_array().map(Vec::len)),
+            (Some("open"), Some(0))
+        );
+    };
+
+    // 环境里没有会话 id：说不出替谁做
+    let r = n.cli_env(&run, &[("ANYCON_AGENT", "1")]).await;
+    assert_eq!(r.code, 5, "{}", r.stderr);
+    assert!(r.stderr.contains("ANYCON_SESSION_ID") && r.stderr.contains("Tell the user"), "{}", r.stderr);
+    untouched().await;
+
+    // 人开的那一轮已经结束：没有人正在要它做这件事
+    let idle = n.cli(&["new", "--agent", "mock", "--no-wait", "--json", "hello"]).await;
+    assert_eq!(idle.code, 0, "{}", idle.stderr);
+    let idle = idle.json()["id"].as_str().unwrap().to_string();
+    wait_session_status(&n, &idle, "idle").await;
+    let r = n.cli_env(&run, &[("ANYCON_AGENT", "1"), ("ANYCON_SESSION_ID", idle.as_str())]).await;
     assert_eq!(r.code, 5, "{}", r.stderr);
     assert!(
-        r.stderr.contains("not available inside an anycon agent session") && r.stderr.contains("ANYCON_AGENT"),
+        r.stderr.contains("was not started by a message from a person") && r.stderr.contains("Tell the user"),
         "{}",
         r.stderr
     );
-    assert!(
-        r.stderr.contains("handing a to-do to an agent") && !r.stderr.contains("closing, reopening"),
-        "{}",
-        r.stderr
-    );
-    let after = n.todos(false).await;
-    assert_eq!((after[0]["state"].as_str(), after[0]["sessions"].as_array().map(Vec::len)), (Some("open"), Some(0)));
-    // history 只读，照常
-    assert_eq!(n.cli_env(&["todo", "history", &id[..8]], &agent_env).await.code, 0);
-    // 空值和 "0" 不算在 agent 里
+    // 节点上没有这个会话
+    let r = n.cli_env(&run, &[("ANYCON_AGENT", "1"), ("ANYCON_SESSION_ID", "sess_doesnotexist0000000000")]).await;
+    assert_eq!(r.code, 5, "{}", r.stderr);
+    assert!(r.stderr.contains("does not have the session"), "{}", r.stderr);
+    untouched().await;
+
+    // 人发的消息开的一轮还在进行（mock 在等权限答复）：派发，记下是从哪个会话来的
+    let asking = n.cli(&["new", "--agent", "mock", "--no-wait", "--json", "needs permission"]).await;
+    assert_eq!(asking.code, 0, "{}", asking.stderr);
+    let asking = asking.json()["id"].as_str().unwrap().to_string();
+    wait_session_status(&n, &asking, "waiting_permission").await;
+    let agent_env = [("ANYCON_AGENT", "1"), ("ANYCON_SESSION_ID", asking.as_str())];
+    // --dry-run 不派发，在 agent 里照常
+    let mut dry = run.to_vec();
+    dry.push("--dry-run");
+    assert_eq!(n.cli_env(&dry, &agent_env).await.code, 0);
+    untouched().await;
+    let mut json = run.to_vec();
+    json.push("--json");
+    let r = n.cli_env(&json, &agent_env).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["session"]["origin_session"], asking.as_str());
+    assert_eq!(j["session"]["todo_id"], id.as_str());
+    // history 只读，照常；「经过」写明是会话里的 agent 替谁做的
+    let h = n.cli_env(&["todo", "history", &id[..8]], &agent_env).await;
+    assert_eq!(h.code, 0, "{}", h.stderr);
+    assert!(h.stdout.contains(&format!("by the agent in session {asking} for this machine")), "{}", h.stdout);
+    let events = n.cli(&["todo", "history", &id[..8], "--json"]).await.json();
+    let dispatched = events["events"].as_array().unwrap().iter().find(|e| e["kind"] == "dispatched").unwrap().clone();
+    assert_eq!(dispatched["by"], serde_json::json!({ "kind": "local", "session_id": asking }));
+
+    // 空值和 "0" 不算在 agent 里：和人敲的一样，不带会话
     for off in ["", "0"] {
-        let r = n
-            .cli_env(
-                &["todo", "run", &id[..8], "--agent", "mock", "--project", "proj", "--allow-push", "--local"],
-                &[("ANYCON_AGENT", off)],
-            )
-            .await;
+        let r = n.cli_env(&json, &[("ANYCON_AGENT", off), ("ANYCON_SESSION_ID", idle.as_str())]).await;
         assert_eq!(r.code, 0, "ANYCON_AGENT={off:?}: {}", r.stderr);
+        assert!(r.json()["session"]["origin_session"].is_null(), "ANYCON_AGENT={off:?}");
     }
     n.stop().await;
 }

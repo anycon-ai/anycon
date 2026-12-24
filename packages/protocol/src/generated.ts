@@ -538,6 +538,23 @@ export type Event =
       type: "message_delivery";
     }
   | {
+      kind: AgentInputKind;
+      /**
+       * `attachments`、`merged`：这段文字属于哪几条用户消息。
+       */
+      message_ids?: string[];
+      /**
+       * `permission_reply`：答复的是哪个权限请求。
+       */
+      request_id?: string | null;
+      /**
+       * agent 收到的原文。超过事件的大小上限时截断，`truncated = true`。
+       */
+      text: string;
+      truncated?: boolean;
+      type: "agent_input";
+    }
+  | {
       type: "unknown";
     };
 export type RewindScope = "conversation" | "files" | "both" | "unknown";
@@ -594,6 +611,18 @@ export type ActivityState = "none" | "retrying" | "compacting";
  * `Event::MessageDelivery` 的状态。目前只有 `uncertain`；未来如有别的取值，客户端把不认识的当成没有标记。
  */
 export type MessageDeliveryState = "uncertain";
+/**
+ * `Event::AgentInput` 的种类。之后可能多出新的值，客户端把不认识的按 `unknown` 显示原文。
+ */
+export type AgentInputKind =
+  | "unknown"
+  | "attachments"
+  | "merged"
+  | "permission_reply"
+  | "instructions_changed"
+  | "mirror_instructions"
+  | "mirror_tools"
+  | "mirror_reviewer";
 /**
  * 流程里的一个步骤或构件，`kind` 是标签（§ 30.2）。
  * `Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。
@@ -3969,6 +3998,11 @@ export interface MirrorDecision {
   answers?: {
     [k: string]: unknown;
   } | null;
+  /**
+   * 这次答复不是人做的：B 的 daemon 自动答复（超时、取消、不支持的请求），`message` 是它写的原因。A 上的 adapter 据此
+   * 把交给 agent 的那句话报告回来（`agent_input`），B 记进会话历史。缺省 `false`；旧的 B 不发。
+   */
+  automatic?: boolean;
   /**
    * 附给 agent 的说明。
    */

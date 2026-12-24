@@ -9,12 +9,26 @@ use std::time::{Duration, Instant};
 
 use anycon_adapters::ClaudeCodeAdapter;
 use anycon_agent_api::{Adapter, AdapterError, AgentEvent, AgentHandle, PermissionDecision, ResumeHandle, UserInput};
-use anycon_protocol::{AttachmentRef, Event, PermissionKind, SessionSettings, TurnDoneReason};
+use anycon_protocol::{AgentInputKind, AttachmentRef, Event, PermissionKind, SessionSettings, TurnDoneReason};
 use common::*;
 use serde_json::{json, Value};
 
 fn decision(id: &str) -> PermissionDecision {
     PermissionDecision { option_id: Some(id.into()), ..Default::default() }
+}
+
+/// adapter 报告的 `agent_input`（它交给 agent 的、anycon 写的文字）：`(种类, 原文, 权限请求 id)`。
+fn agent_inputs(evs: &[AgentEvent]) -> Vec<(AgentInputKind, String, Option<String>)> {
+    evs.iter()
+        .filter_map(|e| match e {
+            AgentEvent::Event(Event::AgentInput { kind, text, message_ids, request_id, truncated: false })
+                if message_ids.is_empty() =>
+            {
+                Some((*kind, text.clone(), request_id.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn turn_done(evs: &[AgentEvent]) -> (u64, TurnDoneReason) {
@@ -400,6 +414,7 @@ async fn permission_deny_carries_the_message() {
     h.respond_permission(
         "req-deny-1",
         PermissionDecision {
+            by_device: Some("device".into()),
             option_id: Some("deny".into()),
             message: Some("use cargo clean instead".into()),
             ..Default::default()
@@ -408,10 +423,41 @@ async fn permission_deny_carries_the_message() {
     .await
     .unwrap();
     let rest = collect_until(&mut h, is_turn_done).await;
+    // 理由是用户自己写的（daemon 已经记在 `permission_resolved` 里）：adapter 不再另外报告一份
     assert_eq!(names(&rest)[0], "tool_result");
+    assert_eq!(agent_inputs(&rest), vec![]);
     let reply = fx.wait_stdin("control_response", |m| m["type"] == "control_response").await;
     assert_eq!(reply["response"]["response"], json!({"behavior": "deny", "message": "use cargo clean instead"}));
     h.shutdown().await.unwrap();
+}
+
+/// 拒绝时用户没写理由（缺省措辞），或者是 daemon 自动拒绝的（没有设备，带的是原因）：agent 收到的那句话是 anycon 写的，
+/// 送出之后原样报告，daemon 记进会话历史（docs/spec/daemon.md § 31）。
+#[tokio::test]
+async fn a_deny_without_the_users_own_words_reports_the_text_the_agent_received() {
+    let by_user = PermissionDecision {
+        by_device: Some("device".into()),
+        option_id: Some("deny".into()),
+        message: Some("  ".into()),
+        ..Default::default()
+    };
+    let by_daemon =
+        PermissionDecision { option_id: Some("deny".into()), message: Some("timeout".into()), ..Default::default() };
+    for (decision, text) in [(by_user, "The user denied this tool call."), (by_daemon, "timeout")] {
+        let fx = Harness::new().script("permission_deny.jsonl");
+        let mut h = fx.spawn(SessionSettings::default(), None).await;
+        h.send(input("clean")).await.unwrap();
+        let _ = collect_until(&mut h, is_permission).await;
+        h.respond_permission("req-deny-1", decision).await.unwrap();
+        let rest = collect_until(&mut h, is_turn_done).await;
+        let reply = fx.wait_stdin("control_response", |m| m["type"] == "control_response").await;
+        assert_eq!(reply["response"]["response"], json!({"behavior": "deny", "message": text}));
+        assert_eq!(
+            agent_inputs(&rest),
+            vec![(AgentInputKind::PermissionReply, text.to_string(), Some("req-deny-1".to_string()))]
+        );
+        h.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -2189,7 +2235,7 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
     let id = handle.resume_handle().unwrap().agent_session_id;
     assert!(uuid_like(&id));
     handle.send(input("hello")).await.unwrap();
-    collect_until(&mut handle, is_turn_done).await;
+    let first_run = collect_until(&mut handle, is_turn_done).await;
     let changed = handle
         .set_settings(&SessionSettings { mode: Some("bypassPermissions".into()), ..Default::default() })
         .await
@@ -2198,14 +2244,20 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
     assert!(!fx.stdin_messages().iter().any(|m| m["request"]["subtype"] == "set_permission_mode"));
     req.resume = handle.resume_handle();
     let prompt_before_resume = assert_prompt(&fx, &project_instructions);
+    // 拉起之后报告一次交给 agent 的说明，和提示文件里的一字不差
+    let sent = std::fs::read_to_string(&prompt_before_resume).unwrap();
+    assert_eq!(agent_inputs(&first_run), vec![(AgentInputKind::MirrorInstructions, sent, None)]);
     handle.shutdown().await.unwrap();
     assert!(!prompt_before_resume.exists());
 
     req.workspace.as_mut().unwrap().context.claude_md = None;
     let mut handle = adapter.spawn(req.clone()).await.unwrap();
     handle.send(input("hello again")).await.unwrap();
-    collect_until(&mut handle, is_turn_done).await;
+    let resumed_run = collect_until(&mut handle, is_turn_done).await;
     let prompt_after_resume = assert_prompt(&fx, "Fallback instructions");
+    // 续接的进程同样带着说明（这次内容变了）：再报告一次
+    let sent = std::fs::read_to_string(&prompt_after_resume).unwrap();
+    assert_eq!(agent_inputs(&resumed_run), vec![(AgentInputKind::MirrorInstructions, sent, None)]);
     handle.shutdown().await.unwrap();
     assert!(!prompt_after_resume.exists());
     assert_eq!(std::fs::read_dir(&fx.project).unwrap().count(), 0);
@@ -2254,6 +2306,53 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
     assert!(std::fs::read_dir(&fx.project).unwrap().next().is_none());
 }
 
+/// 镜像运行里，工作区工具和提问之外的工具由 adapter 自己拒绝，不问人。拒绝时带给 agent 的那句话是 anycon 写的：
+/// 写给 CLI 之后原样报告（docs/spec/daemon.md § 31.3）。
+#[tokio::test]
+async fn a_tool_the_mirrored_adapter_denies_itself_reports_the_text_the_agent_received() {
+    use anycon_agent_api::{
+        WorkspaceBinding, WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContext, WorkspaceServer,
+    };
+    use std::sync::Arc;
+
+    struct NoCalls;
+    #[async_trait::async_trait]
+    impl WorkspaceCaller for NoCalls {
+        async fn call(&self, _: WorkspaceCall) -> WorkspaceCallResult {
+            panic!("Claude must use MCP")
+        }
+    }
+
+    let fx = Harness::new().script("permission_deny.jsonl");
+    let mut req = fx.request(SessionSettings::default(), None).await;
+    req.workspace = Some(WorkspaceBinding {
+        review: None,
+        tools: vec![],
+        context: WorkspaceContext {
+            environment: "Remote".into(),
+            claude_md: None,
+            agents_md: None,
+            system_prompt_append: None,
+        },
+        caller: Arc::new(NoCalls),
+        server: WorkspaceServer { command: fake_claude(), args: vec![], env: Default::default() },
+        parents: Default::default(),
+    });
+    let mut handle = ClaudeCodeAdapter::with_timings(fast_timings()).spawn(req).await.unwrap();
+    handle.send(input("clean")).await.unwrap();
+    let events = collect_until(&mut handle, is_turn_done).await;
+    // 没有交给人：没有权限请求，CLI 收到的是 adapter 写的拒绝
+    assert!(!events.iter().any(is_permission));
+    let text = "Tool is unavailable in a mirrored workspace";
+    let reply = fx.wait_stdin("control_response", |m| m["type"] == "control_response").await;
+    assert_eq!(reply["response"]["response"], json!({"behavior": "deny", "message": text}));
+    let reported = agent_inputs(&events);
+    assert_eq!(reported.len(), 2);
+    assert_eq!(reported[0].0, AgentInputKind::MirrorInstructions);
+    assert_eq!(reported[1], (AgentInputKind::PermissionReply, text.to_string(), Some("req-deny-1".to_string())));
+    handle.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn reviewed_mirrored_spawn_uses_auto_mode_and_allows_only_unreviewed_tools() {
     use anycon_agent_api::{
@@ -2300,7 +2399,7 @@ async fn reviewed_mirrored_spawn_uses_auto_mode_and_allows_only_unreviewed_tools
     // 还没发任何输入：拉起前的撤销已经生效。
     assert!(!review.take_reviewed(Some("x")));
     handle.send(input("hello")).await.unwrap();
-    collect_until(&mut handle, is_turn_done).await;
+    let events = collect_until(&mut handle, is_turn_done).await;
     handle.shutdown().await.unwrap();
     let launch = fx.log_entries().into_iter().find(|l| l["kind"] == "argv").unwrap();
     let args: Vec<&str> = launch["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
@@ -2311,6 +2410,15 @@ async fn reviewed_mirrored_spawn_uses_auto_mode_and_allows_only_unreviewed_tools
     let settings = args.iter().find_map(|a| a.strip_prefix("--settings=")).unwrap();
     let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
     assert_eq!(settings["autoMode"]["environment"][0], "$defaults");
+    // 给分类器的那句环境说明是 anycon 写的：拉起之后和交给 agent 的说明一起原样报告
+    let reported = agent_inputs(&events);
+    assert_eq!(
+        reported.iter().map(|(kind, ..)| *kind).collect::<Vec<_>>(),
+        vec![AgentInputKind::MirrorInstructions, AgentInputKind::MirrorReviewer]
+    );
+    assert!(reported[0].1.starts_with("The project is on another machine.") && reported[0].1.ends_with("Remote"));
+    assert_eq!(json!(reported[1].1), settings["autoMode"]["environment"][1]);
+    assert!(reported[1].1.starts_with("The mcp__anycon_workspace tools act on the user's own project"));
     // 这个假 CLI 的 init 没有 permissionMode: auto，所以不会被确认
     assert!(!review.take_reviewed(Some("toolu")));
 }

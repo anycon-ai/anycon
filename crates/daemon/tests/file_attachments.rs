@@ -130,6 +130,20 @@ async fn errors(td: &TestDaemon, c: &mut TestClient, sid: &str) -> Vec<(String, 
         .collect()
 }
 
+/// 历史里的 `agent_input`（anycon 自己加进 agent 输入的文字）：`(种类, 原文, 它属于哪几条消息)`。
+async fn agent_inputs(td: &TestDaemon, c: &mut TestClient, sid: &str) -> Vec<(AgentInputKind, String, Vec<String>)> {
+    history(td, c, sid)
+        .await
+        .into_iter()
+        .filter_map(|e| match e.event {
+            Event::AgentInput { kind, text, message_ids, request_id: None, truncated: false } => {
+                Some((kind, text, message_ids))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn blob_file(td: &TestDaemon, a: &AttachmentRef, ext: &str) -> PathBuf {
     td.paths.blobs_dir().join(format!("{}.{ext}", a.blob_id))
 }
@@ -285,6 +299,15 @@ async fn a_non_native_attachment_is_saved_in_the_working_directory_and_listed_in
         })
         .collect();
     assert_eq!(users, vec![("see these".to_string(), vec![pdf.clone(), img.clone()])]);
+    // 追加的清单是 anycon 写的：单独记一条，原文和 agent 收到的一样，挂在这条消息上
+    assert_eq!(
+        agent_inputs(&td, &mut c, &s.id).await,
+        vec![(
+            AgentInputKind::Attachments,
+            note(&s.id, &[("report.pdf", "application/pdf", 3000)]),
+            vec!["m1".to_string()]
+        )]
+    );
     td.shutdown().await;
 }
 
@@ -363,6 +386,8 @@ async fn a_message_without_files_is_handed_over_unchanged() {
     assert_eq!(input(&td, 0, 0).content, "just text");
     assert_eq!(input(&td, 0, 1).content, "native image");
     assert!(!scratch(&td, &s.id).join(".anycon").exists(), "nothing is created when there is nothing to save");
+    // 没有往输入里加任何文字，历史里也就没有这种记录
+    assert_eq!(agent_inputs(&td, &mut c, &s.id).await, vec![]);
     td.shutdown().await;
 }
 
@@ -397,6 +422,20 @@ async fn backlog_messages_merge_into_one_turn_with_one_list_in_message_order() {
         merged.content
     );
     assert_eq!(merged.content.matches(HEADING).count(), 1);
+    // 历史里记着两段 anycon 加的文字，都挂在合并的两条消息上：合并后的全文（不含清单），和接在后面的清单
+    let files = note(&s.id, &[("a.pdf", "application/pdf", 10), ("b.txt", "text/plain", 20)]);
+    let both = vec!["m1".to_string(), "m2".to_string()];
+    assert_eq!(
+        agent_inputs(&td, &mut c, &s.id).await,
+        vec![
+            (
+                AgentInputKind::Merged,
+                merged.content.strip_suffix(&format!("\n\n{files}")).unwrap().to_string(),
+                both.clone()
+            ),
+            (AgentInputKind::Attachments, files, both),
+        ]
+    );
     td.shutdown().await;
 }
 
@@ -452,6 +491,19 @@ async fn an_interjected_message_gets_its_files_saved_and_listed_once_even_when_r
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(saved, vec!["two.pdf".to_string()]);
+    // 清单只在送进 agent 之后才记：成功的插话记一次；没送进去的那次不记，退回队列后发出的那次记一次
+    assert_eq!(
+        agent_inputs(&td, &mut c, &s.id).await,
+        vec![(AgentInputKind::Attachments, note(&s.id, &[("one.pdf", "application/pdf", 10)]), vec!["m1".to_string()])]
+    );
+    assert_eq!(
+        agent_inputs(&td, &mut c, &s2.id).await,
+        vec![(
+            AgentInputKind::Attachments,
+            note(&s2.id, &[("two.pdf", "application/pdf", 20)]),
+            vec!["n1".to_string()]
+        )]
+    );
     td.shutdown().await;
 }
 

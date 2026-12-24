@@ -256,6 +256,12 @@ pub fn limit_event(ev: &mut Event) -> bool {
             None => false,
         },
         Event::ToolCall { input, .. } => limit_value(input),
+        // anycon 自己写给 agent 的文字：只留开头，`truncated` 告诉客户端这不是全文
+        Event::AgentInput { text, truncated, .. } => {
+            let cut = cut_bytes(text, TOOL_OUTPUT_MAX);
+            *truncated |= cut;
+            cut
+        }
         _ => false,
     }
 }
@@ -345,6 +351,32 @@ mod tests {
             turn_id: None,
             event: Event::TextDelta { text: text.into() },
         }
+    }
+
+    #[test]
+    fn agent_input_keeps_its_beginning_and_says_it_was_cut() {
+        let event = |text: String| Event::AgentInput {
+            kind: anycon_protocol::AgentInputKind::Merged,
+            text,
+            message_ids: vec!["m1".into(), "m2".into()],
+            request_id: None,
+            truncated: false,
+        };
+        // 不超限：原样，不标截断
+        let mut small = event("界".repeat(1000));
+        assert!(!limit_event(&mut small));
+        assert_eq!(small, event("界".repeat(1000)));
+        // 超限：留开头（在字符边界上），结尾加省略号，`truncated` 置位；再过一遍是空操作
+        let long = "界".repeat(40 * 1024);
+        let mut big = event(long.clone());
+        assert!(limit_event(&mut big));
+        let Event::AgentInput { text, truncated, message_ids, .. } = &big else { unreachable!() };
+        assert!(*truncated && text.len() <= TOOL_OUTPUT_MAX && text.ends_with('…'));
+        assert!(long.starts_with(text.trim_end_matches('…')));
+        assert_eq!(message_ids.len(), 2);
+        let once = big.clone();
+        assert!(!limit_event(&mut big));
+        assert_eq!(big, once);
     }
 
     #[test]

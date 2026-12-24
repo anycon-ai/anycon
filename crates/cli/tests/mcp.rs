@@ -717,6 +717,12 @@ async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconn
         json!({"run_id":run,"turn":turn,"message_id":"user-message","text":"read"}),
     )
     .await;
+    // 拉起之后先报告交给 agent 的说明原文：固定的一段话，后面是项目节点给的环境
+    let reported = next(&mut b, MIRROR_EVENT).await;
+    let reported = &reported.params["event"]["event"];
+    assert_eq!((&reported["type"], &reported["kind"]), (&json!("agent_input"), &json!("mirror_instructions")));
+    let text = reported["text"].as_str().unwrap();
+    assert!(text.starts_with("The project is on another machine.") && text.ends_with("\n\nremote"), "{text}");
     let event = next(&mut b, MIRROR_EVENT).await;
     assert_eq!(event.params["event"]["event"]["name"], "Agent");
     let call = next(&mut b, MIRROR_CALL).await;

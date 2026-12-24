@@ -188,6 +188,22 @@ describe('PermissionCard', () => {
     expect(within(card).getByTestId('permission-message')).toHaveTextContent('too risky')
   })
 
+  it('shows what anycon told the agent when the request was declined without a reason or by the node', () => {
+    const reply = (text: string): PermissionBlock['agentReply'] => ({ kind: 'permission_reply', text, truncated: false, seq: 3 })
+    const { unmount } = render(<PermissionCard block={{ ...base, resolved: { optionId: 'deny', byDevice: 'me', ts: 2 }, agentReply: reply('The user denied this tool call.') }} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.getByTestId('permission-agent-reply')).toHaveTextContent('anycon told the agent: The user denied this tool call.')
+    expect(screen.queryByTestId('permission-message')).toBeNull()
+    unmount()
+    render(<PermissionCard block={{ ...base, resolved: { optionId: 'deny', byDevice: 'daemon', ts: 2 }, agentReply: reply('timeout') }} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.getByTestId('permission-card')).toHaveAttribute('data-by', 'daemon')
+    expect(screen.getByTestId('permission-agent-reply')).toHaveTextContent('anycon told the agent: timeout')
+  })
+
+  it('has no such line when the user wrote the reason themselves', () => {
+    render(<PermissionCard block={{ ...base, resolved: { optionId: 'deny', byDevice: 'me', ts: 2, message: 'too risky' } }} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.queryByTestId('permission-agent-reply')).toBeNull()
+  })
+
   it('disables the buttons while an answer is in flight', () => {
     render(<PermissionCard block={base} deviceLabel={label} onRespond={() => {}} busy />)
     expect(screen.getByTestId('permission-option-allow')).toBeDisabled()

@@ -248,6 +248,10 @@ pub struct MirrorDecision {
     /// 按问题 id 索引的表单答案。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<Map<String, Value>>,
+    /// 这次答复不是人做的：B 的 daemon 自动答复（超时、取消、不支持的请求），`message` 是它写的原因。A 上的 adapter 据此
+    /// 把交给 agent 的那句话报告回来（`agent_input`），B 记进会话历史。缺省 `false`；旧的 B 不发。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 /// B → A，答复源 agent 的提问。

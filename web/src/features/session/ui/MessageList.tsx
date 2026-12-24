@@ -19,6 +19,7 @@ import { subagentState, toolTree } from '../subagents'
 import { planSteps, summarizeSteps, type StepInfo } from '../steps'
 import { AssistantMessage, ErrorView, PendingBubble, PlanCard, SystemLine, ThinkingView, ToolNode, TurnDivider, TurnUsage, UserBubble, type ConflictActions } from './Messages'
 import { ActivityLine, NoticeLine } from './Notices'
+import { AgentInputLine } from './AgentInput'
 import { inRewind, rewoundRanges } from '../rewind'
 import { PermissionCard, type SettledReason } from './PermissionCard'
 import { LiveSteps, StepGroup, StepGroupsContext, type StepGroupsState } from './StepGroup'
@@ -324,6 +325,9 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
       case 'notice':
         // 命令输出是一个块，其余是一行灰字 / 黄字
         rows.push({ key: b.key, node: <NoticeLine block={b} modelLabel={p.modelLabel} />, line: b.code !== 'command_output' })
+        break
+      case 'agent_input':
+        rows.push({ key: b.key, node: <AgentInputLine note={b.note} />, line: true })
         break
       case 'plan':
         rows.push({ key: b.key, node: <PlanCard block={b} /> })

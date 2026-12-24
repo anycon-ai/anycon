@@ -39,6 +39,23 @@ beforeEach(() => {
 
 afterEach(() => setRpc(null))
 
+it('shows the rules every agent step will get before the flow is started', async () => {
+  const RULES = 'Standing rules from the user. The user wrote or confirmed each of them; follow them in this work:\n- Write the failing test first.\n- Ask before adding a <b>dependency</b>.'
+  rpc.handlers[METHODS.TODO_DISPATCH_PREVIEW] = () => ({ first_message: 'x', rules_text: RULES })
+  useNodes.setState((s) => ({ byId: { [N]: { ...s.byId[N]!, info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, worktree: true, rules: true } }) } } }))
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'builtin:plan-build-review')
+  await screen.findByRole('button', { name: 'Start flow' })
+  const text = await screen.findByTestId('dispatch-rules-text')
+  expect(text.textContent).toBe(RULES)
+  expect(text.querySelector('b')).toBeNull()
+  expect(screen.getByTestId('dispatch-rules-count')).toHaveTextContent('Active rules added to the system prompt: 2')
+  expect(screen.getByTestId('dispatch-rules-flow-note')).toHaveTextContent('Every session an agent step of this flow starts gets them')
+  expect(rpc.calls.filter((c) => c.method === METHODS.TODO_DISPATCH_PREVIEW).at(-1)?.params).toMatchObject({ id: 't1', project: 'proj' })
+  // 走流程时没有选 agent 这一步：不说某个 agent 收不到规则
+  expect(screen.queryByTestId('dispatch-rules-unsupported')).toBeNull()
+})
+
 it('starts the built-in flow with separate role choices, a computed bound, limits, and explicit no_push confirmation', async () => {
   const close = vi.fn()
   render(<DispatchDialog item={item} open onOpenChange={close} />)

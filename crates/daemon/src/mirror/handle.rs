@@ -10,7 +10,7 @@ use anycon_agent_api::{
     AdapterError, AgentEvent, AgentHandle, DisconnectReason, PermissionDecision, Result, ResumeHandle, SettingsApply,
     UserInput,
 };
-use anycon_protocol::{Event, PermissionKind, PermissionOptionKind, SessionSettings, ToolCategory};
+use anycon_protocol::{AgentInputKind, Event, PermissionKind, PermissionOptionKind, SessionSettings, ToolCategory};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{timeout, timeout_at, Instant};
 
@@ -137,16 +137,26 @@ pub(super) struct MirrorHandle {
     launch_settings: SessionSettings,
 }
 
+/// 句柄起来时先交给会话的东西，排在「已启动」后面。
+#[derive(Default)]
+pub(super) struct Startup {
+    /// 上一个对话续接不上，这一次是新对话：发一条可恢复的 `agent_context_reset`。
+    pub(super) context_reset: bool,
+    /// 这一代运行交给 agent 的工作区工具说明的原文（`agent_input` 的 `mirror_tools`）；空串不记。
+    pub(super) tools_text: String,
+}
+
 impl MirrorHandle {
     pub(super) fn start(
         source: StartedRun,
         (gate, outputs): (ToolGate, mpsc::Receiver<GateOutput>),
         launch_settings: SessionSettings,
         resume: ResumeHandle,
-        context_reset: bool,
+        startup: Startup,
         session: String,
         audit: Arc<dyn MirrorAudit>,
     ) -> Self {
+        let Startup { context_reset, tools_text } = startup;
         let (commands, incoming) = mpsc::unbounded_channel();
         let (tx, events) = mpsc::channel(64);
         // 先把启动事件放进会话通道，确保第一次 send 即使失败，会话也已经收到新句柄。
@@ -160,6 +170,17 @@ impl MirrorHandle {
                 limit_scope: None,
             }))
             .expect("mirror context reset fits in the queue");
+        }
+        // 这一代运行给 agent 的工作区工具定义是本机写的：把原文交给会话，记进历史（和上次一样的由会话去重）
+        if !tools_text.is_empty() {
+            tx.try_send(AgentEvent::Event(Event::AgentInput {
+                kind: AgentInputKind::MirrorTools,
+                text: tools_text,
+                message_ids: Vec::new(),
+                request_id: None,
+                truncated: false,
+            }))
+            .expect("mirror tool descriptions fit in the queue");
         }
         // daemon 等控制响应时不读事件。单独转发，永远不让该通道的背压挡住控制响应或工具收尾。
         let (tx_out, mut queue) = mpsc::unbounded_channel();
@@ -604,6 +625,16 @@ impl Driver {
             Event::Rewind { .. } => Some("Rewind"),
             Event::Git { .. } => Some("Git"),
             Event::MessageDelivery { .. } => Some("MessageDelivery"),
+            // 源节点上的 adapter 报告它交给 agent 的文字；合并的消息和附件清单由本机 daemon 自己记
+            Event::AgentInput {
+                kind:
+                    AgentInputKind::PermissionReply
+                    | AgentInputKind::InstructionsChanged
+                    | AgentInputKind::MirrorInstructions
+                    | AgentInputKind::MirrorReviewer,
+                ..
+            } => None,
+            Event::AgentInput { .. } => Some("AgentInput"),
             Event::TurnDone { .. } => Some("TurnDone"),
             Event::Unknown => Some("Unknown"),
         }

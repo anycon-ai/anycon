@@ -22,6 +22,7 @@ import { MessageAttachments } from '@/features/attachments/ui/MessageAttachments
 import type { AssistantBlock, ErrorBlock, GitSystemBlock, PlanBlock, SystemBlock, ThinkingBlock, ToolBlock, TurnDoneBlock, UserBlock } from '../reducer'
 import { countCalls, subagentState, type ToolTree } from '../subagents'
 import { diffStats, splitLines, syntheticDiff, toolCommand, toolLabel, toolOutputText, toolPath } from '../text'
+import { AgentInputLine } from './AgentInput'
 import { ForkIcon } from './ForkIcon'
 import { ApprovalBadge, ApprovalNote, type MergedApproval } from './PermissionCard'
 import { useSessionLocalFiles } from './localFilesContext'
@@ -65,6 +66,7 @@ export function UserBubble({ block, nodeId, onResend, resent, rewind, readOnly }
         {block.content && !readOnly ? <MessageTodoMenu text={block.content} seq={block.seq} triggerClassName={messageActionClass} /> : null}
         {rewind ? <IconAction action={rewind} label={t('rewind.action')} icon={<Undo2 className="size-3.5" aria-hidden />} testId="message-rewind" /> : null}
       </div>
+      {block.agentInputs?.map((note) => <AgentInputLine key={note.seq} note={note} align="end" />)}
       {block.deliveryUncertain ? (
         <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-fg-subtle" data-testid="message-delivery-uncertain">
           <Chip tone="warning">{t('message.deliveryUncertain')}</Chip>

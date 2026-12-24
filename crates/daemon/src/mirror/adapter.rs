@@ -14,7 +14,12 @@ use anycon_protocol::{
 };
 use uuid::Uuid;
 
-use super::{context, handle::MirrorHandle, source::*, MirrorAudit, Reviewer, Target, ToolGate};
+use super::{
+    context,
+    handle::{MirrorHandle, Startup},
+    source::*,
+    MirrorAudit, Reviewer, Target, ToolGate,
+};
 use crate::wstools::{
     detect_shell,
     policy::{self, Mode, SessionRules},
@@ -324,6 +329,7 @@ impl Adapter for MirrorAdapter {
         let shell = detect_shell(&req.env);
         let kind = shell.as_ref().map(|sh| sh.kind);
         let ws = Workspace::new(&req.cwd, (*req.env).clone(), shell, self.max_attachment_bytes)?;
+        let tools_text = crate::wstools::describe(&ws.specs());
         let mut spawn = SourceSpawn {
             run_id: req
                 .resume
@@ -371,7 +377,7 @@ impl Adapter for MirrorAdapter {
             gate,
             req.settings,
             resume,
-            context_reset,
+            Startup { context_reset, tools_text },
             req.session_id,
             self.audit.clone(),
         )))

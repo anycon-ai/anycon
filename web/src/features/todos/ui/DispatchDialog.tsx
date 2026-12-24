@@ -106,7 +106,8 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   // 规则在这期间变了（`rule.changed`、本机改的）也要重新取：对话框开着时规则页之外的改动同样算
   const ruleItems = useRules((s) => s.nodes[nodeId]?.items)
   useEffect(() => {
-    if (!open || useFlow || !rulesSupported || offline || project === '') {
+    // 走流程时同样要取：流程的每个 agent 步骤开出的会话也带这些规则，开始之前要能读到
+    if (!open || !rulesSupported || offline || project === '') {
       setRules({ text: null, error: null, loading: false, project: '' })
       return
     }
@@ -118,9 +119,9 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     )
     // 项目换了、这一项变了、规则变了
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, useFlow, rulesSupported, offline, nodeId, item.id, item.project, project, ruleItems])
+  }, [open, rulesSupported, offline, nodeId, item.id, item.project, project, ruleItems])
   // 会注入的规则还没取到：先别发（发出去的和对话框里写的不一定是同一份）。取失败了不挡：失败原因就写在那一块里
-  const rulesWaiting = rulesSupported && receivesRules && !offline && project !== '' && open && rules.error === null && (rules.text === null || rules.project !== project)
+  const rulesWaiting = !useFlow && rulesSupported && receivesRules && !offline && project !== '' && open && rules.error === null && (rules.text === null || rules.project !== project)
   const block: DispatchBlock | null = baseBlock ?? (rulesWaiting ? 'rulesLoading' : null)
 
   // ---- 发送：`message_id` ----
@@ -230,10 +231,50 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     </Dialog>
   )
 
+  // 会写进系统提示的规则全文。`forFlow`：走流程时没有选 agent 这一步，规则写进每个 agent 步骤开出的会话
+  const rulesField = (forFlow: boolean) =>
+    rulesSupported && project !== '' ? (
+      <div className="space-y-1" data-testid="dispatch-rules">
+        <p className="text-sm font-medium">{t('dispatch.rules.title')}</p>
+        {!forFlow && !agent ? null : !forFlow && !receivesRules ? (
+          <p className="rounded-md border border-warning/40 bg-warning-subtle p-2 text-fg-muted" role="note" data-testid="dispatch-rules-unsupported">
+            {t('dispatch.rules.unsupported', { agent: agent ? cleanHintText(agent.label) || agent.id : '' })}
+          </p>
+        ) : rules.error ? (
+          <p className="text-danger" role="alert" data-testid="dispatch-rules-error">
+            {rules.error}
+          </p>
+        ) : rules.text === null || rules.project !== project ? (
+          <p className="text-fg-muted" role="status">
+            {t('dispatch.rules.loading')}
+          </p>
+        ) : rules.text === '' ? (
+          <p className="text-fg-muted" data-testid="dispatch-rules-none">
+            {t('dispatch.rules.none')}
+          </p>
+        ) : (
+          <>
+            <p className="text-xs text-fg-muted" data-testid="dispatch-rules-count">
+              {t('dispatch.rules.count', { count: countRules(rules.text) })}
+            </p>
+            {forFlow ? (
+              <p className="text-xs text-fg-muted" data-testid="dispatch-rules-flow-note">
+                {t('dispatch.rules.flowNote')}
+              </p>
+            ) : null}
+            <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="dispatch-rules-text" aria-busy={rules.loading}>
+              {rules.text}
+            </pre>
+          </>
+        )}
+      </div>
+    ) : null
+
   if (useFlow) {
     return dialog(
       <>
         {projectField}
+        {rulesField(true)}
         {routing && !selected ? <p role="alert">{t('flows.notFound')}</p> : routing && selected?.errors?.length ? null :
         <FlowStartForm key={JSON.stringify([nodeId, flowId, selected?.updated_ms])} flowId={flowId} item={item} project={project} worktreeReady={worktreeReady && !gitPending && projectMeta?.missing !== true} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />}
       </>,
@@ -310,37 +351,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           )}
         </div>
 
-        {rulesSupported && project !== '' ? (
-          <div className="space-y-1" data-testid="dispatch-rules">
-            <p className="text-sm font-medium">{t('dispatch.rules.title')}</p>
-            {!agent ? null : !receivesRules ? (
-              <p className="rounded-md border border-warning/40 bg-warning-subtle p-2 text-fg-muted" role="note" data-testid="dispatch-rules-unsupported">
-                {t('dispatch.rules.unsupported', { agent: agent ? cleanHintText(agent.label) || agent.id : '' })}
-              </p>
-            ) : rules.error ? (
-              <p className="text-danger" role="alert" data-testid="dispatch-rules-error">
-                {rules.error}
-              </p>
-            ) : rules.text === null || rules.project !== project ? (
-              <p className="text-fg-muted" role="status">
-                {t('dispatch.rules.loading')}
-              </p>
-            ) : rules.text === '' ? (
-              <p className="text-fg-muted" data-testid="dispatch-rules-none">
-                {t('dispatch.rules.none')}
-              </p>
-            ) : (
-              <>
-                <p className="text-xs text-fg-muted" data-testid="dispatch-rules-count">
-                  {t('dispatch.rules.count', { count: countRules(rules.text) })}
-                </p>
-                <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="dispatch-rules-text" aria-busy={rules.loading}>
-                  {rules.text}
-                </pre>
-              </>
-            )}
-          </div>
-        ) : null}
+        {rulesField(false)}
 
         <div className="space-y-1">
           <button type="button" aria-expanded={previewOpen} onClick={() => setPreviewOpen((o) => !o)} className="text-sm font-medium text-accent-text hover:underline" data-testid="dispatch-preview-toggle">

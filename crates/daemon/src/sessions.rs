@@ -31,8 +31,8 @@ use anycon_agent_api::{
     SpawnRequest, UserInput,
 };
 use anycon_protocol::{
-    methods, AgentStatus, AttachmentRef, ClearableSetting, ErrorCode, Event, MessageDeliveryState, ModeRisk,
-    PermissionKind, PermissionListParams, PermissionListResult, PermissionOptionKind, PermissionRequest,
+    methods, AgentInputKind, AgentStatus, AttachmentRef, ClearableSetting, ErrorCode, Event, MessageDeliveryState,
+    ModeRisk, PermissionKind, PermissionListParams, PermissionListResult, PermissionOptionKind, PermissionRequest,
     PermissionResolved, PermissionRespondParams, RpcError, SearchHit, SessionChanged, SessionCounts,
     SessionCreateParams, SessionEvent, SessionForkCheckParams, SessionForkCheckResult, SessionForkParams,
     SessionForkSource, SessionHistoryParams, SessionHistoryResult, SessionListParams, SessionListResult,
@@ -153,10 +153,14 @@ enum DriverCmd {
     ///
     /// `place`：这条消息里 agent 不原生收的附件（ADR-44）。driver 在送进 adapter 之前把它们复制进工作目录，把路径清单追加到
     /// `input.content` 末尾；复制失败时开新 turn 的消息让 turn 以 `attachment_failed` 失败，插话退回队列。
+    ///
+    /// `message_ids`：这次输入由哪几条用户消息组成（按顺序）。送进 adapter 之后，anycon 自己加的文字——几条消息合并后的全文、
+    /// 附件的路径清单——按它记进历史（`agent_input`，daemon.md § 31）。
     Send {
         input: UserInput,
         retry: Option<Backlog>,
         place: Option<PlaceJob>,
+        message_ids: Vec<String>,
     },
     Respond {
         request_id: String,
@@ -323,6 +327,9 @@ struct St {
     pending_flow_takeover: Arc<std::sync::atomic::AtomicUsize>,
     /// 每个工具调用的 `tool_output_delta` 转发预算（64 KiB 累计）。
     delta_budgets: HashMap<String, limits::DeltaBudget>,
+    /// 镜像会话最近记进历史的说明 / 工具说明（`agent_input`）的摘要，按种类；`None` = 还没记过。没有这一项 = 还没从库里读。
+    /// 每次拉起 agent 都会重报一次，和记下的一样就不再记（见 [`Sessions::agent_input_repeated`]）。
+    agent_input_seen: HashMap<AgentInputKind, Option<u64>>,
     /// 会话的 worktree 共享状态（`worktrees` 表那一行的内存副本和正在跑的 worktree 操作）；改行就要写透到库里。
     /// 经 [`St::wt_row`] / [`St::wt_busy`] / [`St::try_claim_wt`] / [`St::release_wt`] 访问。对象里的锁是叶子锁：
     /// 不跨 `.await` 持有，持有期间不取任何别的锁（会话锁里取它可以，反过来不行）。
@@ -515,6 +522,7 @@ impl St {
             flow_exit_unconfirmed: None,
             pending_flow_takeover: Default::default(),
             delta_budgets: HashMap::new(),
+            agent_input_seen: HashMap::new(),
             wt: None,
             own_busy: None,
             wt_caller: None,
@@ -1892,15 +1900,14 @@ impl Sessions {
                     // 插话同样带附件（ADR-35 / ADR-44）；失败退回队列时附件跟着消息走（`retry` 里的 `Backlog`）
                     let (input, place) =
                         self.user_input(st, cwd, &msg.message_id, msg.content.clone(), msg.attachments.iter(), true);
+                    let message_ids = vec![msg.message_id.clone()];
                     st.interjecting += 1;
                     if let Some(t) = st.turn.as_mut() {
                         t.unread_interjections.push(msg.message_id.clone());
                     }
-                    if st
-                        .driver
-                        .as_ref()
-                        .is_none_or(|d| d.tx.send(DriverCmd::Send { input, retry: Some(msg), place }).is_err())
-                    {
+                    if st.driver.as_ref().is_none_or(|d| {
+                        d.tx.send(DriverCmd::Send { input, retry: Some(msg), place, message_ids }).is_err()
+                    }) {
                         self.fail_turn_with(st, "agent_exited", "agent command channel closed".into(), true).await;
                     }
                     return Ok(SessionSendResult { turn_id: Some(turn_id), queued: false, duplicate: false });
@@ -2828,15 +2835,20 @@ impl Sessions {
             msgs.iter().flat_map(|m| m.attachments.iter()),
             false,
         );
+        let message_ids: Vec<String> = msgs.into_iter().map(|m| m.message_id).collect();
         if let Some(t) = st.turn.as_mut() {
             t.dispatched = true;
             if t.rechecking {
                 t.started_at = Instant::now();
                 t.rechecking = false;
             }
-            t.opening_messages = msgs.into_iter().map(|m| m.message_id).collect();
+            t.opening_messages = message_ids.clone();
         }
-        if st.driver.as_ref().is_none_or(|d| d.tx.send(DriverCmd::Send { input, retry: None, place }).is_err()) {
+        if st
+            .driver
+            .as_ref()
+            .is_none_or(|d| d.tx.send(DriverCmd::Send { input, retry: None, place, message_ids }).is_err())
+        {
             self.fail_turn_with(st, "agent_exited", "agent command channel closed".into(), true).await;
         } else {
             let left = st.backlog.len();
@@ -3655,7 +3667,10 @@ impl Sessions {
                 self.auto_deny_one(&mut st, &request_id, "withdrawn by the agent").await;
             }
             AgentEvent::Event(e) => {
-                self.mark_first_event(&mut st).await;
+                // `agent_input` 记的是 anycon 交给 agent 的文字，不是 agent 的输出：不算这个 turn 的第一个事件
+                if !matches!(e, Event::AgentInput { .. }) {
+                    self.mark_first_event(&mut st).await;
+                }
                 self.on_event(&mut st, e).await;
             }
             AgentEvent::InterjectionRead { message_id } => {
@@ -3780,6 +3795,41 @@ impl Sessions {
         }
     }
 
+    /// 镜像会话每次拉起 agent 都会重报说明、工具说明和给审查器的说明（空闲回收、改设置、重启之后都要重新拉起）。和这个会话最近记下的
+    /// 同一种文字一样就是重复的，不再往历史里加一条；文字变了（换了分支、改了项目说明或规则）才记。回退之后重新算。
+    async fn agent_input_repeated(&self, st: &mut St, ev: &Event) -> bool {
+        let Event::AgentInput { kind, text, .. } = ev else { return false };
+        let name = match kind {
+            AgentInputKind::MirrorInstructions => "mirror_instructions",
+            AgentInputKind::MirrorTools => "mirror_tools",
+            AgentInputKind::MirrorReviewer => "mirror_reviewer",
+            _ => return false,
+        };
+        let digest = |text: &str| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut hasher);
+            hasher.finish()
+        };
+        if !st.agent_input_seen.contains_key(kind) {
+            let last = match self.d.store.last_agent_input(&st.row.id, name).await {
+                Ok(last) => last,
+                Err(error) => {
+                    tracing::warn!(session = %st.row.id, %error, "could not read the last recorded agent input");
+                    None
+                }
+            };
+            st.agent_input_seen.insert(*kind, last.as_deref().map(digest));
+        }
+        let now = Some(digest(text));
+        let seen = st.agent_input_seen.entry(*kind).or_default();
+        if *seen == now {
+            return true;
+        }
+        *seen = now;
+        false
+    }
+
     /// dispatch 之后的第一个 agent 事件：starting → running。
     async fn mark_first_event(self: &Arc<Self>, st: &mut St) {
         let Some(t) = st.turn.as_mut() else { return };
@@ -3825,8 +3875,22 @@ impl Sessions {
             | Event::SettingsChanged { .. }
             | Event::TitleChanged { .. }
             | Event::MessageDelivery { .. }
-            | Event::Rewind { .. } => {
+            | Event::Rewind { .. }
+            | Event::AgentInput {
+                kind: AgentInputKind::Attachments | AgentInputKind::Merged | AgentInputKind::Unknown,
+                ..
+            } => {
                 tracing::warn!(session = %st.row.id, "adapter emitted a daemon-owned event type; dropped");
+            }
+            mut ev @ Event::AgentInput {
+                kind: AgentInputKind::MirrorInstructions | AgentInputKind::MirrorTools | AgentInputKind::MirrorReviewer,
+                ..
+            } => {
+                // 先按事件的大小上限截断，再和上一次记下的比
+                limits::limit_event(&mut ev);
+                if !self.agent_input_repeated(st, &ev).await {
+                    self.emit(st, ev).await;
+                }
             }
             Event::TurnDone { reason, usage, .. } => {
                 if st.turn.as_ref().is_some_and(|turn| !turn.dispatched && turn.overlaps_agent_turn) {
@@ -4177,6 +4241,35 @@ impl Sessions {
     ///
     /// 这条插话在派发时已经记在 turn 的 `unread_interjections` 上，等 adapter 的 `InterjectionRead` 确认；这里只收「有一条插话有结果了」。
     /// `gen` 是派发时的 driver 代号：driver 已经被摘掉（`detach` 把 `interjecting` 清零了）时，迟到的结果不碰现在的计数和 turn。
+    /// 输入已经交给 adapter：把 anycon 自己加进去的文字记进历史（daemon.md § 31）。`merged` 是几条消息合并之后的全文
+    /// （不含附件清单），`files_note` 是接在文字末尾的附件路径清单。只在送出成功之后调用：没送进去的不记。
+    async fn on_input_sent(
+        self: &Arc<Self>,
+        sid: &str,
+        gen: u64,
+        message_ids: Vec<String>,
+        merged: Option<String>,
+        files_note: Option<String>,
+    ) {
+        // 清单接在文字后面时前面空一行；历史里只记清单本身
+        let files_note = files_note.map(|n| n.trim_start_matches('\n').to_string()).filter(|n| !n.is_empty());
+        if merged.is_none() && files_note.is_none() {
+            return;
+        }
+        let Ok(sess) = self.get(sid) else { return };
+        let mut st = sess.st.lock().await;
+        if st.deleted || st.driver_gen != gen {
+            return;
+        }
+        let records = [(AgentInputKind::Merged, merged), (AgentInputKind::Attachments, files_note)];
+        for (kind, text) in records {
+            let Some(text) = text else { continue };
+            let ev =
+                Event::AgentInput { kind, text, message_ids: message_ids.clone(), request_id: None, truncated: false };
+            self.emit(&mut st, ev).await;
+        }
+    }
+
     async fn on_interject_done(self: &Arc<Self>, sid: &str, gen: u64) {
         let Ok(sess) = self.get(sid) else { return };
         let mut st = sess.st.lock().await;
@@ -6081,7 +6174,7 @@ async fn driver_loop(
                     return;
                 };
                 match cmd {
-                    DriverCmd::Send { mut input, retry, place } => {
+                    DriverCmd::Send { mut input, retry, place, message_ids } => {
                         let retry = match retry {
                             Some(msg) if !sessions.can_send_interjection(&sid, gen, &msg.message_id).await => {
                                 sessions.on_interject_failed(&sid, gen, msg, AdapterError::TurnEnded).await;
@@ -6089,10 +6182,16 @@ async fn driver_loop(
                             }
                             retry => retry,
                         };
+                        // 几条消息合并成一条时，合并后的全文是 anycon 拼出来的：送出之后记进历史
+                        let merged = (message_ids.len() > 1).then(|| input.content.clone());
+                        let mut files_note = None;
                         // agent 不原生收的附件先落到工作目录（ADR-44）；落不了的不送进 adapter
                         if let Some(job) = place {
                             match sessions.place_files(job, input.content.is_empty()).await {
-                                Ok(note) => input.content.push_str(&note),
+                                Ok(note) => {
+                                    input.content.push_str(&note);
+                                    files_note = Some(note);
+                                }
                                 Err(e) => {
                                     match retry {
                                         Some(msg) => {
@@ -6105,7 +6204,11 @@ async fn driver_loop(
                                 }
                             }
                         }
-                        match (handle.send(input).await, retry) {
+                        let sent = handle.send(input).await;
+                        if sent.is_ok() {
+                            sessions.on_input_sent(&sid, gen, message_ids, merged, files_note).await;
+                        }
+                        match (sent, retry) {
                             (Ok(()), Some(_)) => sessions.on_interject_done(&sid, gen).await,
                             (Ok(()), None) => {}
                             (Err(e), Some(msg)) => sessions.on_interject_failed(&sid, gen, msg, e).await,

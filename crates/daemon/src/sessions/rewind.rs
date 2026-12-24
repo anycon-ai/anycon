@@ -387,6 +387,8 @@ impl Sessions {
         };
         self.d.store.commit_rewind(&row, &event).await.map_err(store_error)?;
         st.row = row;
+        // 回退之前记下的 `agent_input` 可能已经不在用户看到的历史里：下次拉起时重新记
+        st.agent_input_seen.clear();
         self.d.clients.rewind_to_watchers(&event);
         self.push_changed(self.changed_payload(st), true);
         Ok(SessionRewindResult {

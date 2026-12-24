@@ -274,6 +274,26 @@ async fn messages_arriving_during_a_turn_are_merged_into_the_next_turn() {
     let evs = history(&td, &mut c, &s.id).await;
     assert_eq!(count(&evs, "turn_start"), 2, "merged messages produce a single extra turn");
     assert_eq!(count(&evs, "user_message"), 3, "every message is still recorded");
+    // 合并后的全文是 anycon 拼出来的：历史里记着 agent 收到的原文和它由哪两条消息组成；单独发出的第一条没有这种记录
+    let ids: Vec<String> = evs
+        .iter()
+        .filter_map(
+            |e| if let Event::UserMessage { message_id, .. } = &e.event { Some(message_id.clone()) } else { None },
+        )
+        .collect();
+    let recorded: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::AgentInput { kind, text, message_ids, request_id, truncated } => {
+                Some((*kind, text.clone(), message_ids.clone(), request_id.clone(), *truncated, e.turn_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![(anycon_protocol::AgentInputKind::Merged, merged.clone(), ids[1..].to_vec(), None, false, Some(2))]
+    );
     td.shutdown().await;
 }
 

@@ -521,7 +521,12 @@ fn main() {
         created_ms: 1,
         answered_ms: Some(2),
         answer: Some("app".into()),
-        answered_by: Some(TodoActor { kind: TodoSourceKind::Device, id: None, device_id: Some(DEVICE_A.into()) }),
+        answered_by: Some(TodoActor {
+            kind: TodoSourceKind::Device,
+            id: None,
+            device_id: Some(DEVICE_A.into()),
+            session_id: None,
+        }),
         status: TwinQuestionStatus::Answered,
     };
     let run = TwinRun {
@@ -738,7 +743,12 @@ fn main() {
                     data: TodoEventData::Handler {
                         from: TodoHandler::Me,
                         to: TodoHandler::Twin,
-                        by: TodoActor { kind: TodoSourceKind::Twin, id: Some("local".into()), device_id: None },
+                        by: TodoActor {
+                            kind: TodoSourceKind::Twin,
+                            id: Some("local".into()),
+                            device_id: None,
+                            session_id: None,
+                        },
                     },
                 },
             })
@@ -766,7 +776,12 @@ fn main() {
         (
             "todo_taken_over_on_node",
             TodoEventData::TakenOver {
-                by: TodoActor { kind: TodoSourceKind::Device, id: None, device_id: Some(DEVICE_B.into()) },
+                by: TodoActor {
+                    kind: TodoSourceKind::Device,
+                    id: None,
+                    device_id: Some(DEVICE_B.into()),
+                    session_id: None,
+                },
                 node_id: Some(DEVICE_B.into()),
             },
         ),

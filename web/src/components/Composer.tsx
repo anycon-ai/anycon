@@ -400,7 +400,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     ) : null
 
   const aboveRow = above ? (
-    <div className="chat-column flex flex-wrap items-center gap-x-3 gap-y-1 pt-2" data-testid="composer-above">
+    <div className="composer-column flex flex-wrap items-center gap-x-3 gap-y-1 pt-2" data-testid="composer-above">
       {above}
     </div>
   ) : null
@@ -538,7 +538,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     >
       {collapsed ? (
         // 收起：右下角的 A+ 按钮，和展开后输入框的右下角在同一个位置；上方那一行放在它左边
-        <div className={cn('chat-column flex items-end justify-end gap-3', bottomPad)}>
+        <div className={cn('composer-column flex items-end justify-end gap-3', bottomPad)}>
           {above ? (
             <div className="pointer-events-auto mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-bg/95 px-2 py-1.5 shadow-pop" data-testid="composer-above">
               {above}
@@ -560,7 +560,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
         aboveRow
       )}
       <div
-        className={cn('chat-column relative pt-2', bottomPad, collapsed && 'hidden')}
+        className={cn('composer-column relative pt-2', bottomPad, collapsed && 'hidden')}
         data-testid="composer-dropzone"
         data-dragging={dragging}
         onDragEnter={onDragEnter}

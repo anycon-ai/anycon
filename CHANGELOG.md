@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Starting a flow from a to-do now shows the rules that the flow's sessions will get before you start, as handing a to-do to an agent already did.
 - Protocol: session event `agent_input` (`kind`, `text`, `message_ids`, `request_id`, `truncated`), and `automatic` in the `decision` of `mirror.respond`.
 
+### Changed
+
+- On wide windows the message box is now at most 1000px wide and centered under the conversation. The conversation itself keeps its width.
+
 ## [0.6.5] - 2026-12-23
 
 ### Added

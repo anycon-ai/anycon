@@ -26,6 +26,7 @@ Environment (all optional)
   FAKE_CODEX_CONFIG_ERROR=1   `config/read` fails
   FAKE_CODEX_ACCOUNT          chatgpt | apikey | out | custom | error | hang   for `account/read`
                               (default follows FAKE_CODEX_AUTH: in -> chatgpt, apikey -> apikey, out -> out, else chatgpt)
+  FAKE_CODEX_USAGE            ok (default: fixtures/codex/rate_limits_read.json) | error | hang   for `account/rateLimits/read`
   FAKE_CODEX_INIT             fail (exit 1 with a message on stderr) | hang
   FAKE_CODEX_THREAD_ID        fixed thread id for thread/start
   FAKE_CODEX_RESUME_FAIL      `none` ("no rollout found") | `notfound` ("thread not found") | other (some other error)  for thread/resume
@@ -272,6 +273,13 @@ def handle_request(msg):
         if mode == "error":
             return err(rid, "account state unavailable", -32603)
         ok(rid, fixture("account_read_%s.json" % mode))
+    elif method == "account/rateLimits/read":
+        mode = env.get("FAKE_CODEX_USAGE", "ok")
+        if mode == "hang":
+            return
+        if mode == "error":
+            return err(rid, "chatgpt authentication required to read rate limits")
+        ok(rid, fixture("rate_limits_read.json"))
     elif method == "thread/start":
         state["thread_seq"] += 1
         tid = env.get("FAKE_CODEX_THREAD_ID") or ("thr-%04d" % state["thread_seq"])

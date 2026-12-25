@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use anycon_agent_api::{reconcile_thinking, Adapter, AdapterConfig, ProbeContext, SpawnRequest};
+use anycon_agent_api::{reconcile_thinking, Adapter, AdapterConfig, AdapterError, ProbeContext, SpawnRequest};
 use anycon_protocol::{
     methods, AgentDiagnoseResult, AgentInfo, AgentIssue, AgentListParams, AgentListResult, AgentStatus,
-    ClearableSetting, DiagnosticField, ErrorCode, ModeRisk, RpcError, SessionSettings,
+    AgentUsageParams, AgentUsageResult, ClearableSetting, DiagnosticField, ErrorCode, ModeRisk, RpcError,
+    SessionSettings, UsageWindow,
 };
 use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -27,11 +28,15 @@ use crate::clients::Clients;
 use crate::config::{ConfigStore, Paths};
 use crate::env::DaemonEnv;
 use crate::store::Store;
+use crate::usage::{Outcome, UsageBook};
 use crate::util::{now_ms, warn_err};
 
 /// 按名字造一个 ACP agent 的 adapter（`anycon_adapters::acp::adapter_for`）。daemon 用它在配置里出现新的 `[agents.acp.<name>]`
 /// 时补上 adapter；测试里用假的 adapter 集合时不给。
 pub type AdapterFactory = Arc<dyn Fn(&str) -> Arc<dyn Adapter> + Send + Sync>;
+
+/// 读一次账号用量的上限：起进程、握手、服务端回答，实测约 4 秒。
+const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 问「哪些 agent 现在有进行中的会话」。由 `Sessions` 提供，daemon 启动时接上。
 pub type BusyAgents = Arc<dyn Fn() -> BoxFuture<'static, HashSet<String>> + Send + Sync>;
@@ -61,6 +66,8 @@ pub struct Agents {
     /// 上一次向客户端广播（或确认）的 etag。配置变化导致 etag 变了才再推 `agent.changed`。
     announced_etag: Mutex<String>,
     changed: tokio::sync::watch::Sender<()>,
+    /// 各 agent 登录账号的用量窗口（§ 5.8）。
+    usage: Mutex<UsageBook>,
 }
 
 fn strip_probed(i: &AgentInfo) -> AgentInfo {
@@ -212,6 +219,7 @@ impl Agents {
             busy_agents: OnceLock::new(),
             announced_etag: Mutex::new(String::new()),
             changed: tokio::sync::watch::channel(()).0,
+            usage: Mutex::default(),
         });
         // 配置里的 ACP agent（注册表里的加用户自己加的）：工厂给的话在这里补上 adapter
         this.sync_acp_adapters(&this.config.get());
@@ -491,13 +499,17 @@ impl Agents {
         // 取得该 agent 的探测锁后再读配置、比较并登记指纹；多个热加载可能为同一个变更排队。
         let cfg = self.config.get();
         let fp = probe_fingerprint(&cfg, id);
-        {
+        let config_changed = {
             let mut known = self.fingerprints.lock().unwrap();
             if changed_only && known.get(id) == Some(&fp) {
                 drop(known);
                 return self.info(id);
             }
-            known.insert(id.to_string(), fp);
+            known.insert(id.to_string(), fp.clone()).is_some_and(|old| old != fp)
+        };
+        if config_changed {
+            // 换了命令或环境变量，登录的可能是另一个账号
+            self.forget_usage(id);
         }
         let Some(ac) = cfg.adapter_config(id).cloned() else {
             self.remove(id);
@@ -575,6 +587,7 @@ impl Agents {
 
     fn remove(&self, id: &str) {
         self.state.write().unwrap().infos.remove(id);
+        self.forget_usage(id);
     }
 
     /// 写入新结果；内容（忽略 probed_at）有变化才更新 etag、写缓存、推 `agent.changed`。
@@ -588,6 +601,10 @@ impl Agents {
             }
             changed
         };
+        if matches!(info.status, AgentStatus::NotAuthenticated | AgentStatus::NotInstalled) {
+            // 退出了登录：以前的用量是那个账号的
+            self.forget_usage(&info.id);
+        }
         warn_err("save the agent cache", self.store.save_agent_cache(&info, diagnose.as_deref()).await);
         if changed {
             tracing::info!(agent = %info.id, status = ?info.status, version = ?info.version, "agent probe result changed");
@@ -623,6 +640,80 @@ impl Agents {
         if changed {
             self.announce();
         }
+    }
+
+    // ---------------- 账号用量（docs/spec/daemon.md § 5.8） ----------------
+
+    /// `agent.usage`：马上回手里的数字；旧了的在后台重读，读到了发 `agent.usage_changed`。没有客户端来问就不读。
+    pub fn handle_usage(self: &Arc<Self>, p: AgentUsageParams) -> AgentUsageResult {
+        for id in self.participating_ids() {
+            // 镜像 agent 用的是源节点上的账号，由源节点自己读
+            let ready = self.info(&id).is_some_and(|i| i.status == AgentStatus::Ready && i.enabled && i.host.is_none());
+            if ready && self.usage.lock().unwrap().begin(&id, p.refresh, now_ms()) {
+                let this = self.clone();
+                tokio::spawn(async move { this.read_usage(&id).await });
+            }
+        }
+        self.usage()
+    }
+
+    fn usage(&self) -> AgentUsageResult {
+        AgentUsageResult { agents: self.usage.lock().unwrap().view(now_ms()) }
+    }
+
+    async fn read_usage(&self, id: &str) {
+        let outcome = match self.ask_usage(id).await {
+            Ok(limits) => Outcome::Read(limits),
+            Err(AdapterError::Unsupported(_)) => Outcome::Unsupported,
+            Err(e) => {
+                tracing::info!(agent = %id, error = %e, "could not read the account usage");
+                Outcome::Failed
+            }
+        };
+        if self.usage.lock().unwrap().finish(id, outcome, now_ms()) {
+            self.announce_usage();
+        }
+    }
+
+    async fn ask_usage(&self, id: &str) -> Result<Vec<UsageWindow>, AdapterError> {
+        let cfg = self.config.get();
+        let gone = || AdapterError::Protocol("the agent is no longer configured".into());
+        let adapter = self.adapter(id).ok_or_else(gone)?;
+        let config = cfg.adapter_config(id).cloned().ok_or_else(gone)?;
+        let scratch_dir = self.paths.probe_scratch();
+        let _ = std::fs::create_dir_all(&scratch_dir);
+        let ctx = ProbeContext {
+            env: self.env.for_agent(&cfg, id),
+            config,
+            deadline: USAGE_TIMEOUT,
+            cheap: true,
+            previous: self.info(id).as_deref().cloned(),
+            scratch_dir,
+        };
+        // adapter 自己守 `deadline`，外面再留出它关进程的时间
+        tokio::time::timeout(USAGE_TIMEOUT + Duration::from_secs(5), adapter.account_usage(&ctx))
+            .await
+            .unwrap_or_else(|_| Err(AdapterError::Protocol("reading the account usage timed out".into())))
+    }
+
+    /// 会话的 turn 结束时 agent 顺带报的用量窗口。镜像会话报的是源节点上的账号，不记在这个节点上。
+    pub fn report_usage(&self, id: &str, limits: &[UsageWindow]) {
+        if id.contains('@') {
+            return;
+        }
+        if self.usage.lock().unwrap().report(id, limits, now_ms()) {
+            self.announce_usage();
+        }
+    }
+
+    fn forget_usage(&self, id: &str) {
+        if self.usage.lock().unwrap().forget(id) {
+            self.announce_usage();
+        }
+    }
+
+    fn announce_usage(&self) {
+        self.clients.broadcast(methods::AGENT_USAGE_CHANGED, self.usage());
     }
 
     /// 会话以 agent_not_found / auth_failed 失败后调用：马上重探。
@@ -1398,6 +1489,73 @@ mod tests {
         f.agents.probe("fake", false).await;
         assert_ne!(f.agents.etag(), r.etag);
         assert_eq!(f.rx.try_recv().unwrap().method, methods::AGENT_CHANGED);
+    }
+
+    fn window(used: u32) -> UsageWindow {
+        UsageWindow {
+            window_minutes: Some(300),
+            used_percent: used,
+            resets_at_ms: Some(now_ms() + 3_600_000),
+            model: None,
+        }
+    }
+
+    /// 等下一条 `agent.usage_changed`，返回里面 `fake` 的占用；没有这个 agent 是 `None`。
+    async fn next_usage(f: &mut Fx) -> Option<Vec<u32>> {
+        let wait = async {
+            loop {
+                let n = f.rx.recv().await.expect("the client is connected");
+                if n.method == methods::AGENT_USAGE_CHANGED {
+                    let r: AgentUsageResult = serde_json::from_value(n.params).unwrap();
+                    return r.agents.iter().find(|a| a.id == "fake").map(|a| percents(&a.limits));
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait).await.expect("agent.usage_changed was pushed")
+    }
+
+    fn percents(limits: &[UsageWindow]) -> Vec<u32> {
+        limits.iter().map(|w| w.used_percent).collect()
+    }
+
+    /// `agent.usage` 不等读完就回；读到了推给客户端，之后问到的就是它。没人问的时候不读。
+    #[tokio::test]
+    async fn usage_is_read_only_when_asked_and_pushed_when_it_arrives() {
+        let mut f = fx("[agents.fake]\nenabled = true\n").await;
+        *f.fake.account_usage.lock().unwrap() = Some(Ok(vec![window(30)]));
+        assert!(f.agents.handle_usage(Default::default()).agents.is_empty());
+        assert_eq!(f.fake.usage_reads.load(Ordering::SeqCst), 0, "an agent that is not ready is not asked");
+
+        f.agents.refresh_all().await;
+        assert_eq!(f.fake.usage_reads.load(Ordering::SeqCst), 0, "probing does not read the usage");
+        assert!(f.agents.handle_usage(Default::default()).agents.is_empty(), "answers with what it has");
+        assert_eq!(next_usage(&mut f).await, Some(vec![30]));
+        let known = f.agents.handle_usage(AgentUsageParams { refresh: true });
+        assert_eq!(percents(&known.agents[0].limits), [30]);
+        assert_eq!(f.fake.usage_reads.load(Ordering::SeqCst), 1, "not again within 30 seconds");
+
+        // 会话的 turn 报的更新同一份；镜像会话报的是别的节点的账号
+        f.agents.report_usage("fake", &[window(31)]);
+        assert_eq!(next_usage(&mut f).await, Some(vec![31]));
+        f.agents.report_usage("fake@other-node", &[window(99)]);
+        assert_eq!(f.agents.usage().agents.len(), 1);
+
+        // 退出登录：那个账号的数字撤掉
+        *f.fake.status.lock().unwrap() = AgentStatus::NotAuthenticated;
+        f.agents.probe("fake", false).await;
+        assert_eq!(next_usage(&mut f).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_cannot_report_usage_is_asked_once() {
+        let f = fx("[agents.fake]\nenabled = true\n").await;
+        f.agents.refresh_all().await;
+        for _ in 0..3 {
+            f.agents.handle_usage(AgentUsageParams { refresh: true });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(f.fake.usage_reads.load(Ordering::SeqCst), 1);
+        assert!(f.agents.usage().agents.is_empty());
     }
 
     #[tokio::test]

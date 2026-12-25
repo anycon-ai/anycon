@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next'
 import type { AgentInfo, Choice } from '@/protocol'
 import { agentDisplayLabel, mirrorAgentProblem } from '@/features/mirror/agent'
 import { findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
+import { limitLabel, limitValue, tightest, useAgentUsage } from '@/features/usage/model'
+import { UsageLine, UsageTick } from '@/features/usage/ui'
 import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
 import { AgentGlyph } from './AgentGlyph'
@@ -13,6 +15,8 @@ import { AgentLabel, MirrorMark } from './AgentPicker'
 
 /** 还能换 agent 的地方（新建会话、派发）给的可选项。 */
 export interface AgentChoices {
+  /** 这些 agent 所在的节点：从全局 store 里取它们的账号用量。 */
+  nodeId: string
   list: readonly AgentInfo[]
   onChange: (id: string) => void
 }
@@ -106,6 +110,7 @@ export function ModelThinkingControl({ agent, agents, value, onChange, stacked, 
     rail ? (
       <>
         <AgentRail
+          nodeId={rail.nodeId}
           agents={rail.list}
           value={agent.id}
           peeked={peeked?.id}
@@ -120,6 +125,7 @@ export function ModelThinkingControl({ agent, agents, value, onChange, stacked, 
           <p className="flex min-w-0 shrink-0 px-3 pb-1 pt-2.5 text-xs font-medium text-fg-muted">
             <AgentLabel agent={peeked ?? agent} />
           </p>
+          <PanelUsage nodeId={rail.nodeId} agent={peeked ?? agent} idPrefix={idPrefix} />
           {peeked ? (
             <p className="px-3 py-1 text-sm text-fg-muted [overflow-wrap:anywhere]" role="status" data-testid={`${idPrefix}-agent-problem`}>
               {agentProblem(t, peeked)}
@@ -248,41 +254,60 @@ function moveRadioFocus(e: KeyboardEvent<HTMLElement>): void {
  * 弹层左边竖排的 agent：只有 logo，名字在悬停提示和读屏文字里，选中的那个的名字写在右边最上面。
  * 用不了的置灰但还能点：触屏没有悬停提示，点了由右边写原因（`onPeek`）。
  */
-function AgentRail({ agents, value, peeked, idPrefix, onPick, onPeek }: { agents: readonly AgentInfo[]; value: string; peeked: string | undefined; idPrefix: string; onPick: (id: string) => void; onPeek: (id: string) => void }) {
+function AgentRail({ nodeId, agents, value, peeked, idPrefix, onPick, onPeek }: { nodeId: string; agents: readonly AgentInfo[]; value: string; peeked: string | undefined; idPrefix: string; onPick: (id: string) => void; onPeek: (id: string) => void }) {
   const { t } = useTranslation()
   return (
     <div role="radiogroup" aria-label={t('options.agent')} aria-orientation="vertical" onKeyDown={moveRadioFocus} className="scroll-thin flex shrink-0 flex-col gap-1 overflow-y-auto rounded-l-[inherit] border-r border-border bg-bg-subtle p-1.5" data-testid={`${idPrefix}-agents`}>
-      {agents.map((agent) => {
-        const checked = agent.id === value
-        const blocked = agentBlocked(agent)
-        const name = agentDisplayLabel(agent)
-        const problem = blocked ? agentProblem(t, agent) : undefined
-        return (
-          <button
-            key={agent.id}
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            aria-disabled={blocked || undefined}
-            tabIndex={checked ? 0 : -1}
-            title={[name, ...(agent.host ? [t('mirror.kind')] : []), ...(problem ? [problem] : [])].join(' · ')}
-            className={cn(
-              'relative grid size-9 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg focus-visible:-outline-offset-2 pointer-coarse:size-11 forced-colors:focus-visible:outline-[Highlight]',
-              checked && 'bg-accent-subtle text-accent-text hover:bg-accent-subtle hover:text-accent-text',
-              agent.id === peeked && 'bg-bg-hover',
-            )}
-            data-testid={`${idPrefix}-agent-${agent.id}`}
-            onClick={() => (blocked ? onPeek(agent.id) : onPick(agent.id))}
-          >
-            {/* 选中不只靠底色：左边一条强调色，强制颜色模式下也在 */}
-            {checked ? <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-accent forced-colors:bg-[Highlight]" aria-hidden /> : null}
-            <AgentGlyph agent={agent.id} size="lg" className={cn('text-current', blocked && 'opacity-50')} />
-            <span className="sr-only">{name}</span>
-            {agent.host ? <MirrorMark className="absolute bottom-0.5 right-0.5 rounded-sm bg-surface p-px" /> : null}
-            {problem ? <span className="sr-only">{problem}</span> : null}
-          </button>
-        )
-      })}
+      {agents.map((agent) => (
+        <AgentRailItem key={agent.id} nodeId={nodeId} agent={agent} checked={agent.id === value} peeked={agent.id === peeked} testId={`${idPrefix}-agent-${agent.id}`} onPick={onPick} onPeek={onPeek} />
+      ))}
+    </div>
+  )
+}
+
+/** 一个 agent 的 logo；知道账号用量时下面有一条短线，不用一个个点开就能比出哪个还有余量。 */
+function AgentRailItem({ nodeId, agent, checked, peeked, testId, onPick, onPeek }: { nodeId: string; agent: AgentInfo; checked: boolean; peeked: boolean; testId: string; onPick: (id: string) => void; onPeek: (id: string) => void }) {
+  const { t, i18n } = useTranslation()
+  const limit = tightest(useAgentUsage(nodeId, agent))
+  const blocked = agentBlocked(agent)
+  const name = agentDisplayLabel(agent)
+  const problem = blocked ? agentProblem(t, agent) : undefined
+  const usage = limit ? `${limitLabel(t, limit)} ${limitValue(t, i18n.language, limit, Date.now()).short}` : undefined
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-disabled={blocked || undefined}
+      tabIndex={checked ? 0 : -1}
+      title={[name, ...(agent.host ? [t('mirror.kind')] : []), ...(problem ? [problem] : []), ...(usage ? [usage] : [])].join(' · ')}
+      className={cn(
+        'relative grid size-9 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg focus-visible:-outline-offset-2 pointer-coarse:size-11 forced-colors:focus-visible:outline-[Highlight]',
+        checked && 'bg-accent-subtle text-accent-text hover:bg-accent-subtle hover:text-accent-text',
+        peeked && 'bg-bg-hover',
+      )}
+      data-testid={testId}
+      onClick={() => (blocked ? onPeek(agent.id) : onPick(agent.id))}
+    >
+      {/* 选中不只靠底色：左边一条强调色，强制颜色模式下也在 */}
+      {checked ? <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-accent forced-colors:bg-[Highlight]" aria-hidden /> : null}
+      <AgentGlyph agent={agent.id} size="lg" className={cn('text-current', limit && '-translate-y-0.5', blocked && 'opacity-50')} />
+      {limit ? <UsageTick limit={limit} className="absolute bottom-1 pointer-coarse:bottom-1.5" /> : null}
+      <span className="sr-only">{name}</span>
+      {agent.host ? <MirrorMark className="absolute top-0.5 right-0.5 rounded-sm bg-surface p-px" /> : null}
+      {problem ? <span className="sr-only">{problem}</span> : null}
+      {usage ? <span className="sr-only">{usage}</span> : null}
+    </button>
+  )
+}
+
+/** 弹层右边、agent 名字下面：这个 agent 的账号用量。 */
+function PanelUsage({ nodeId, agent, idPrefix }: { nodeId: string; agent: AgentInfo; idPrefix: string }) {
+  const limits = useAgentUsage(nodeId, agent)
+  if (!limits?.length) return null
+  return (
+    <div className="shrink-0 px-3 pb-1.5">
+      <UsageLine limits={limits} now={Date.now()} testId={`${idPrefix}-agent-usage`} />
     </div>
   )
 }

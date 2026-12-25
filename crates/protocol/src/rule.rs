@@ -276,85 +276,6 @@ pub struct RuleChanged {
     pub deleted: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rule_roundtrips_and_omits_empty_optionals() {
-        let r = Rule {
-            id: "a".into(),
-            text: "t".into(),
-            project: None,
-            status: RuleStatus::Pending,
-            sync: RuleSync::Node,
-            source: RuleSource {
-                kind: RuleSourceKind::Agent,
-                session_id: None,
-                seq: None,
-                request_id: None,
-                device_id: None,
-            },
-            created_ms: 1,
-            updated_ms: 2,
-            last_injected_ms: None,
-            last_referenced_ms: None,
-            stale: false,
-        };
-        let v = serde_json::to_value(&r).unwrap();
-        assert_eq!(
-            (v["status"].as_str(), v["sync"].as_str(), v["source"]["kind"].as_str()),
-            (Some("pending"), Some("node"), Some("agent"))
-        );
-        assert!(
-            v.get("project").is_none()
-                && v.get("last_injected_ms").is_none()
-                && v.get("last_referenced_ms").is_none()
-                && v.get("stale").is_none()
-                && v["source"].get("device_id").is_none()
-        );
-        assert_eq!(serde_json::from_value::<Rule>(v).unwrap(), r);
-    }
-
-    #[test]
-    fn unknown_status_source_and_sync_still_parse() {
-        let v = serde_json::json!({
-            "id": "a", "text": "t", "status": "expired", "sync": "galaxy", "created_ms": 1, "updated_ms": 2,
-            "source": { "kind": "twin", "device_id": "d" }
-        });
-        let r: Rule = serde_json::from_value(v).unwrap();
-        assert_eq!(
-            (r.status, r.sync, r.source.kind),
-            (RuleStatus::Unknown, RuleSync::Unknown, RuleSourceKind::Unknown)
-        );
-        assert_eq!(r.source.device_id.as_deref(), Some("d"));
-    }
-
-    #[test]
-    fn add_only_names_the_statuses_and_sources_a_caller_may_give() {
-        let p: RuleAddParams = serde_json::from_value(serde_json::json!({ "id": "x", "text": "t" })).unwrap();
-        assert!(p.status.is_none() && p.source.is_none() && p.agent.is_none());
-        for bad in [
-            serde_json::json!({ "id": "x", "text": "t", "status": "future" }),
-            serde_json::json!({ "id": "x", "text": "t", "source": { "kind": "extracted" } }),
-            serde_json::json!({ "id": "x", "text": "t", "source": { "kind": "agent" } }),
-        ] {
-            assert!(serde_json::from_value::<RuleAddParams>(bad).is_err());
-        }
-    }
-
-    #[test]
-    fn update_and_delete_params_accept_a_bare_id() {
-        let p: RuleUpdateParams = serde_json::from_value(serde_json::json!({ "id": "x" })).unwrap();
-        assert!(p.clear.is_empty() && p.status.is_none() && p.if_updated_ms.is_none());
-        let p: RuleUpdateParams =
-            serde_json::from_value(serde_json::json!({ "id": "x", "clear": ["project"], "if_updated_ms": 5 })).unwrap();
-        assert_eq!((p.clear, p.if_updated_ms), (vec![ClearableRuleField::Project], Some(5)));
-        let p: RuleDeleteParams = serde_json::from_value(serde_json::json!({ "id": "x" })).unwrap();
-        assert_eq!(p.if_updated_ms, None);
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtractTrigger {
@@ -434,4 +355,83 @@ pub struct RuleExtractRunsResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuleExtractDone {
     pub run: ExtractRun,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_roundtrips_and_omits_empty_optionals() {
+        let r = Rule {
+            id: "a".into(),
+            text: "t".into(),
+            project: None,
+            status: RuleStatus::Pending,
+            sync: RuleSync::Node,
+            source: RuleSource {
+                kind: RuleSourceKind::Agent,
+                session_id: None,
+                seq: None,
+                request_id: None,
+                device_id: None,
+            },
+            created_ms: 1,
+            updated_ms: 2,
+            last_injected_ms: None,
+            last_referenced_ms: None,
+            stale: false,
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(
+            (v["status"].as_str(), v["sync"].as_str(), v["source"]["kind"].as_str()),
+            (Some("pending"), Some("node"), Some("agent"))
+        );
+        assert!(
+            v.get("project").is_none()
+                && v.get("last_injected_ms").is_none()
+                && v.get("last_referenced_ms").is_none()
+                && v.get("stale").is_none()
+                && v["source"].get("device_id").is_none()
+        );
+        assert_eq!(serde_json::from_value::<Rule>(v).unwrap(), r);
+    }
+
+    #[test]
+    fn unknown_status_source_and_sync_still_parse() {
+        let v = serde_json::json!({
+            "id": "a", "text": "t", "status": "expired", "sync": "galaxy", "created_ms": 1, "updated_ms": 2,
+            "source": { "kind": "twin", "device_id": "d" }
+        });
+        let r: Rule = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            (r.status, r.sync, r.source.kind),
+            (RuleStatus::Unknown, RuleSync::Unknown, RuleSourceKind::Unknown)
+        );
+        assert_eq!(r.source.device_id.as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn add_only_names_the_statuses_and_sources_a_caller_may_give() {
+        let p: RuleAddParams = serde_json::from_value(serde_json::json!({ "id": "x", "text": "t" })).unwrap();
+        assert!(p.status.is_none() && p.source.is_none() && p.agent.is_none());
+        for bad in [
+            serde_json::json!({ "id": "x", "text": "t", "status": "future" }),
+            serde_json::json!({ "id": "x", "text": "t", "source": { "kind": "extracted" } }),
+            serde_json::json!({ "id": "x", "text": "t", "source": { "kind": "agent" } }),
+        ] {
+            assert!(serde_json::from_value::<RuleAddParams>(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn update_and_delete_params_accept_a_bare_id() {
+        let p: RuleUpdateParams = serde_json::from_value(serde_json::json!({ "id": "x" })).unwrap();
+        assert!(p.clear.is_empty() && p.status.is_none() && p.if_updated_ms.is_none());
+        let p: RuleUpdateParams =
+            serde_json::from_value(serde_json::json!({ "id": "x", "clear": ["project"], "if_updated_ms": 5 })).unwrap();
+        assert_eq!((p.clear, p.if_updated_ms), (vec![ClearableRuleField::Project], Some(5)));
+        let p: RuleDeleteParams = serde_json::from_value(serde_json::json!({ "id": "x" })).unwrap();
+        assert_eq!(p.if_updated_ms, None);
+    }
 }

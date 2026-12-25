@@ -47,7 +47,7 @@ use crate::common::{
 use super::models;
 use super::process::{self, OPT_FAST_MODE, OPT_REASONING_SUMMARY, SUMMARY_CHOICES};
 use super::rpc::{classify, Incoming, RpcClient, RpcError, METHOD_NOT_FOUND};
-use super::wire::{AccountReadResponse, ConfigReadResponse, ConfigSummary, ModelEntry, ModelListPage};
+use super::wire::{AccountReadResponse, ConfigReadResponse, ConfigSummary, ModelEntry, ModelListPage, RateLimitsRead};
 
 pub const ID: &str = "codex";
 pub const LABEL: &str = "Codex";
@@ -292,6 +292,8 @@ pub struct Wants {
     pub models: bool,
     pub config: bool,
     pub account: bool,
+    /// 账号的用量窗口（`account/rateLimits/read`，要联网）。探测不要，只给 `usage` 模块用。
+    pub usage: bool,
 }
 
 /// 拉起 app-server 取回的东西。各项各自可能失败。
@@ -302,9 +304,11 @@ pub struct AppServerData {
     pub config: Option<ConfigSummary>,
     pub account: Option<AccountInfo>,
     pub account_error: Option<String>,
+    pub usage: Option<RateLimitsRead>,
+    pub usage_error: Option<String>,
 }
 
-/// 在 `cwd` 下拉起 `codex app-server`，`initialize` →（按 `wants`）`model/list`（翻页）→ `config/read` → `account/read`，然后关掉。
+/// 在 `cwd` 下拉起 `codex app-server`，`initialize` →（按 `wants`）`model/list`（翻页）→ `config/read` → `account/read` → `account/rateLimits/read`，然后关掉。
 /// 整个过程不超过 `budget`。拉不起来 / `initialize` 失败 = `Err`。
 pub async fn query_app_server(
     program: &Path,
@@ -407,6 +411,16 @@ pub async fn query_app_server(
                     Err(e) => data.account_error = Some(format!("account/read returned an unexpected shape: {e}")),
                 },
                 Err(e) => data.account_error = Some(format!("account/read failed: {e}")),
+            }
+        }
+        if wants.usage {
+            // 参数给 `null`：老版本的这个方法没有参数，收到对象会拒绝
+            match rpc.request("account/rateLimits/read", Value::Null, step(remaining())).await {
+                Ok(v) => match serde_json::from_value::<RateLimitsRead>(v) {
+                    Ok(u) => data.usage = Some(u),
+                    Err(e) => data.usage_error = Some(format!("account/rateLimits/read had an unexpected shape: {e}")),
+                },
+                Err(e) => data.usage_error = Some(format!("account/rateLimits/read failed: {e}")),
             }
         }
         Ok::<_, String>(data)
@@ -624,7 +638,7 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &AuthMemoCell)
         (Some("skipped: the probe ran out of time".to_string()), ctx.previous.as_ref().map(|p| p.models.clone()))
     } else {
         let step = budget.cap(MODELS_TIMEOUT);
-        let wants = Wants { models: true, config: true, account: true };
+        let wants = Wants { models: true, config: true, account: true, usage: false };
         match query_app_server(&program, &resolution.prefix_args, &env, &ctx.scratch_dir, step, wants).await {
             Ok(data) => {
                 report.provider = data.config.as_ref().and_then(|c| c.model_provider.clone());

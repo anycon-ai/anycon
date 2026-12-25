@@ -160,7 +160,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
         options={(layout, ctl) => (
           <SettingsControls
             agent={agent}
-            agents={{ list: choices, onChange: setChosen }}
+            agents={{ nodeId, list: choices, onChange: setChosen }}
             value={selection}
             onChange={(next, info) => {
               setSelection(next)

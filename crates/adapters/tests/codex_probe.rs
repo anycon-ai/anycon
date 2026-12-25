@@ -735,3 +735,27 @@ async fn mirror_capability_ignores_the_version_but_requires_no_command_arguments
         assert_eq!(info.capabilities.mirrorable, mirrorable, "{version} {suffix}");
     }
 }
+
+/// 读账号用量（docs/spec/daemon.md § 5.8）：只问账号和用量，不开 thread。
+#[tokio::test]
+async fn account_usage_reads_the_rate_limits_without_a_thread() {
+    let h = CodexHarness::new();
+    let limits = CodexAdapter::new().account_usage(&h.probe_ctx()).await.unwrap();
+    let got: Vec<_> = limits.iter().map(|w| (w.window_minutes, w.used_percent, w.resets_at_ms)).collect();
+    assert_eq!(got, [(Some(10_080), 18, Some(1_799_366_400_000))]);
+    let methods: Vec<String> =
+        h.stdin_messages().iter().filter_map(|m| m["method"].as_str().map(str::to_string)).collect();
+    assert_eq!(methods, ["initialize", "initialized", "account/read", "account/rateLimits/read"]);
+}
+
+/// API key 登录没有用量窗口（Codex 回错误）：是空表；ChatGPT 登录却读不到才是失败。
+#[tokio::test]
+async fn account_usage_tells_no_plan_from_a_failed_read() {
+    let read = |account: &'static str| async move {
+        let h = CodexHarness::new().var("FAKE_CODEX_USAGE", "error").var("FAKE_CODEX_ACCOUNT", account);
+        CodexAdapter::new().account_usage(&h.probe_ctx()).await.map_err(|e| e.to_string())
+    };
+    let (api_key, custom, chatgpt) = tokio::join!(read("apikey"), read("custom"), read("chatgpt"));
+    assert_eq!((api_key, custom), (Ok(vec![]), Ok(vec![])));
+    assert!(chatgpt.unwrap_err().contains("account/rateLimits/read failed"));
+}

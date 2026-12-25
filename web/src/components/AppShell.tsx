@@ -15,6 +15,7 @@ import { ScanApproveDialog } from '@/features/approve/ScanApproveDialog'
 import { ApprovalBanner } from './ApprovalBanner'
 import { useUnsavedDraftsGuard } from '@/features/todos/drafts'
 import { useRunningMoveGuard } from '@/features/todos/move'
+import { useUsageSync } from '@/features/usage/sync'
 import { CaptureHost } from './CaptureHost'
 import { ManageSpacesDialog } from './ManageSpacesDialog'
 import { HomeNotice } from './HomeNotice'
@@ -72,6 +73,8 @@ export function AppShell() {
   useShortcuts()
 
   const activeNode = activeNodeOf(nodeId, lastNode, selected, order)
+
+  useUsageSync(activeNode)
 
   // 换到宽屏时抽屉没有意义了，关掉它（不然窄回来时它还开着）
   useEffect(() => {

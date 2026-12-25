@@ -1,0 +1,73 @@
+{
+  "type": "control_response",
+  "response": {
+    "subtype": "success",
+    "request_id": "anycon-usage",
+    "response": {
+      "session": {
+        "total_cost_usd": 0,
+        "total_api_duration_ms": 0,
+        "total_duration_ms": 3176,
+        "total_lines_added": 0,
+        "total_lines_removed": 0,
+        "model_usage": {}
+      },
+      "subscription_type": "pro",
+      "rate_limits_available": true,
+      "rate_limits": {
+        "five_hour": {
+          "utilization": 12,
+          "utilization_precise": 12.3,
+          "resets_at": "2027-01-04T05:00:00+00:00"
+        },
+        "seven_day": {
+          "utilization": 40,
+          "utilization_precise": 40.4,
+          "resets_at": "2027-01-08T00:00:00+00:00"
+        },
+        "seven_day_opus": null,
+        "seven_day_sonnet": null,
+        "limits": [
+          {
+            "kind": "session",
+            "group": "session",
+            "percent": 12,
+            "severity": "normal",
+            "resets_at": "2027-01-04T05:00:00+00:00",
+            "scope": null,
+            "is_active": false,
+            "percent_precise": 12.3
+          },
+          {
+            "kind": "weekly_all",
+            "group": "weekly",
+            "percent": 40,
+            "severity": "normal",
+            "resets_at": "2027-01-08T00:00:00+00:00",
+            "scope": null,
+            "is_active": true,
+            "percent_precise": 40.4
+          },
+          {
+            "kind": "weekly_scoped",
+            "group": "weekly",
+            "percent": 7,
+            "severity": "normal",
+            "resets_at": "2027-01-08T00:00:00+00:00",
+            "scope": {
+              "model": {
+                "id": null,
+                "display_name": "Fable"
+              },
+              "surface": null
+            },
+            "is_active": false,
+            "percent_precise": 7.2,
+            "scope_key": "fable"
+          }
+        ]
+      },
+      "behaviors": null
+    }
+  }
+}

@@ -417,6 +417,60 @@
         }
       ]
     },
+    "AgentUsage": {
+      "description": "一个 agent 登录的账号此刻的用量窗口（docs/spec/daemon.md § 5.8）。",
+      "properties": {
+        "id": {
+          "description": "`AgentInfo.id`。",
+          "type": "string"
+        },
+        "limits": {
+          "default": [],
+          "description": "先账号级的、后按模型的，短窗口在前。空 = 读到了，但这个账号没有用量窗口（如 API key 登录）。",
+          "items": {
+            "$ref": "#/definitions/UsageWindow"
+          },
+          "type": "array"
+        },
+        "updated_at_ms": {
+          "description": "最近一次从 agent 得到用量的时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "updated_at_ms"
+      ],
+      "type": "object"
+    },
+    "AgentUsageParams": {
+      "description": "`agent.usage` 的参数。",
+      "properties": {
+        "refresh": {
+          "default": false,
+          "description": "用户点了「重新检测」：不管手里的数字新不新都重读一次（离上一次读不到 30 秒时仍不重读）。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "AgentUsageResult": {
+      "description": "`agent.usage` 的结果，也是 `agent.usage_changed` 的参数：这个节点上所有知道用量的 agent，整份替换。\n还没读到、读不到、不支持的 agent 不在里面。",
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/definitions/AgentUsage"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "type": "object"
+    },
     "AttachmentRef": {
       "description": "消息里的一个附件（ADR-35、ADR-44）：指向 daemon 上已经传完的 blob（图片或任意文件）。客户端从 `blob.put_end` 拿到它、原样放进\n`session.send` / `session.create`；daemon 以自己记录的元数据为准写进 `user_message` 事件。",
       "properties": {
@@ -8516,6 +8570,11 @@
     },
     "NodeCapabilities": {
       "properties": {
+        "agent_usage": {
+          "default": false,
+          "description": "支持 `agent.usage`：不开会话也能读各 agent 登录账号的用量窗口（docs/spec/daemon.md § 5.8）。\n旧 daemon 没有这个字段，读作 false：用量只跟着会话的 `turn_done` 来。",
+          "type": "boolean"
+        },
         "audit": {
           "type": "boolean"
         },
@@ -18737,6 +18796,12 @@
     "agent_list_result": {
       "$ref": "#/definitions/AgentListResult"
     },
+    "agent_usage_params": {
+      "$ref": "#/definitions/AgentUsageParams"
+    },
+    "agent_usage_result": {
+      "$ref": "#/definitions/AgentUsageResult"
+    },
     "attachment_ref": {
       "$ref": "#/definitions/AttachmentRef"
     },
@@ -20078,6 +20143,8 @@
     "agent_list_result",
     "agent_diagnose_params",
     "agent_diagnose_result",
+    "agent_usage_params",
+    "agent_usage_result",
     "workspace_list_result",
     "workspace_create_params",
     "workspace_clone_params",
@@ -20525,6 +20592,18 @@
       "direction": "notification",
       "name": "agent.changed",
       "params": "AgentListResult",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "agent.usage",
+      "params": "AgentUsageParams",
+      "result": "AgentUsageResult"
+    },
+    {
+      "direction": "notification",
+      "name": "agent.usage_changed",
+      "params": "AgentUsageResult",
       "result": null
     },
     {

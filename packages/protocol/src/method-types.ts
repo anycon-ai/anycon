@@ -10,6 +10,8 @@ import type {
   AgentDiagnoseResult,
   AgentListParams,
   AgentListResult,
+  AgentUsageParams,
+  AgentUsageResult,
   AttachmentRef,
   BlobGetParams,
   BlobGetResult,
@@ -291,6 +293,7 @@ export interface RequestMethods {
   'node.set_enroll_enabled': { params: NodeSetEnrollEnabledParams; result: Empty }
   'agent.list': { params: AgentListParams; result: AgentListResult }
   'agent.diagnose': { params: AgentDiagnoseParams; result: AgentDiagnoseResult }
+  'agent.usage': { params: AgentUsageParams; result: AgentUsageResult }
   'workspace.list': { params: Empty; result: WorkspaceListResult }
   'workspace.create': { params: WorkspaceCreateParams; result: Project }
   'workspace.clone': { params: WorkspaceCloneParams; result: JobStarted }
@@ -440,6 +443,7 @@ export interface NotificationMethods {
   'node.enroll_resolved': { params: NodeEnrollResolved }
   'node.security_event': { params: NodeSecurityEvent }
   'agent.changed': { params: AgentListResult }
+  'agent.usage_changed': { params: AgentUsageResult }
   'workspace.changed': { params: WorkspaceChanged }
   'job.progress': { params: JobProgress }
   'job.done': { params: JobDone }

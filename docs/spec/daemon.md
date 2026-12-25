@@ -383,7 +383,26 @@ launchd / systemd 起的 daemon 没有用户 shell 的 `PATH`，`nvm`、`bun`、
 | `agent.list { refresh?, if_none_match? }` | `{ agents: [AgentInfo], etag }`。`refresh` 强制重探（含第 4 步）；`if_none_match` 等于当前 `etag` 时返回 `{ agents: [], etag, not_modified: true }`，客户端每次连上都可以便宜地问一次（客户端缓存上一次的列表）。返回的是**客户端视图**：探测结果叠加配置——`agents.<id>.default_*` 反映到各项的 `default` 标记（所以 `etag` 随默认值变化，配置变化时推 `agent.changed`）；`permissions.allow_dangerous_modes = false` 时 `risk = dangerous` 的模式不出现在 `modes` 里（校验仍按完整信息，直接指定得到 `forbidden`）；`agents.<id>.dangerous_modes` 里的模式被标为 dangerous；内置的真实 agent（`claude-code`、`codex`）**没有配置段也参与探测**（没装就是 `not_installed`，客户端据此显示「未安装」和安装命令）；注册表里的 ACP agent 同样参与探测，但**没装、而且用户没动过它的配置段时不出现**在列表里（免得躺着一堆没装的）——用户动过（关掉、改命令、设默认值…）或自己加的 ACP agent 照常列出，没装就是 `not_installed`，`mock` 只在有 `[agents.mock]` 段或 `ANYCON_MOCK_AGENT=1` 时出现；`enabled = false` 的以 `status: disabled` 列出且不调 `probe` |
 | `agent.diagnose { id }` | § 5.5 的诊断文本 + 结构化字段 |
 | `agent.changed` (D→C) | 探测结果变化（装了新 agent、登录了、版本升了） |
+| `agent.usage { refresh? }` | `{ agents: [{ id, limits, updated_at_ms }] }`：各 agent 登录账号的用量窗口，马上回手里有的，旧了在后台重读（§ 5.8） |
+| `agent.usage_changed` (D→C) | 用量变了，形状同 `agent.usage` 的应答，整份替换 |
 | `node.set_agent_defaults { agent, model?, thinking?, mode?, options? }` | 写 `config.agents.<id>.default_*`（ACP agent 是 `config.agents.acp.<id>.default_*`），所有客户端共享。和 `session.create` 走**同一套校验**（§ 6.1）：选项值要合法，危险模式在 `allow_dangerous_modes = false` 时返回 `forbidden`；写入进审计（`config.changed`） |
+
+### 5.8 账号用量
+
+各 agent 登录的账号此刻用了多少额度（5 小时、一周、按模型的周窗口）。给人开会话之前比较「哪个 agent 还有余量」用，决定见 [ADR-91](../decisions.md#adr-91-账号用量在节点上只有一份有人看才去读)。
+
+- **节点上只有一份**：按 agent 存在 daemon 的内存里（`usage.rs`），不落库，重启后重新读。`agent.usage` 马上回手里有的，不等读完；变了推 `agent.usage_changed`，带全部 agent（整份替换）。不放进 `AgentInfo`：用量常变，放进去会让 `agent.list` 的 `etag` 跟着变，每次都重传模型清单。
+- **两个来源**：
+  - 会话的 `turn_done.usage.limits`（§ 8.3）：顺带的，不花代价。按窗口（长度相同、对同一个模型，模型名不分大小写）替换，没提到的窗口留着；报的窗口覆盖了已知的每一个时才算「刚读过」。镜像会话报的是源节点的账号，不记在这个节点上。
+  - `Adapter::account_usage`：起一个 agent 进程去问，实测约 4 秒，不开会话、不发模型请求、不消耗额度。Claude Code 是控制请求 `get_usage { skip_behaviors: true }`，Codex 是 app-server 的 `account/rateLimits/read`。agent 的 CLI 用它自己的登录凭证问服务端，daemon 不读凭证。每次最多 30 秒。
+- **什么时候去读**：只在客户端调 `agent.usage` 时考虑，daemon 自己没有定时器，没人看就没有进程被拉起来。对每个就绪的本机 agent：
+  - 手里的数字超过 5 分钟，或者有窗口的恢复时间已经过了 → 读一次；同一个 agent 同时只读一次。
+  - `refresh: true`（用户点了「重新检测」）不看新旧，但离上一次开始读仍要至少隔 30 秒。
+  - 读不到（超时、没登录、服务端限流）时留着原来的数字，下一次至少隔 10 分钟，再不行 20、40、60 分钟；`refresh` 不受这个间隔限制。
+  - adapter 不支持（ACP agent、mock）→ 问过一次就不再问，应答里没有它。
+- **不给的**：恢复时间已经过了的窗口（那是上一个窗口的数）。API key 等没有用量窗口的账号，`limits` 是空的。
+- **忘掉**：agent 被关掉、换了命令、退出登录或不在了时，以前的数字可能是另一个账号的，删掉并通知。
+- 能力是 `capabilities.agent_usage`。Twin 设备和镜像设备不能调 `agent.usage`，也收不到 `agent.usage_changed`。
 
 ## 6. 会话选项
 
@@ -834,10 +853,10 @@ ACP 目前不产生这三类事件（adapter 没有声明 `session.notices` / `s
 
 **`turn_done.usage.context_window` / `context_tokens`**：Claude Code 取 `result.modelUsage.<model>.contextWindow`，`context_tokens` 是最近一条顶层（`parent_tool_use_id` 为空）assistant 消息的 `usage.input_tokens + cache_read_input_tokens + cache_creation_input_tokens`；Codex 取 `thread/tokenUsage/updated` 的 `modelContextWindow`，`context_tokens` 是最近一次 `last` 的 `inputTokens`（Codex 的 `inputTokens` 已包含 `cachedInputTokens`，所以不再加缓存读写；压缩上下文后那条更新的 `inputTokens` 是 0，压缩后的估计只在 `totalTokens` 里，此时取 `totalTokens`），只看主 thread 的更新。
 
-**`turn_done.usage.limits`**（账号用量窗口的占用，[protocol.md § 6](../protocol.md#6-会话事件)）：adapter 记下 agent 报过的窗口，turn 结束时带上；恢复时间已经过了的窗口是上一个窗口的数，不带。daemon 原样透传，不汇总、不跨会话合并。
+**`turn_done.usage.limits`**（账号用量窗口的占用，[protocol.md § 6](../protocol.md#6-会话事件)）：adapter 记下 agent 报过的窗口，turn 结束时带上；恢复时间已经过了的窗口是上一个窗口的数，不带。daemon 原样放进会话的事件；另外按 agent 记进节点上唯一的那份账号用量（§ 5.8），会话的历史不受别的会话影响。
 
 - **Claude Code**：`rate_limit_event.rate_limit_info`。`unifiedWindows`（限额类型 → `{ utilization, resetsAt }`）是全部窗口的快照，有它就整份换掉之前记的；没有时顶层的 `utilization` / `resetsAt` 只说 `rateLimitType` 那一个窗口，其余的沿用。`utilization` 是 0–1 的比例，`used_percent` = 它 × 100 四舍五入。认识的类型：`five_hour` → 300 分钟，`seven_day` → 10080 分钟，`seven_day_opus` / `seven_day_sonnet` → 10080 分钟且 `model` 为 `opus` / `sonnet`；`overage` 等不是时间窗口的类型和不认识的类型不报。
-- **Codex**：`account/rateLimits/updated` 的计量桶（按 `limitId` 记最新的，稀疏更新里缺的窗口沿用）。报账号级的桶（不带 `normalModelSlug`）的 `primary`、`secondary`，后面是 `normalModelSlug` 等于当前会话模型的桶的两个窗口（`model` = 这个模型名）；账号级的桶不止一个时分不清哪个算数，不报它们，别的模型的桶不报。`window_minutes` 取 `windowDurationMins`，`used_percent` 取 `usedPercent`。adapter 不读 `account/rateLimits/read` 的基线，新进程在收到第一条通知之前的 turn 不带。
+- **Codex**：`account/rateLimits/updated` 的计量桶（按 `limitId` 记最新的，稀疏更新里缺的窗口沿用）。报账号级的桶（不带 `normalModelSlug`）的 `primary`、`secondary`，后面是 `normalModelSlug` 等于当前会话模型的桶的两个窗口（`model` = 这个模型名）；账号级的桶不止一个时分不清哪个算数，不报它们，别的模型的桶不报。`window_minutes` 取 `windowDurationMins`，`used_percent` 取 `usedPercent`。会话的进程不读 `account/rateLimits/read` 的基线（那是 § 5.8 另起进程读的），新进程在收到第一条通知之前的 turn 不带。
 - **ACP、mock**：不报。
 
 ## 9. 权限请求

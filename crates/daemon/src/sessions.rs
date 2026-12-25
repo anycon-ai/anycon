@@ -3893,6 +3893,9 @@ impl Sessions {
                 }
             }
             Event::TurnDone { reason, usage, .. } => {
+                if let Some(u) = &usage {
+                    self.d.agents.report_usage(&st.row.agent, &u.limits);
+                }
                 if st.turn.as_ref().is_some_and(|turn| !turn.dispatched && turn.overlaps_agent_turn) {
                     // 自发轮先完成：只收它的输出和权限，用户消息仍在等目录复核。
                     st.turn.as_mut().expect("opening turn exists").overlaps_agent_turn = false;

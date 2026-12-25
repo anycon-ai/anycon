@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AgentInfo, NodeInfo, PeerDevice, Project, TrashEntry, WorkspaceChanged } from '@/protocol'
+import type { AgentInfo, AgentUsage, NodeInfo, PeerDevice, Project, TrashEntry, WorkspaceChanged } from '@/protocol'
 import { putNode, type NodeAgentDefaults, type NodeRecord } from '@/db'
 import { storageFailed } from '@/lib/log'
 import type { DirectStatus } from '@/transport/client'
@@ -28,6 +28,8 @@ export interface NodeEntry {
   agentsEtag?: string
   agentsLoaded: boolean
   agentDefaults: Record<string, NodeAgentDefaults>
+  /** 这个节点上各 agent 登录账号的用量（daemon.md § 5.8）。只由 `features/usage/sync.ts` 和 `agent.usage_changed` 写，不落库；没有 = 还没读到。 */
+  usage?: AgentUsage[]
   projects: Project[]
   workspaceRoot?: string
   projectsLoaded: boolean
@@ -58,6 +60,7 @@ interface NodesState {
   patch: (id: string, patch: Partial<NodeEntry>) => void
   setInfo: (id: string, info: NodeInfo) => void
   setAgents: (id: string, agents: AgentInfo[], etag: string) => void
+  setUsage: (id: string, usage: AgentUsage[]) => void
   setAgentDefaults: (id: string, agent: string, d: NodeAgentDefaults) => void
   setProjects: (id: string, root: string, projects: Project[]) => void
   setTrash: (id: string, entries: TrashEntry[]) => void
@@ -156,6 +159,7 @@ export const useNodes = create<NodesState>()((set, get) => {
     patch: (id, patch) => update(id, (e) => ({ ...e, ...patch })),
     setInfo: (id, info) => update(id, (e) => ({ ...e, info, name: info.name || e.name }), true),
     setAgents: (id, agents, etag) => update(id, (e) => ({ ...e, agents, agentsEtag: etag, agentsLoaded: true }), true),
+    setUsage: (id, usage) => update(id, (e) => ({ ...e, usage })),
     setAgentDefaults: (id, agent, d) => update(id, (e) => ({ ...e, agentDefaults: { ...e.agentDefaults, [agent]: d } }), true),
     setProjects: (id, root, projects) => update(id, (e) => ({ ...e, workspaceRoot: root, projects, projectsLoaded: true }), true),
     setTrash: (id, trash) => update(id, (e) => ({ ...e, trash })),

@@ -295,7 +295,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
         {controlAgent && selection ? (
           <div data-testid="dispatch-settings">
             {dangerousDefault ? <DangerousDefaultHint agent={controlAgent} mode={dangerousDefault} /> : null}
-            <SettingsControls agent={controlAgent} agents={{ list: choices, onChange: setAgentId }} disabled={busy} value={selection} onChange={setSelection} dangerousForbidden={entry?.dangerousForbidden} customKey={`${nodeId}:${controlAgent.id}`} idPrefix="dispatch" layout="stacked" />
+            <SettingsControls agent={controlAgent} agents={{ nodeId, list: choices, onChange: setAgentId }} disabled={busy} value={selection} onChange={setSelection} dangerousForbidden={entry?.dangerousForbidden} customKey={`${nodeId}:${controlAgent.id}`} idPrefix="dispatch" layout="stacked" />
           </div>
         ) : null}
 

@@ -386,6 +386,14 @@ MCP server 在工具调用中途可以向用户要输入（`elicitation/create`�
 - 探测进程带 `--strict-mcp-config`、`--no-session-persistence`、`--settings={"disableAllHooks":true}` 时照样约 3.8 秒回执，关 stdin 后约 2 秒退出，`~/.claude/projects/` 下不留会话目录。
 - 冷启动：进程起来到能回应控制请求约 4–5 秒；第一个 turn 的 `duration_ms` 也因此偏大。
 
+## `get_usage` 控制请求
+
+`usage.rs`（`Adapter::account_usage`，docs/spec/daemon.md § 5.8）用它读登录账号的用量窗口。起的进程和取模型清单的一样（`--strict-mcp-config`、关 hooks、`--no-session-persistence`），发 `initialize` 和 `{"subtype":"get_usage","skip_behaviors":true}`。2.1.354 实测（录制在 `tests/fixtures/claude/real_get_usage.json`）：约 4 秒，`session.total_cost_usd` 为 0。
+
+- `rate_limits.limits[]` 每项 `{ kind, percent, resets_at, … }`：`session` 是 5 小时窗口，`weekly_all` 是一周，`weekly_scoped` 是某个模型的一周。`percent` 是 0–100、`resets_at` 是 RFC 3339；会话里的 `rate_limit_event` 用的是 0–1 的比例和 Unix 秒，两处不一样。
+- `skip_behaviors` 省掉「什么在消耗额度」的分析：那一项要扫本机的会话记录，这里用不到。
+- `rate_limits_available: false`（API key 等没有套餐的账号）返回空；说有却没给 `rate_limits` 的按读不到处理。
+
 ## 斜杠命令清单
 
 `probe::run_probe` 把 `initialize` 的 `commands[]` 交给 `commands::from_cli`，结果放进 `AgentInfo.commands`：

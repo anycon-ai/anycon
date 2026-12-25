@@ -6,9 +6,9 @@
 use std::sync::Arc;
 
 use anycon_protocol::{
-    methods, AgentDiagnoseParams, AgentListParams, AgentStatus, BlobGetParams, BlobIdParams, BlobPurpose,
-    BlobPutBeginParams, BlobPutChunkParams, Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams, JobStarted,
-    NodeAttachmentLimits, NodeAuditParams, NodeAuditResult, NodeCapabilities, NodeDeleteJudgeBackendParams,
+    methods, AgentDiagnoseParams, AgentListParams, AgentStatus, AgentUsageParams, BlobGetParams, BlobIdParams,
+    BlobPurpose, BlobPutBeginParams, BlobPutChunkParams, Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams,
+    JobStarted, NodeAttachmentLimits, NodeAuditParams, NodeAuditResult, NodeCapabilities, NodeDeleteJudgeBackendParams,
     NodeDevicesResult, NodeDirectCloseParams, NodeEnrollApproveParams, NodeEnrollIdParams, NodeGetConfigParams,
     NodeInfo, NodeLogsParams, NodePairBeginParams, NodeRevokeDeviceParams, NodeSetAgentDefaultsParams,
     NodeSetConfigParams, NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams, NodeSetJudgeBackendParams, NodeStats,
@@ -509,6 +509,10 @@ impl Rpc {
                     list.agents.iter_mut().for_each(|a| a.path = None);
                 }
                 ok(list)
+            }
+            methods::AGENT_USAGE => {
+                let p: AgentUsageParams = params(p)?;
+                ok(c.agents.handle_usage(p))
             }
             methods::AGENT_DIAGNOSE => {
                 let p: AgentDiagnoseParams = params(p)?;
@@ -1294,6 +1298,7 @@ impl Rpc {
                 flow_routing: true,
                 flow_parallel: true,
                 dispatch_from_session: true,
+                agent_usage: true,
                 flow_remote_check: true,
                 mirror_checks: true,
                 session_fork: true,

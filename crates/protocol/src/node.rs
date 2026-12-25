@@ -49,6 +49,10 @@ pub struct NodeCapabilities {
     /// 所以 CLI 在 agent 里看到 false 就不发请求。
     #[serde(default)]
     pub dispatch_from_session: bool,
+    /// 支持 `agent.usage`：不开会话也能读各 agent 登录账号的用量窗口（docs/spec/daemon.md § 5.8）。
+    /// 旧 daemon 没有这个字段，读作 false：用量只跟着会话的 `turn_done` 来。
+    #[serde(default)]
+    pub agent_usage: bool,
     /// 运行可以把 `check` 步骤放到别的节点上执行（§ 30.22）；旧节点缺省为 false。
     #[serde(default)]
     pub flow_remote_check: bool,

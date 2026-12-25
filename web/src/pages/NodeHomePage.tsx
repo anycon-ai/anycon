@@ -8,6 +8,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { ProjectCard } from '@/components/ProjectCard'
 import { PromoteDialog } from '@/components/PromoteDialog'
 import { SessionList, SessionListItem } from '@/components/SessionListItem'
+import { NodeUsage } from '@/features/usage/NodeUsage'
 import { readyAgents } from '@/stores/nodes'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { nodeSystemLabel } from '@/lib/nodeSystem'
@@ -77,6 +78,8 @@ export function NodeHomePage() {
           </div>
 
           {entry.agentsLoaded && !hasAgents ? <NoAgentsNotice agents={entry.agents} /> : null}
+
+          <NodeUsage nodeId={nodeId} />
 
           {workspace ? (
             <section aria-labelledby="projects-title">

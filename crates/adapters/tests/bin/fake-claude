@@ -21,6 +21,7 @@ Environment (all optional)
   FAKE_CLAUDE_BG_PID_FILE   spawn a background `sleep` in our process group and write its pid to this file
   FAKE_CLAUDE_INIT          how `initialize` is answered: models (default: the recorded `models[]` in
                             fixtures/claude/real_initialize.json) | error | nomodels | nocommands (no `commands` key, like an old CLI) | hang | exit
+  FAKE_CLAUDE_USAGE         how `get_usage` is answered: ok (default: fixtures/claude/real_get_usage.json) | none (no plan) | error | hang
   FAKE_CLAUDE_INIT_FILE     answer `initialize` with the models and commands of this recorded control_response instead
   FAKE_CLAUDE_LIFECYCLE=1   behave like CLI 2.1.332+: list the message capabilities in `init`, report `command_lifecycle` frames
                             for every user message, and honour `cancel_queued` on `interrupt`
@@ -269,6 +270,18 @@ def handle_control_request(msg):
             if mode == "warning":
                 print("runtime diagnostic", file=sys.stderr, flush=True)
             ack(rid, {"canRewind": True})
+    elif sub == "get_usage":
+        mode = env.get("FAKE_CLAUDE_USAGE", "ok")
+        if mode == "hang":
+            pass
+        elif mode == "error":
+            ack(rid, error="Unknown control request subtype: get_usage")
+        elif mode == "none":
+            ack(rid, {"rate_limits_available": False, "rate_limits": None})
+        else:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "claude", "real_get_usage.json")
+            with open(path) as f:
+                ack(rid, json.load(f)["response"]["response"])
     elif sub == "initialize":
         mode = env.get("FAKE_CLAUDE_INIT", "models")
         if mode == "error":

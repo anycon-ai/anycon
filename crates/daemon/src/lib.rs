@@ -72,6 +72,7 @@ pub mod twin;
 pub mod twin_device;
 pub mod twin_link;
 pub mod update;
+pub mod usage;
 pub mod util;
 pub mod workfiles;
 pub mod workspace;

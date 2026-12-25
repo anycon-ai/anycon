@@ -1408,6 +1408,191 @@ pub struct ConnectArgs {
     pub name: Option<String>,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum TwinCmd {
+    /// Show the twin's scope, state and today's usage
+    Status(TwinStatusArgs),
+    /// Pause automatic work
+    Pause,
+    /// Resume automatic work
+    Resume,
+    /// Request a wake, subject to the merge window
+    Wake,
+    /// Inspect a plan without executing it (uses one judgement call)
+    DryRun,
+    /// List recent runs
+    Runs,
+    /// List questions waiting for an answer
+    Questions,
+    /// Answer an open question
+    Answer { id: String, text: String },
+    /// Update scope and limits; omitted fields stay unchanged
+    Set(TwinSetArgs),
+    /// Print a one-time code that lets another node's twin use this node (valid for 10 minutes; not available inside
+    /// an anycon agent session)
+    LinkCode,
+    /// Let this node's twin use another node: pair with the code `anycon twin link-code` printed on that node (not
+    /// available inside an anycon agent session)
+    Link {
+        /// The one-time code printed by `anycon twin link-code` on the other node
+        code: String,
+        /// The other node's id (not `--node`, which picks the node this command runs on); the pairing is dropped if the
+        /// code belongs to a different node
+        #[arg(long)]
+        peer: String,
+    },
+    /// List the nodes this node's twin can use, whether they are online, and what they open to it
+    Links,
+    /// Forget a node this node's twin uses (its id, a unique id prefix or its name); the twin device stays paired on
+    /// that node until you revoke it there (not available inside an anycon agent session)
+    Unlink {
+        /// The linked node: its id, a unique id prefix or its name
+        #[arg(value_name = "NODE")]
+        target: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MirrorCmd {
+    /// Create a one-time code on the node that has the agent (valid for 10 minutes)
+    LinkCode,
+    /// Show what the node that has the agent shares with a mirror device, including today's usage
+    Scope {
+        /// Mirror device ID, unique ID prefix, or unique name. Optional when there is just one mirror device.
+        #[arg(long, value_name = "DEVICE")]
+        requester: Option<String>,
+    },
+    /// Change what the node that has the agent shares with a mirror device
+    ///
+    /// A new mirror device starts with no agents shared and no remote checks. Use --agent and --check to grant access.
+    /// Fields you omit stay unchanged. Adding or widening remote checks only works on this node's own machine.
+    SetScope(MirrorSetScopeArgs),
+    /// List mirror devices and their access on the node that has the agent
+    Devices,
+    /// Use a one-time code to connect from the node that has the project
+    ///
+    /// Run this command in a terminal on the node that has the project.
+    Link {
+        /// One-time code printed by `anycon mirror link-code` on the node that has the agent
+        code: String,
+        /// Full ID of the node that has the agent
+        #[arg(long, value_name = "NODE_ID")]
+        peer: String,
+    },
+    /// List connections and mirrored agent IDs on the node that has the project
+    Links,
+    /// Forget a connection on the node that has the project
+    Unlink {
+        /// Linked node ID, unique ID prefix, or unique name
+        #[arg(value_name = "NODE")]
+        target: String,
+    },
+    /// Trust the reviewer of a linked node, on the node that has the project
+    ///
+    /// With trust on, sessions that use that node's agents can pick Auto mode. In Auto mode, commands the agent's own
+    /// reviewer allows run on this node without your approval. The reviewer runs on the other node and this node
+    /// cannot verify it, so trust is off until you turn it on. Turning trust on from another device needs the node
+    /// password, which the CLI does not ask for: run this on the node that has the project, or use the Web UI. --off
+    /// works from any device.
+    Trust {
+        /// Linked node ID, unique ID prefix, or unique name
+        #[arg(value_name = "NODE")]
+        target: String,
+        /// Turn trust off instead of on
+        #[arg(long)]
+        off: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct MirrorSetScopeArgs {
+    /// Mirror device ID, unique ID prefix, or unique name (see `anycon mirror devices`)
+    #[arg(long, value_name = "DEVICE")]
+    pub requester: String,
+    /// Replace the shared agent list with these agent IDs (repeatable)
+    #[arg(long, value_name = "ID", conflicts_with = "no_agents")]
+    pub agent: Vec<String>,
+    /// Clear the shared agent list
+    #[arg(long)]
+    pub no_agents: bool,
+    /// Replace the allowed model list with these model IDs (repeatable)
+    #[arg(long, value_name = "ID", conflicts_with = "all_models")]
+    pub model: Vec<String>,
+    /// Allow all models of the shared agents
+    #[arg(long)]
+    pub all_models: bool,
+    /// Maximum number of sessions this device can run at the same time
+    #[arg(long, value_name = "N")]
+    pub max_runs: Option<u32>,
+    /// Maximum number of messages this device can send per day
+    #[arg(long, value_name = "N")]
+    pub daily_turns: Option<u32>,
+    /// Replace the remote checks this device may run with these (repeatable)
+    ///
+    /// NAME is a check defined on this node for PROJECT (see `anycon flow check ls`). Checks also need
+    /// `anycon config set mirror.checks true` on this machine.
+    #[arg(long, value_name = "PROJECT:NAME", value_parser = parse_scope_check, conflicts_with = "no_checks")]
+    pub check: Vec<(String, String)>,
+    /// Remove every remote check this device may run
+    #[arg(long)]
+    pub no_checks: bool,
+    /// Maximum number of remote checks this device can start per day (1–1000)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+    pub daily_checks: Option<u32>,
+    /// Maximum number of remote checks this device can run at the same time (1–4)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4))]
+    pub max_checks: Option<u32>,
+    /// Pause this mirror device's access
+    #[arg(long, conflicts_with = "resume")]
+    pub pause: bool,
+    /// Resume this mirror device's access
+    #[arg(long)]
+    pub resume: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct TwinStatusArgs {
+    /// Show what this node lets one twin device (another node's twin) do, instead of this node's own twin. Takes the
+    /// device's id, a unique id prefix or its name (see `anycon devices`)
+    #[arg(long)]
+    pub requester: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct TwinSetArgs {
+    /// Change the scope of one twin device (another node's twin) instead of this node's own twin. Takes the device's
+    /// id, a unique id prefix or its name (see `anycon devices`)
+    #[arg(long)]
+    pub requester: Option<String>,
+    /// Allowed projects, separated by commas; an empty string clears them
+    #[arg(long)]
+    pub projects: Option<String>,
+    /// Agent to dispatch to
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Model for dispatched sessions
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Permission mode for dispatched sessions
+    #[arg(long)]
+    pub mode: Option<String>,
+    /// Maximum simultaneous items
+    #[arg(long)]
+    pub max_sessions: Option<u32>,
+    /// Maximum dispatches per local day
+    #[arg(long)]
+    pub daily_dispatches: Option<u32>,
+    /// Restore the default agent
+    #[arg(long)]
+    pub clear_agent: bool,
+    /// Restore the agent's default model
+    #[arg(long)]
+    pub clear_model: bool,
+    /// Restore automatic mode selection
+    #[arg(long)]
+    pub clear_mode: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1803,189 +1988,4 @@ mod tests {
         assert!(parse(&["projects", "trash", "app", "--root", "/x"]).is_err());
         assert!(parse(&["projects", "rename", "a", "b", "--root", "/x"]).is_err());
     }
-}
-
-#[derive(Subcommand, Debug)]
-pub enum TwinCmd {
-    /// Show the twin's scope, state and today's usage
-    Status(TwinStatusArgs),
-    /// Pause automatic work
-    Pause,
-    /// Resume automatic work
-    Resume,
-    /// Request a wake, subject to the merge window
-    Wake,
-    /// Inspect a plan without executing it (uses one judgement call)
-    DryRun,
-    /// List recent runs
-    Runs,
-    /// List questions waiting for an answer
-    Questions,
-    /// Answer an open question
-    Answer { id: String, text: String },
-    /// Update scope and limits; omitted fields stay unchanged
-    Set(TwinSetArgs),
-    /// Print a one-time code that lets another node's twin use this node (valid for 10 minutes; not available inside
-    /// an anycon agent session)
-    LinkCode,
-    /// Let this node's twin use another node: pair with the code `anycon twin link-code` printed on that node (not
-    /// available inside an anycon agent session)
-    Link {
-        /// The one-time code printed by `anycon twin link-code` on the other node
-        code: String,
-        /// The other node's id (not `--node`, which picks the node this command runs on); the pairing is dropped if the
-        /// code belongs to a different node
-        #[arg(long)]
-        peer: String,
-    },
-    /// List the nodes this node's twin can use, whether they are online, and what they open to it
-    Links,
-    /// Forget a node this node's twin uses (its id, a unique id prefix or its name); the twin device stays paired on
-    /// that node until you revoke it there (not available inside an anycon agent session)
-    Unlink {
-        /// The linked node: its id, a unique id prefix or its name
-        #[arg(value_name = "NODE")]
-        target: String,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum MirrorCmd {
-    /// Create a one-time code on the node that has the agent (valid for 10 minutes)
-    LinkCode,
-    /// Show what the node that has the agent shares with a mirror device, including today's usage
-    Scope {
-        /// Mirror device ID, unique ID prefix, or unique name. Optional when there is just one mirror device.
-        #[arg(long, value_name = "DEVICE")]
-        requester: Option<String>,
-    },
-    /// Change what the node that has the agent shares with a mirror device
-    ///
-    /// A new mirror device starts with no agents shared and no remote checks. Use --agent and --check to grant access.
-    /// Fields you omit stay unchanged. Adding or widening remote checks only works on this node's own machine.
-    SetScope(MirrorSetScopeArgs),
-    /// List mirror devices and their access on the node that has the agent
-    Devices,
-    /// Use a one-time code to connect from the node that has the project
-    ///
-    /// Run this command in a terminal on the node that has the project.
-    Link {
-        /// One-time code printed by `anycon mirror link-code` on the node that has the agent
-        code: String,
-        /// Full ID of the node that has the agent
-        #[arg(long, value_name = "NODE_ID")]
-        peer: String,
-    },
-    /// List connections and mirrored agent IDs on the node that has the project
-    Links,
-    /// Forget a connection on the node that has the project
-    Unlink {
-        /// Linked node ID, unique ID prefix, or unique name
-        #[arg(value_name = "NODE")]
-        target: String,
-    },
-    /// Trust the reviewer of a linked node, on the node that has the project
-    ///
-    /// With trust on, sessions that use that node's agents can pick Auto mode. In Auto mode, commands the agent's own
-    /// reviewer allows run on this node without your approval. The reviewer runs on the other node and this node
-    /// cannot verify it, so trust is off until you turn it on. Turning trust on from another device needs the node
-    /// password, which the CLI does not ask for: run this on the node that has the project, or use the Web UI. --off
-    /// works from any device.
-    Trust {
-        /// Linked node ID, unique ID prefix, or unique name
-        #[arg(value_name = "NODE")]
-        target: String,
-        /// Turn trust off instead of on
-        #[arg(long)]
-        off: bool,
-    },
-}
-
-#[derive(Args, Debug)]
-pub struct MirrorSetScopeArgs {
-    /// Mirror device ID, unique ID prefix, or unique name (see `anycon mirror devices`)
-    #[arg(long, value_name = "DEVICE")]
-    pub requester: String,
-    /// Replace the shared agent list with these agent IDs (repeatable)
-    #[arg(long, value_name = "ID", conflicts_with = "no_agents")]
-    pub agent: Vec<String>,
-    /// Clear the shared agent list
-    #[arg(long)]
-    pub no_agents: bool,
-    /// Replace the allowed model list with these model IDs (repeatable)
-    #[arg(long, value_name = "ID", conflicts_with = "all_models")]
-    pub model: Vec<String>,
-    /// Allow all models of the shared agents
-    #[arg(long)]
-    pub all_models: bool,
-    /// Maximum number of sessions this device can run at the same time
-    #[arg(long, value_name = "N")]
-    pub max_runs: Option<u32>,
-    /// Maximum number of messages this device can send per day
-    #[arg(long, value_name = "N")]
-    pub daily_turns: Option<u32>,
-    /// Replace the remote checks this device may run with these (repeatable)
-    ///
-    /// NAME is a check defined on this node for PROJECT (see `anycon flow check ls`). Checks also need
-    /// `anycon config set mirror.checks true` on this machine.
-    #[arg(long, value_name = "PROJECT:NAME", value_parser = parse_scope_check, conflicts_with = "no_checks")]
-    pub check: Vec<(String, String)>,
-    /// Remove every remote check this device may run
-    #[arg(long)]
-    pub no_checks: bool,
-    /// Maximum number of remote checks this device can start per day (1–1000)
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
-    pub daily_checks: Option<u32>,
-    /// Maximum number of remote checks this device can run at the same time (1–4)
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4))]
-    pub max_checks: Option<u32>,
-    /// Pause this mirror device's access
-    #[arg(long, conflicts_with = "resume")]
-    pub pause: bool,
-    /// Resume this mirror device's access
-    #[arg(long)]
-    pub resume: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct TwinStatusArgs {
-    /// Show what this node lets one twin device (another node's twin) do, instead of this node's own twin. Takes the
-    /// device's id, a unique id prefix or its name (see `anycon devices`)
-    #[arg(long)]
-    pub requester: Option<String>,
-}
-
-#[derive(Args, Debug)]
-pub struct TwinSetArgs {
-    /// Change the scope of one twin device (another node's twin) instead of this node's own twin. Takes the device's
-    /// id, a unique id prefix or its name (see `anycon devices`)
-    #[arg(long)]
-    pub requester: Option<String>,
-    /// Allowed projects, separated by commas; an empty string clears them
-    #[arg(long)]
-    pub projects: Option<String>,
-    /// Agent to dispatch to
-    #[arg(long)]
-    pub agent: Option<String>,
-    /// Model for dispatched sessions
-    #[arg(long)]
-    pub model: Option<String>,
-    /// Permission mode for dispatched sessions
-    #[arg(long)]
-    pub mode: Option<String>,
-    /// Maximum simultaneous items
-    #[arg(long)]
-    pub max_sessions: Option<u32>,
-    /// Maximum dispatches per local day
-    #[arg(long)]
-    pub daily_dispatches: Option<u32>,
-    /// Restore the default agent
-    #[arg(long)]
-    pub clear_agent: bool,
-    /// Restore the agent's default model
-    #[arg(long)]
-    pub clear_model: bool,
-    /// Restore automatic mode selection
-    #[arg(long)]
-    pub clear_mode: bool,
 }

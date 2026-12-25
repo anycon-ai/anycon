@@ -1211,6 +1211,77 @@ pub async fn flow_exec_bump_limit_hits_on(
     Ok(done.rows_affected() == 1)
 }
 
+/// 库中的车道，包括已经合并的历史；纯调度据此辨认已经走过的位置。
+#[derive(Debug, Clone)]
+pub struct LaneRow {
+    pub lane: anycon_protocol::FlowLane,
+    pub finished: bool,
+    pub worktree_id: Option<String>,
+}
+
+impl Store {
+    pub async fn flow_lanes(&self, run: &str) -> Result<Vec<LaneRow>, StoreError> {
+        self.flow_lanes_selected(run, false).await
+    }
+
+    /// 线路只读尚未合并的车道；规划器另读历史。工作区在同一次查询中取出。
+    pub async fn flow_lanes_pending(&self, run: &str) -> Result<Vec<LaneRow>, StoreError> {
+        self.flow_lanes_selected(run, true).await
+    }
+
+    async fn flow_lanes_selected(&self, run: &str, pending: bool) -> Result<Vec<LaneRow>, StoreError> {
+        let query = if pending {
+            "SELECT l.no,l.node,l.at,l.idx,l.parent,l.status,l.fork_sha,l.worktree_id,w.* FROM flow_lanes l LEFT JOIN worktrees w ON w.id=l.worktree_id AND l.status NOT IN ('merged','dropped') WHERE l.run_id=? AND l.status NOT IN ('merged','dropped') ORDER BY l.no"
+        } else {
+            "SELECT l.no,l.node,l.at,l.idx,l.parent,l.status,l.fork_sha,l.worktree_id,w.* FROM flow_lanes l LEFT JOIN worktrees w ON w.id=l.worktree_id AND l.status NOT IN ('merged','dropped') WHERE l.run_id=? ORDER BY l.no"
+        };
+        let rows = sqlx::query(query).bind(run).fetch_all(self.pool()).await?;
+        let mut lanes = Vec::new();
+        for r in rows {
+            let status: String = r.get("status");
+            let worktree_id: Option<String> = r.get("worktree_id");
+            let worktree = if r.get::<Option<String>, _>("id").is_some() {
+                Some(crate::worktree::session_worktree(&Self::row_to_worktree(&r)?))
+            } else {
+                None
+            };
+            lanes.push(LaneRow {
+                finished: matches!(status.as_str(), "merged" | "dropped"),
+                worktree_id,
+                lane: anycon_protocol::FlowLane {
+                    no: r.get::<i64, _>("no") as u32,
+                    node: r.get("node"),
+                    at: from_json(&r.get::<String, _>("at"))?,
+                    index: r.get::<i64, _>("idx") as u32,
+                    parent: r.get("parent"),
+                    status: serde_json::from_value(serde_json::Value::String(status))?,
+                    fork_sha: r.get("fork_sha"),
+                    worktree,
+                    hold: None,
+                },
+            });
+        }
+        Ok(lanes)
+    }
+
+    pub async fn flow_lane_attach_worktree(
+        &self,
+        run: &str,
+        no: u32,
+        wt: &crate::store::WorktreeRow,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool().begin().await?;
+        let n = sqlx::query("UPDATE flow_lanes SET worktree_id = ? WHERE run_id = ? AND no = ? AND worktree_id IS NULL AND status = 'running' AND EXISTS(SELECT 1 FROM flow_runs WHERE id = ? AND status IN ('running','waiting','paused'))")
+            .bind(&wt.id).bind(run).bind(no).bind(run).execute(&mut *tx).await?.rows_affected();
+        if n == 0 {
+            return Ok(false);
+        }
+        self.insert_worktree_on(&mut tx, wt).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1292,76 +1363,5 @@ mod tests {
         assert_eq!(exec.remote_node, None);
         assert_eq!(exec.output_sha.as_deref(), Some("out"));
         assert_eq!(exec.branch, None);
-    }
-}
-
-/// 库中的车道，包括已经合并的历史；纯调度据此辨认已经走过的位置。
-#[derive(Debug, Clone)]
-pub struct LaneRow {
-    pub lane: anycon_protocol::FlowLane,
-    pub finished: bool,
-    pub worktree_id: Option<String>,
-}
-
-impl Store {
-    pub async fn flow_lanes(&self, run: &str) -> Result<Vec<LaneRow>, StoreError> {
-        self.flow_lanes_selected(run, false).await
-    }
-
-    /// 线路只读尚未合并的车道；规划器另读历史。工作区在同一次查询中取出。
-    pub async fn flow_lanes_pending(&self, run: &str) -> Result<Vec<LaneRow>, StoreError> {
-        self.flow_lanes_selected(run, true).await
-    }
-
-    async fn flow_lanes_selected(&self, run: &str, pending: bool) -> Result<Vec<LaneRow>, StoreError> {
-        let query = if pending {
-            "SELECT l.no,l.node,l.at,l.idx,l.parent,l.status,l.fork_sha,l.worktree_id,w.* FROM flow_lanes l LEFT JOIN worktrees w ON w.id=l.worktree_id AND l.status NOT IN ('merged','dropped') WHERE l.run_id=? AND l.status NOT IN ('merged','dropped') ORDER BY l.no"
-        } else {
-            "SELECT l.no,l.node,l.at,l.idx,l.parent,l.status,l.fork_sha,l.worktree_id,w.* FROM flow_lanes l LEFT JOIN worktrees w ON w.id=l.worktree_id AND l.status NOT IN ('merged','dropped') WHERE l.run_id=? ORDER BY l.no"
-        };
-        let rows = sqlx::query(query).bind(run).fetch_all(self.pool()).await?;
-        let mut lanes = Vec::new();
-        for r in rows {
-            let status: String = r.get("status");
-            let worktree_id: Option<String> = r.get("worktree_id");
-            let worktree = if r.get::<Option<String>, _>("id").is_some() {
-                Some(crate::worktree::session_worktree(&Self::row_to_worktree(&r)?))
-            } else {
-                None
-            };
-            lanes.push(LaneRow {
-                finished: matches!(status.as_str(), "merged" | "dropped"),
-                worktree_id,
-                lane: anycon_protocol::FlowLane {
-                    no: r.get::<i64, _>("no") as u32,
-                    node: r.get("node"),
-                    at: from_json(&r.get::<String, _>("at"))?,
-                    index: r.get::<i64, _>("idx") as u32,
-                    parent: r.get("parent"),
-                    status: serde_json::from_value(serde_json::Value::String(status))?,
-                    fork_sha: r.get("fork_sha"),
-                    worktree,
-                    hold: None,
-                },
-            });
-        }
-        Ok(lanes)
-    }
-
-    pub async fn flow_lane_attach_worktree(
-        &self,
-        run: &str,
-        no: u32,
-        wt: &crate::store::WorktreeRow,
-    ) -> Result<bool, StoreError> {
-        let mut tx = self.pool().begin().await?;
-        let n = sqlx::query("UPDATE flow_lanes SET worktree_id = ? WHERE run_id = ? AND no = ? AND worktree_id IS NULL AND status = 'running' AND EXISTS(SELECT 1 FROM flow_runs WHERE id = ? AND status IN ('running','waiting','paused'))")
-            .bind(&wt.id).bind(run).bind(no).bind(run).execute(&mut *tx).await?.rows_affected();
-        if n == 0 {
-            return Ok(false);
-        }
-        self.insert_worktree_on(&mut tx, wt).await?;
-        tx.commit().await?;
-        Ok(true)
     }
 }

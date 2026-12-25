@@ -182,6 +182,7 @@ impl Adapter for AcpAdapter {
 
         // 错误消息里用探测到的名字（自己加的 agent 的名字来自它的 `agentInfo`）
         let label = if req.agent_info.label.is_empty() { self.label.clone() } else { req.agent_info.label.clone() };
+        let mirror_prompt = prompt.as_ref().map(|prompt| prompt.text().to_string());
         let connection = pool.acquire(&launch, &label, &self.timings, prompt).await?;
         let (session, opened) = match connection.open_session(&req, &self.timings).await {
             Ok(x) => x,
@@ -195,6 +196,10 @@ impl Adapter for AcpAdapter {
         // 新会话 / 续接的会话都先把当前设置应用上（和 agent 现在的值一样的不发请求）；应用不上的不让会话失败，
         // 作为可恢复的 `error` 告诉用户，会话照常用 agent 当前的值
         handle.announce_started();
+        // 镜像运行：这一代进程读的说明文件里是这段文字，把原文报告给 daemon
+        if let Some(text) = mirror_prompt {
+            session.emit_event(crate::common::workspace::instructions_event(text));
+        }
         let problems =
             handle::apply_settings(&connection.rpc, &session, &req.settings, None, self.timings.request).await;
         for p in problems {

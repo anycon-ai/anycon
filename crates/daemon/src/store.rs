@@ -860,6 +860,21 @@ impl Store {
         raw.map(|(id, position)| Ok((id, serde_json::from_str(&position)?))).transpose()
     }
 
+    /// 会话里最近一条某种 `agent_input` 的原文；只看最近一次回退之后记下的（回退之前的可能已经不在用户看到的历史里）。
+    /// 镜像会话每次拉起 agent 都会重报说明，daemon 据此只在文字变了的时候再记一条。
+    pub async fn last_agent_input(&self, session: &str, kind: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar::<_, String>(
+            "SELECT json_extract(event,'$.text') FROM events
+             WHERE session_id=?1 AND kind='agent_input' AND json_extract(event,'$.kind')=?2
+               AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_id=?1 AND kind='rewind'), 0)
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(session)
+        .bind(kind)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub async fn rewind_turn_seq(&self, session: &str, message: &str) -> Result<Option<u64>> {
         Ok(sqlx::query_scalar::<_, i64>(
             "SELECT seq FROM events WHERE session_id=? AND kind='turn_start'

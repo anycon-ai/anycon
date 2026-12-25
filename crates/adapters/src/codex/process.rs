@@ -450,14 +450,19 @@ impl LaunchOptions {
 
 /// 把 `system_prompt_append` 的变化告诉已经存在的 thread：`thread/inject_items` 的一条 developer 消息。
 pub fn instructions_notice(new: &Option<String>) -> Value {
-    let text = match new.as_deref().filter(|t| !t.trim().is_empty()) {
+    let text = instructions_notice_text(new);
+    json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": text }] })
+}
+
+/// [`instructions_notice`] 里那条消息的文字。送出之后 adapter 把它原样报告给 daemon（`agent_input`，daemon.md § 31）。
+pub fn instructions_notice_text(new: &Option<String>) -> String {
+    match new.as_deref().filter(|t| !t.trim().is_empty()) {
         Some(t) => format!(
             "The user changed this conversation's additional instructions. From now on follow the instructions below instead of any earlier additional instructions:\n\n{t}"
         ),
         None => "The user removed this conversation's additional instructions. Earlier additional instructions no longer apply."
             .to_string(),
-    };
-    json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": text }] })
+    }
 }
 
 /// 用户输入 → `turn/start.input` / `turn/steer.input`。图片走 `localImage`（daemon 已落盘，路径与 `attachments` 一一对应）。

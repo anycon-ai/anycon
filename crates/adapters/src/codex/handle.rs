@@ -45,7 +45,7 @@ use anycon_agent_api::{
     AdapterConfig, AdapterError, AgentEvent, AgentHandle, PermissionDecision, Result, ResumeHandle, SettingsApply,
     SpawnRequest, UserInput, WorkspaceServer,
 };
-use anycon_protocol::{AgentInfo, Event, SessionSettings};
+use anycon_protocol::{AgentInfo, AgentInputKind, Event, SessionSettings};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -114,6 +114,9 @@ pub struct CodexHandle {
     sent: Sent,
     /// thread 已经知道的 `system_prompt_append`。
     instructions_applied: Option<String>,
+    /// 握手期间交给 thread 的、anycon 写的文字（镜像运行的说明、指令变更的通知）：先记着，`Started` 发出之后再报告给 daemon。
+    /// 握手结束后是 `None`，之后的直接报告。
+    startup_inputs: Option<Vec<Event>>,
     config: AdapterConfig,
     info: Arc<AgentInfo>,
     timings: Timings,
@@ -237,6 +240,7 @@ impl CodexHandle {
             sent: opts.initial_sent(),
             current: opts,
             instructions_applied: None,
+            startup_inputs: Some(Vec::new()),
             config: req.config.clone(),
             info: req.agent_info.clone(),
             timings,
@@ -257,6 +261,9 @@ impl CodexHandle {
             };
         let resume = handle.shared.resume.lock().expect("resume lock").clone();
         let _ = queue.send(AgentEvent::Started { resume });
+        for event in handle.startup_inputs.take().unwrap_or_default() {
+            let _ = queue.send(AgentEvent::Event(event));
+        }
         if let Some(why) = context_reset {
             // 续接不上原来的 thread，开了新的：可恢复的提示，不让 turn 失败
             let _ = queue.send(AgentEvent::Event(Event::Error {
@@ -328,12 +335,14 @@ impl CodexHandle {
         if rewinding && (response.is_none() || resumed.as_deref() != response.as_ref().map(|r| r.thread.id.as_str())) {
             return Err(AdapterError::RewindUnavailable("native_thread_missing"));
         }
+        let mut started_new = false;
         if response.is_none() {
             let params = self.current.thread_start_params(cwd);
             match rpc.request("thread/start", params, t).await {
                 Ok(v) => response = Some(parse_thread(&v, "thread/start")?),
                 Err(e) => return Err(startup_failure(&self.shared, child, e, "thread/start").await),
             }
+            started_new = true;
         }
         let response = response.expect("thread response");
         self.thread_id = response.thread.id.clone();
@@ -346,6 +355,11 @@ impl CodexHandle {
         // 指令：新 thread 已经带着；续接的 thread 持久化的是旧指令，变了就追加一条 developer 消息
         let desired = self.current.system_prompt_append.clone();
         self.instructions_applied = desired.clone();
+        // 镜像运行的指令是 anycon 拼出来的说明：新 thread 收下之后把原文报告给 daemon。续接的 thread 不重发指令，
+        // 变了才走下面的 `inject_instructions`，那条消息由它自己报告
+        if let (true, true, Some(text)) = (started_new, self.current.mirrored, desired.clone()) {
+            self.report_input(crate::common::workspace::instructions_event(text));
+        }
         if let Some(source) = fork.filter(|r| r.launch_args[process::REWIND_EMPTY] != true) {
             // thread/fork 也保留 rollout 的指令，忽略请求中的 developerInstructions。
             let inherited = source.launch_args["instructions_applied"].as_str();
@@ -386,14 +400,34 @@ impl CodexHandle {
         Ok(reset_reason)
     }
 
-    async fn inject_instructions(&self, new: &Option<String>) -> Result<()> {
+    /// 报告一段已经交给 thread 的、anycon 写的文字（daemon 记进会话历史，docs/spec/daemon.md § 31）。
+    fn report_input(&mut self, event: Event) {
+        match self.startup_inputs.as_mut() {
+            Some(held) => held.push(event),
+            None => {
+                if let Some(tx) = self.events_tx.upgrade() {
+                    let _ = tx.send(AgentEvent::Event(event));
+                }
+            }
+        }
+    }
+
+    async fn inject_instructions(&mut self, new: &Option<String>) -> Result<()> {
         let params = json!({ "threadId": self.thread_id, "items": [process::instructions_notice(new)] });
         self.shared
             .rpc
             .request("thread/inject_items", params, self.timings.request)
             .await
-            .map(|_| ())
-            .map_err(|e| map_failure("thread/inject_items", e))
+            .map_err(|e| map_failure("thread/inject_items", e))?;
+        // 这条消息是 anycon 写的，用户没有打这些字：thread 收下之后把原文报告给 daemon
+        self.report_input(Event::AgentInput {
+            kind: AgentInputKind::InstructionsChanged,
+            text: process::instructions_notice_text(new),
+            message_ids: Vec::new(),
+            request_id: None,
+            truncated: false,
+        });
+        Ok(())
     }
 
     fn busy(&self) -> bool {

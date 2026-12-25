@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anycon_agent_api::{AdapterError, Result, WorkspaceContext};
+use anycon_protocol::{AgentInputKind, Event};
 
 use super::{version_at_least, Resolution};
 
@@ -39,6 +40,18 @@ pub(crate) fn prompt(
     Ok(prompt)
 }
 
+/// 镜像运行拉起之后报告给 daemon 的事件：交给 agent 的说明全文（[`prompt`] 的结果）。目标节点把它记进会话历史，
+/// 用户据此读到 agent 实际收到的原文（docs/spec/daemon.md § 31）。
+pub(crate) fn instructions_event(text: String) -> Event {
+    Event::AgentInput {
+        kind: AgentInputKind::MirrorInstructions,
+        text,
+        message_ids: Vec::new(),
+        request_id: None,
+        truncated: false,
+    }
+}
+
 pub(crate) fn mirrorable(resolution: &Resolution, version: Option<&semver::Version>, min_version: &str) -> bool {
     mirror_command_supported(&resolution.prefix_args)
         && version.is_some_and(|version| version_at_least(version, min_version))
@@ -57,11 +70,19 @@ pub(crate) fn prefix_args(mut args: Vec<String>, mirrored: bool, agent: &str) ->
 }
 
 /// 每代进程各用一个文件。退出和拉起失败都通过同一处释放，旧进程收尾时不会删到新一代的提示。
-pub(crate) struct PromptFile(PathBuf);
+pub(crate) struct PromptFile {
+    path: PathBuf,
+    /// 写进文件的全文。
+    text: String,
+}
 
 impl PromptFile {
     pub(crate) fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
     }
 
     pub(crate) fn write(cwd: &Path, prompt: &str) -> Result<Self> {
@@ -77,7 +98,7 @@ impl PromptFile {
         }
         let fail = |e| AdapterError::Spawn(format!("could not write mirror prompt file: {e}"));
         let mut file = options.open(&path).map_err(fail)?;
-        let prompt_file = Self(path);
+        let prompt_file = Self { path, text: prompt.to_string() };
         let result = file.write_all(prompt.as_bytes());
         drop(file);
         result.map_err(fail)?;
@@ -87,7 +108,7 @@ impl PromptFile {
 
 impl Drop for PromptFile {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.0) {
+        if let Err(error) = std::fs::remove_file(&self.path) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(%error, "could not remove mirror prompt file");
             }

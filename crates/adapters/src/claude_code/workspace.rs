@@ -14,7 +14,8 @@ const BUILTIN_TOOLS: &str = "Task,AskUserQuestion";
 // Claude Code 2.1.332 把 workspace 列为保留名，会忽略同名的 --mcp-config 项。
 const SERVER_NAME: &str = "anycon_workspace";
 /// 审查的运行里 `autoMode.environment` 追加的说明：让分类器知道工作区工具操作的是用户在另一台机器上的项目。
-const REVIEW_ENVIRONMENT: &str = "The mcp__anycon_workspace tools act on the user's own project, which is on another machine that belongs to the user. That project directory is the working directory and repository of this session. The local working directory is an empty scratch directory and is not the project.";
+/// 这句话是 anycon 写的：拉起之后原样报告给 daemon（`agent_input` 的 `mirror_reviewer`，docs/spec/daemon.md § 31）。
+pub(super) const REVIEW_ENVIRONMENT: &str = "The mcp__anycon_workspace tools act on the user's own project, which is on another machine that belongs to the user. That project directory is the working directory and repository of this session. The local working directory is an empty scratch directory and is not the project.";
 pub(super) const TOOL_PREFIX: &str = "mcp__anycon_workspace__";
 pub(super) const TIMEOUT_ENV: &str = "MCP_TOOL_TIMEOUT";
 pub(super) const TIMEOUT_MS: &str = "86400000";

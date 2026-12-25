@@ -13,7 +13,7 @@ use anycon_agent_api::{
     Adapter, AdapterError, AgentEvent, AgentHandle, PermissionDecision, ResumeHandle, SettingsApply, UserInput,
 };
 use anycon_protocol::{
-    AttachmentRef, Event, FileChangeKind, PermissionKind, SessionSettings, ToolCategory, TurnDoneReason,
+    AgentInputKind, AttachmentRef, Event, FileChangeKind, PermissionKind, SessionSettings, ToolCategory, TurnDoneReason,
 };
 use common::*;
 use serde_json::{json, Value};
@@ -922,6 +922,11 @@ async fn changed_instructions_reach_the_thread_through_inject_items() {
     assert_eq!((item["type"].clone(), item["role"].clone()), (json!("message"), json!("developer")));
     assert!(item["content"][0]["text"].as_str().unwrap().contains("Answer in French."));
     assert_eq!(handle.resume_handle().unwrap().launch_args["instructions_applied"], "Answer in French.");
+    // 那条 developer 消息是 anycon 写的：thread 收下之后原样报告，daemon 记进会话历史
+    assert_eq!(
+        reported_input(&mut handle).await,
+        (AgentInputKind::InstructionsChanged, item["content"][0]["text"].clone())
+    );
 
     // 没变就不再注入
     handle.set_settings(&s).await.unwrap();
@@ -931,8 +936,24 @@ async fn changed_instructions_reach_the_thread_through_inject_items() {
     handle.set_settings(&s).await.unwrap();
     let inject = h.requests("thread/inject_items");
     assert_eq!(inject.len(), 2);
-    assert!(inject[1]["params"]["items"][0]["content"][0]["text"].as_str().unwrap().contains("no longer apply"));
+    let cleared = &inject[1]["params"]["items"][0]["content"][0]["text"];
+    assert!(cleared.as_str().unwrap().contains("no longer apply"));
+    assert_eq!(reported_input(&mut handle).await, (AgentInputKind::InstructionsChanged, cleared.clone()));
     handle.shutdown().await.unwrap();
+}
+
+/// 下一个 `agent_input`（adapter 报告它交给 thread 的、anycon 写的文字）：`(种类, 原文)`。中间补发的 `Started` 跳过。
+async fn reported_input(handle: &mut Box<dyn AgentHandle>) -> (AgentInputKind, Value) {
+    let events = collect_until(handle, |e| matches!(e, AgentEvent::Event(Event::AgentInput { .. }))).await;
+    assert!(events[..events.len() - 1].iter().all(|e| matches!(e, AgentEvent::Started { .. })), "{events:?}");
+    match events.last() {
+        Some(AgentEvent::Event(Event::AgentInput { kind, text, message_ids, request_id: None, truncated: false }))
+            if message_ids.is_empty() =>
+        {
+            (*kind, json!(text))
+        }
+        other => panic!("expected a reported agent input, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -1856,6 +1877,8 @@ auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/
     assert!(prompt.ends_with("Remote POSIX shell\n\nInstructions from AGENTS.md\n\nUser instructions from B"));
     assert!(!prompt.contains("CLAUDE.md") && !prompt.contains("Local session prompt"));
     started(&mut handle).await;
+    // 新 thread 带着的说明是 anycon 拼出来的：启动之后原样报告一次
+    assert_eq!(reported_input(&mut handle).await, (AgentInputKind::MirrorInstructions, json!(prompt)));
 
     let changed = settings(|s| {
         s.model = Some("gpt-6-sol".into());
@@ -1894,6 +1917,9 @@ auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/
     assert_eq!(resume["cwd"], start["cwd"]);
     let injected = &h.requests("thread/inject_items")[0]["params"]["items"][0]["content"][0]["text"];
     assert!(injected.as_str().unwrap().contains("New remote shell\n\nInstructions from CLAUDE.md"));
+    // 续接的 thread 不重发说明；说明变了，告诉它的那条消息在启动之后报告（不再报告一次没有发出的全文）
+    started(&mut resumed).await;
+    assert_eq!(reported_input(&mut resumed).await, (AgentInputKind::InstructionsChanged, injected.clone()));
     assert_eq!(read_config()["model_providers"]["custom"]["name"].as_str(), Some("Updated Provider"));
     assert_eq!(fs::read_to_string(home.join("rollout-file")).unwrap(), "Codex's own state");
     for launch in h.log_entries().iter().filter(|entry| entry["kind"] == "argv") {

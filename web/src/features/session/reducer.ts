@@ -9,8 +9,11 @@
 // - task（后台任务快照）按 id 只留最新一条：有 tool_id 且对应的工具块已加载就挂在那个块上，否则在第一次出现的位置单独成块
 // - notice 生成一行提示（info / warning）；activity 是视图级的临时状态，内容事件 / turn_done / state none 时清掉
 // - message_delivery 把「可能没有送达」标在对应的用户消息块上（事件流只追加，不改 user_message）
+// - agent_input（anycon 自己写、交给了 agent 的文字，daemon.md § 31）挂到它说的用户消息或权限卡片上；对应的块不在
+//   已加载的窗口里、或者它不属于哪条消息（指令变更的通知、镜像会话的说明），就在出现的位置单独成一行
 // - turn_done.usage 里的 context_window / context_tokens 记成视图的最新上下文占用，limits 记成最新的账号用量窗口
 import type {
+  AgentInputKind,
   AttachmentRef,
   EditKind,
   Event,
@@ -48,6 +51,18 @@ interface BlockBase {
   turnId?: number
 }
 
+/** anycon 自己写、交给了 agent 的一段文字（`agent_input`，daemon.md § 31）。 */
+export interface AgentInputNote {
+  /** 更新的 daemon 可能发来这个版本不认识的种类：照样显示原文，说明用通用的那句。 */
+  kind: AgentInputKind
+  /** agent 收到的原文。 */
+  text: string
+  /** 原文超过了事件的大小上限，`text` 只是开头。 */
+  truncated: boolean
+  seq: number
+  /** `merged`：合成一条的消息有几条。 */
+  messageCount?: number
+}
 export interface UserBlock extends BlockBase {
   type: 'user'
   messageId: string
@@ -57,6 +72,13 @@ export interface UserBlock extends BlockBase {
   attachments: AttachmentRef[]
   /** `message_delivery { uncertain }`：daemon 无法确认 agent 读到了这条消息（daemon.md § 7.5）。 */
   deliveryUncertain?: boolean
+  /** 这条消息交给 agent 时 anycon 加的文字：附件的路径清单、和别的排队消息合成一条之后的全文（合并的挂在最后一条上）。 */
+  agentInputs?: AgentInputNote[]
+}
+/** 不属于哪条消息或哪个权限请求的 `agent_input`（或者它说的那一块不在已加载的窗口里）：单独一行。 */
+export interface AgentInputBlock extends BlockBase {
+  type: 'agent_input'
+  note: AgentInputNote
 }
 export interface TurnStartBlock extends BlockBase {
   type: 'turn_start'
@@ -150,6 +172,8 @@ export interface PermissionBlock extends BlockBase {
   options: PermissionOption[]
   expiresAtMs?: number | null
   resolved?: PermissionResolution
+  /** 拒绝时 anycon 替用户告诉 agent 的那句话（缺省措辞，或 daemon 自动拒绝的原因）。用户自己写的在 `resolved.message`。 */
+  agentReply?: AgentInputNote
 }
 export interface TurnDoneBlock extends BlockBase {
   type: 'turn_done'
@@ -224,6 +248,7 @@ export type Block =
   | TurnDoneBlock
   | ErrorBlock
   | SystemBlock
+  | AgentInputBlock
 
 export interface UsageSum {
   turns: number
@@ -742,6 +767,35 @@ function applyOne(w: Work, se: SessionEvent): void {
           return
         }
       }
+      return
+    }
+    case 'agent_input': {
+      const ids = ev.message_ids ?? []
+      const note: AgentInputNote = {
+        kind: ev.kind,
+        text: ev.text,
+        truncated: ev.truncated ?? false,
+        seq: se.seq,
+        messageCount: ids.length > 0 ? ids.length : undefined,
+      }
+      // 合并的消息挂在这一组里最后一条上（从后往前找到的第一条）
+      if (ids.length > 0) {
+        for (let i = w.blocks.length - 1; i >= 0; i--) {
+          const b = w.blocks[i]
+          if (b?.type === 'user' && ids.includes(b.messageId)) {
+            w.blocks[i] = { ...b, agentInputs: [...(b.agentInputs ?? []), note] }
+            return
+          }
+        }
+      }
+      const permAt = ev.request_id ? w.permIndex[ev.request_id] : undefined
+      const perm = permAt === undefined ? undefined : w.blocks[permAt]
+      if (permAt !== undefined && perm?.type === 'permission') {
+        w.blocks[permAt] = { ...perm, agentReply: note }
+        return
+      }
+      w.closeOpen()
+      w.push({ ...base, key: `agent-input-${se.seq}`, type: 'agent_input', note })
       return
     }
     case 'activity': {

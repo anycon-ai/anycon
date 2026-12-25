@@ -146,7 +146,13 @@ impl TryFrom<MirrorTurnId> for TurnId {
 }
 
 pub(super) fn decision(value: PermissionDecision) -> MirrorDecision {
-    MirrorDecision { option_id: value.option_id, message: value.message, answers: value.answers }
+    // 没有答复设备 = 本机 daemon 自动答复的，带的原因不是人写的
+    MirrorDecision {
+        automatic: value.by_device.is_none(),
+        option_id: value.option_id,
+        message: value.message,
+        answers: value.answers,
+    }
 }
 
 pub(super) fn settings_applied(value: MirrorSetSettingsResult) -> SettingsApply {
@@ -322,6 +328,28 @@ mod tests {
         ));
         let inactive = crate::worktree::err_reason(ErrorCode::Invalid, "mirror request rejected", "not_running");
         assert!(matches!(source_error(methods::MIRROR_SEND, ClientError::from_rpc(inactive)), SourceError::Offline));
+    }
+
+    #[test]
+    fn an_answer_without_a_device_is_marked_automatic_on_the_wire() {
+        let answer = |by_device: Option<&str>| PermissionDecision {
+            by_device: by_device.map(str::to_string),
+            option_id: Some("deny".into()),
+            message: Some("timeout".into()),
+            answers: None,
+        };
+        // 人答复的：线上没有这个字段，旧的源节点看到的和以前一样
+        let by_person = decision(answer(Some("phone")));
+        assert!(!by_person.automatic);
+        assert_eq!(serde_json::to_value(&by_person).unwrap(), json!({"option_id":"deny","message":"timeout"}));
+        let automatic = decision(answer(None));
+        assert_eq!(
+            serde_json::to_value(&automatic).unwrap(),
+            json!({"option_id":"deny","message":"timeout","automatic":true})
+        );
+        // 旧的目标节点不发这个字段：按人的答复处理
+        let old: MirrorDecision = serde_json::from_value(json!({"option_id":"deny"})).unwrap();
+        assert!(!old.automatic);
     }
 
     #[test]

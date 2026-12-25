@@ -483,6 +483,50 @@ describe('context usage', () => {
   })
 })
 
+describe('agent_input', () => {
+  const user = (id: string): Event => ({ type: 'user_message', message_id: id, content: `text ${id}`, by_device: 'me' })
+  const perm: Event = { type: 'permission', request_id: 'r1', kind: 'tool', title: 'Run command', detail: {}, options: [{ id: 'deny', label: 'Deny', kind: 'reject_once' }] }
+
+  it('hangs the attachment note on its message and adds no block of its own', () => {
+    const note = '[Attached files, saved in the working directory]\n- .anycon/attachments/s/a.pdf (application/pdf, 10 B)'
+    const v = buildView(evs([user('m1'), { type: 'turn_start', turn_id: 1, message_id: 'm1' }, { type: 'agent_input', kind: 'attachments', text: note, message_ids: ['m1'] }]))
+    expect(v.blocks.map((b) => b.type)).toEqual(['user', 'turn_start'])
+    expect(v.blocks[0]).toMatchObject({ type: 'user', agentInputs: [{ kind: 'attachments', text: note, truncated: false, seq: 3, messageCount: 1 }] })
+  })
+
+  it('hangs merged text on the last message of the group, with the number of messages', () => {
+    const text = '[2026-01-01 00:00:00 UTC] text m2\n---\n[2026-01-01 00:00:05 UTC] text m3'
+    const v = buildView(evs([user('m1'), user('m2'), user('m3'), { type: 'turn_start', turn_id: 2, message_id: 'm2' }, { type: 'agent_input', kind: 'merged', text, message_ids: ['m2', 'm3'], truncated: true }]))
+    const users = v.blocks.filter((b) => b.type === 'user')
+    expect(users.map((b) => b.type === 'user' && (b.agentInputs ?? []).length)).toEqual([0, 0, 1])
+    expect(users[2]).toMatchObject({ agentInputs: [{ kind: 'merged', text, truncated: true, messageCount: 2 }] })
+  })
+
+  it('keeps several notes on one message in order, across batches, without touching the earlier view', () => {
+    const v1 = buildView(evs([user('m1'), user('m2')]))
+    const v2 = applyEvents(v1, [ev({ type: 'agent_input', kind: 'merged', text: 'both', message_ids: ['m1', 'm2'] }), ev({ type: 'agent_input', kind: 'attachments', text: 'files', message_ids: ['m1', 'm2'] })])
+    expect(v2.blocks[1]).toMatchObject({ agentInputs: [{ kind: 'merged', text: 'both' }, { kind: 'attachments', text: 'files' }] })
+    expect(v1.blocks[1]).not.toHaveProperty('agentInputs')
+  })
+
+  it('puts the reply to a declined request on its permission card', () => {
+    const v = buildView(evs([perm, { type: 'permission_resolved', request_id: 'r1', option_id: 'deny', by_device: 'daemon' }, { type: 'agent_input', kind: 'permission_reply', text: 'timeout', request_id: 'r1' }]))
+    expect(v.blocks.map((b) => b.type)).toEqual(['permission'])
+    expect(v.blocks[0]).toMatchObject({ type: 'permission', agentReply: { kind: 'permission_reply', text: 'timeout', truncated: false } })
+  })
+
+  it('becomes a row of its own when it belongs to no message, or its message or request is not loaded', () => {
+    const v = buildView(evs([
+      { type: 'agent_input', kind: 'mirror_instructions', text: 'The project is on another machine.' },
+      { type: 'agent_input', kind: 'attachments', text: 'files', message_ids: ['gone'] },
+      { type: 'agent_input', kind: 'permission_reply', text: 'cancelled', request_id: 'gone' },
+    ]))
+    expect(v.blocks.map((b) => b.type)).toEqual(['agent_input', 'agent_input', 'agent_input'])
+    expect(v.blocks[0]).toMatchObject({ key: 'agent-input-1', note: { kind: 'mirror_instructions', text: 'The project is on another machine.' } })
+    expect(v.blocks[1]).toMatchObject({ note: { kind: 'attachments', messageCount: 1 } })
+  })
+})
+
 describe('message_delivery', () => {
   const user = (id: string): Event => ({ type: 'user_message', message_id: id, content: `text ${id}`, by_device: 'me' })
 

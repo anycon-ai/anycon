@@ -78,6 +78,13 @@ pub enum Out {
     ControlCancel {
         request_id: String,
     },
+    /// translator 自己拒绝的权限请求：`line` 写给 CLI；写进去之后把 `text`（拒绝时带给 agent 的那句话，anycon 写的）
+    /// 作为 `agent_input` 报告出去（docs/spec/daemon.md § 31）。
+    Denied {
+        line: Value,
+        request_id: String,
+        text: &'static str,
+    },
     /// 不认识的 control_request：handle 应回一个错误，免得 CLI 干等。
     Unsupported {
         request_id: String,
@@ -121,6 +128,12 @@ struct PendingInterjection {
 
 /// `init.capabilities` 里插话要用到的两项：每条用户消息的 `command_lifecycle` 帧，和 `interrupt` 的 `cancel_queued`。
 const INTERJECT_CAPABILITIES: [&str; 2] = ["msg_lifecycle_v1", "interrupt_cancel_queued_v1"];
+
+/// 镜像运行里 adapter 自己拒绝一次工具调用时带给 agent 的话（anycon 写的，登记在 docs/spec/daemon.md § 31.3）。
+/// 工作区工具和提问之外的工具：
+const MIRROR_DENY_TOOL: &str = "Tool is unavailable in a mirrored workspace";
+/// 审查的运行里，一次工作区工具调用没有 `tool_use_id`，没法登记成「问过人」：
+const MIRROR_DENY_UNMARKED: &str = "The call could not be marked as asked, so it was not run";
 
 /// `task_updated.patch.status` 里表示任务还没结束的取值；其它取值都当作结束。
 const TASK_LIVE_STATUSES: &[&str] = &["running", "pending"];
@@ -2107,24 +2120,32 @@ impl Translator {
             Some("can_use_tool") => {
                 let tool = req["tool_name"].as_str().unwrap_or_default();
                 if self.workspace.is_some() && tool != "AskUserQuestion" {
-                    let reply = if tool.starts_with(super::workspace::TOOL_PREFIX) {
+                    let allow = || json!({ "behavior": "allow", "updatedInput": req.get("input").cloned().unwrap_or_else(|| json!({})) });
+                    // `Err`：不放行，带给 agent 的那句话
+                    let verdict = if tool.starts_with(super::workspace::TOOL_PREFIX) {
                         match (&self.review, non_empty(req, "tool_use_id")) {
                             // 先登记再回允许：CLI 收到允许之后才发 MCP 调用，daemon 在那时判断是否 reviewed。
                             (Some(review), Some(id)) => {
                                 review.asked(id);
-                                json!({ "behavior": "allow", "updatedInput": req.get("input").cloned().unwrap_or_else(|| json!({})) })
+                                Ok(allow())
                             }
-                            (Some(_), None) => {
-                                json!({ "behavior": "deny", "message": "The call could not be marked as asked, so it was not run" })
-                            }
-                            (None, _) => {
-                                json!({ "behavior": "allow", "updatedInput": req.get("input").cloned().unwrap_or_else(|| json!({})) })
-                            }
+                            (Some(_), None) => Err(MIRROR_DENY_UNMARKED),
+                            (None, _) => Ok(allow()),
                         }
                     } else {
-                        json!({ "behavior": "deny", "message": "Tool is unavailable in a mirrored workspace" })
+                        Err(MIRROR_DENY_TOOL)
                     };
-                    out.push(Out::Reply(permissions::control_response(request_id, reply)));
+                    out.push(match verdict {
+                        Ok(reply) => Out::Reply(permissions::control_response(request_id, reply)),
+                        Err(text) => Out::Denied {
+                            line: permissions::control_response(
+                                request_id,
+                                json!({ "behavior": "deny", "message": text }),
+                            ),
+                            request_id: request_id.to_string(),
+                            text,
+                        },
+                    });
                     return;
                 }
                 let (pending, native) = permissions::from_can_use_tool(request_id, req, &self.cwd);
@@ -2305,10 +2326,12 @@ mod tests {
         let allowed = t.feed(&request("mcp__anycon_workspace__Read", input.clone()));
         assert!(matches!(allowed.as_slice(), [Out::Reply(reply)] if
             reply["response"]["response"] == json!({"behavior":"allow","updatedInput":input})));
+        // 拒绝时带给 agent 的那句话是 anycon 写的：答复和要报告的原文是同一句
         let denied = t.feed(&request("Bash", json!({"command":"pwd"})));
-        assert!(
-            matches!(denied.as_slice(), [Out::Reply(reply)] if reply["response"]["response"]["behavior"] == "deny")
-        );
+        assert!(matches!(denied.as_slice(), [Out::Denied { line, request_id, text }] if
+            line["response"]["response"] == json!({"behavior":"deny","message":MIRROR_DENY_TOOL})
+                && request_id == "request"
+                && *text == "Tool is unavailable in a mirrored workspace"));
         let question = t.feed(&request(
             "AskUserQuestion",
             json!({"questions":[
@@ -2463,9 +2486,10 @@ mod tests {
         let mut request = frame(CAN_USE_SHELL);
         request["request"].as_object_mut().unwrap().remove("tool_use_id");
         let outs = t.feed(&request);
-        assert!(matches!(outs.as_slice(), [Out::Reply(reply)] if
-            reply["response"]["response"]["behavior"] == "deny"
-                && reply["response"]["response"]["message"] == "The call could not be marked as asked, so it was not run"));
+        assert!(matches!(outs.as_slice(), [Out::Denied { line, text, .. }] if
+            line["response"]["response"]["behavior"] == "deny"
+                && line["response"]["response"]["message"] == "The call could not be marked as asked, so it was not run"
+                && *text == MIRROR_DENY_UNMARKED));
         assert!(review.take_reviewed(Some("other")));
     }
 
@@ -2476,9 +2500,10 @@ mod tests {
         let mut request = frame(CAN_USE_SHELL);
         request["request"]["tool_use_id"] = json!("");
         let outs = t.feed(&request);
-        assert!(matches!(outs.as_slice(), [Out::Reply(reply)] if
-            reply["response"]["response"]["behavior"] == "deny"
-                && reply["response"]["response"]["message"] == "The call could not be marked as asked, so it was not run"));
+        assert!(matches!(outs.as_slice(), [Out::Denied { line, text, .. }] if
+            line["response"]["response"]["behavior"] == "deny"
+                && line["response"]["response"]["message"] == "The call could not be marked as asked, so it was not run"
+                && *text == MIRROR_DENY_UNMARKED));
         assert!(review.take_reviewed(Some("other")));
     }
 

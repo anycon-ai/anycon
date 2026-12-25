@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use anycon_agent_api::{AdapterError, AgentEvent, ResumeHandle};
-use anycon_protocol::{Event, MirrorEvent, ToolCategory, TurnDoneReason, Usage};
+use anycon_protocol::{AgentInputKind, Event, MirrorEvent, ToolCategory, TurnDoneReason, Usage};
 
 const RESERVED_ID: &str = "anycon_ws_";
 
@@ -97,6 +97,14 @@ impl Events {
             | Event::Task { .. }
             | Event::Notice { .. }
             | Event::Activity { .. } => true,
+            // adapter 报告它交给 agent 的文字：目标节点记进会话历史
+            Event::AgentInput { kind, .. } => matches!(
+                kind,
+                AgentInputKind::PermissionReply
+                    | AgentInputKind::InstructionsChanged
+                    | AgentInputKind::MirrorInstructions
+                    | AgentInputKind::MirrorReviewer
+            ),
             Event::TurnStart { .. }
             | Event::TurnDone { .. }
             | Event::FileChanged { .. }
@@ -138,5 +146,41 @@ pub(super) fn error_kind(error: &AdapterError) -> &'static str {
         AdapterError::TurnEnded => "turn_ended",
         AdapterError::Io(_) => "io",
         AdapterError::Other(_) => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// adapter 报告它交给 agent 的文字（`agent_input`）：转给目标节点，由它记进会话历史。合并的消息、附件清单和工作区
+    /// 工具的定义由目标节点自己记，这里不转。
+    #[test]
+    fn agent_input_reported_by_the_adapter_is_forwarded_and_the_targets_own_kinds_are_not() {
+        let mut events = Events::default();
+        let report = |kind| {
+            AgentEvent::Event(Event::AgentInput {
+                kind,
+                text: "text".into(),
+                message_ids: vec![],
+                request_id: None,
+                truncated: false,
+            })
+        };
+        for kind in [
+            AgentInputKind::PermissionReply,
+            AgentInputKind::InstructionsChanged,
+            AgentInputKind::MirrorInstructions,
+            AgentInputKind::MirrorReviewer,
+        ] {
+            let Output::Notice(notice) = events.translate(report(kind)) else { panic!("{kind:?} is forwarded") };
+            assert!(matches!(*notice, MirrorEvent::Session { event: Event::AgentInput { kind: sent, ref text, .. } }
+                    if sent == kind && text == "text"));
+        }
+        for kind in
+            [AgentInputKind::Attachments, AgentInputKind::Merged, AgentInputKind::MirrorTools, AgentInputKind::Unknown]
+        {
+            assert!(matches!(events.translate(report(kind)), Output::Ignore), "{kind:?}");
+        }
     }
 }

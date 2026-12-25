@@ -29,7 +29,7 @@ html[data-font='lg'] {
   --header-h: 3rem;
   --icon-inline: 1rem;
   /* 顶层页面内容的三档宽度（DESIGN.md「响应式」）：窄（表单、阅读）、中（列表、设置）、宽（表格、仪表盘）。
-     对话栏（chat-column）是单独的一档，不在这里 */
+     对话栏（chat-column）和输入框的栏（composer-column）是单独的两档，不在这里 */
   --page-narrow: 44rem;
   --page-medium: 60rem;
   --page-wide: 80rem;
@@ -115,7 +115,7 @@ html[data-font='lg'] {
   --default-transition-duration: var(--dur-fast);
 }
 
-/* 会话区（消息列表、输入框）的栏：正文最宽 72rem，窄于它时随容器自适应；两侧留白随容器宽度分段加大：
+/* 会话区（消息列表）的栏：正文最宽 72rem，窄于它时随容器自适应；两侧留白随容器宽度分段加大：
    ≤ 34rem 是 1rem；34rem → 50rem 线性加到 2.5rem（40px），之后固定。
    容器宽过 77rem（72rem 正文 + 两侧各 2.5rem）后，多出来的部分由 auto 外边距平分。
    左右内边距的百分比按父容器宽度算，所以不用媒体查询也能跟着侧栏 / 信息面板的开合走；
@@ -126,6 +126,15 @@ html[data-font='lg'] {
   margin-inline: auto;
   /* 虚拟滚动的行绝对定位在栏里自己的一层容器里（行是 `inset-x-0`；容器排在「加载更早的」按钮后面，偏移由虚拟列表的
      scrollMargin 算）。那层容器在这里的内边距里面，所以行不用另外让出左右留白 */
+  padding-inline: clamp(1rem, 9.375% - 2.1875rem, 2.5rem);
+}
+
+/* 输入框的栏：留白和 chat-column 一样，卡片最宽 62.5rem（1000px），再加两侧各 2.5rem。
+   比消息正文窄一档，在同一个容器里居中；输入框上方的那一行（分支、完成后提醒）也用这个栏，左右和卡片对齐 */
+@utility composer-column {
+  width: 100%;
+  max-width: 67.5rem;
+  margin-inline: auto;
   padding-inline: clamp(1rem, 9.375% - 2.1875rem, 2.5rem);
 }
 

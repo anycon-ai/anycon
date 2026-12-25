@@ -169,6 +169,9 @@ pub struct FakeAdapter {
     /// 一次性调用的预设返回值、延迟和收到的请求（Debug 不输出内容）。
     pub oneshot_result: Mutex<Result<anycon_agent_api::OneshotReply, anycon_agent_api::OneshotError>>,
     pub oneshot_delay: Mutex<Duration>,
+    /// `account_usage` 的回答：`None` = 不支持，`Err` = 读不到。
+    pub account_usage: Mutex<Option<std::result::Result<Vec<anycon_protocol::UsageWindow>, String>>>,
+    pub usage_reads: AtomicUsize,
     pub oneshot_requests: Mutex<Vec<anycon_agent_api::OneshotRequest>>,
     /// `capabilities.attachments`（探测时读；默认四种图片，改了要 `agent.list { refresh: true }` 重新探测）。
     pub attachments: Mutex<Vec<String>>,
@@ -328,6 +331,8 @@ impl FakeAdapter {
             })),
             oneshot_delay: Mutex::new(Duration::ZERO),
             oneshot_requests: Mutex::new(Vec::new()),
+            account_usage: Mutex::new(None),
+            usage_reads: AtomicUsize::new(0),
             attachments: Mutex::new(
                 ["image/png", "image/jpeg", "image/gif", "image/webp"].iter().map(|m| m.to_string()).collect(),
             ),
@@ -554,6 +559,14 @@ impl Adapter for FakeAdapter {
         self.oneshot_requests.lock().unwrap().push(req);
         tokio::time::sleep(delay).await;
         self.oneshot_result.lock().unwrap().clone()
+    }
+
+    async fn account_usage(&self, _ctx: &ProbeContext) -> anycon_agent_api::Result<Vec<anycon_protocol::UsageWindow>> {
+        self.usage_reads.fetch_add(1, Ordering::SeqCst);
+        match self.account_usage.lock().unwrap().clone() {
+            Some(answer) => answer.map_err(AdapterError::Protocol),
+            None => Err(AdapterError::Unsupported("no usage".into())),
+        }
     }
 
     async fn list_native_sessions(

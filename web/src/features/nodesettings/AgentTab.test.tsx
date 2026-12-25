@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ConfigChange, ConfigItem, NodeSetConfigParams } from '@/protocol'
-import { codexAgent, codexNotAuthenticated, mockAgent, nodeEntry } from '@/test/factories'
+import { codexAgent, codexNotAuthenticated, mockAgent, nodeEntry, nodeInfo } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
@@ -196,5 +196,38 @@ describe('node settings: agents that are not installed', () => {
     await user.click(screen.getByTestId('agent-toggle'))
     expect(screen.getByTestId('agent-issue')).not.toBeVisible()
     expect(screen.getByTestId('agent-status')).toBeVisible()
+  })
+})
+
+describe('node settings: account usage on the Agent tab', () => {
+  const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, agent_usage: true } })
+  const usage = [{ id: 'mock', updated_at_ms: 1, limits: [{ window_minutes: 300, used_percent: 19 }, { window_minutes: 10_080, used_percent: 55 }] }]
+  const mount = (over: Partial<Parameters<typeof nodeEntry>[0]> = {}) => {
+    useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, synced: true, info, usage, agents: [mockAgent(), codexAgent()], ...over }) }, order: [NODE], loaded: true })
+    render(<AgentTab nodeId={NODE} />)
+  }
+
+  it('is on every card, also on a collapsed one, and says so when an account has none', () => {
+    usePrefs.setState({ agentCollapsed: ['mock'] })
+    mount()
+    const bars = within(card('mock')).getAllByRole('progressbar')
+    expect(bars.map((b) => b.getAttribute('aria-valuenow'))).toEqual(['19', '55'])
+    for (const b of bars) expect(b).toBeVisible()
+    expect(within(card('codex')).getByTestId('agent-usage-none')).toHaveTextContent('No usage limits reported')
+  })
+
+  it('says nothing about usage for an older node or an agent that is not ready', () => {
+    mount({ info: nodeInfo(), usage: undefined, agents: [mockAgent()] })
+    expect(screen.queryByTestId('agent-usage-none')).toBeNull()
+  })
+
+  it('“Re-detect” also asks the node to read the usage again', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['agent.list'] = () => ({ agents: [mockAgent(), codexAgent()], etag: 'e2' })
+    rpc.handlers['agent.usage'] = () => ({ agents: [{ id: 'mock', updated_at_ms: 2, limits: [{ window_minutes: 300, used_percent: 24 }] }] })
+    mount()
+    await user.click(screen.getByTestId('agents-refresh'))
+    await waitFor(() => expect(rpc.calls.find((c) => c.method === 'agent.usage')?.params).toEqual({ refresh: true }))
+    await waitFor(() => expect(within(card('mock')).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '24'))
   })
 })

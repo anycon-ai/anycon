@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { resolveDefaults, type Selection, type SettingsField } from '@/features/settings/resolve'
 import type { AgentInfo, CommandInfo, ConfigOption } from '@/protocol'
-import { mockAgent } from '@/test/factories'
+import { mockAgent, nodeEntry } from '@/test/factories'
+import { useNodes } from '@/stores/nodes'
 import { SettingsControls } from './SettingsControls'
 import { chooseOption, optionsOf } from '@/test/select'
 
@@ -486,7 +487,7 @@ describe('SettingsControls with a choice of agents', () => {
       setId(next)
       setSel(resolveDefaults(agents.find((a) => a.id === next)!, []))
     }
-    return <SettingsControls agent={agent} agents={{ list: agents, onChange: pick }} value={sel} onChange={setSel} customKey={`n:${id}`} idPrefix="option" layout={layout} />
+    return <SettingsControls agent={agent} agents={{ nodeId: 'n1', list: agents, onChange: pick }} value={sel} onChange={setSel} customKey={`n:${id}`} idPrefix="option" layout={layout} />
   }
 
   it('lists the agents as logos next to the models, names them for screen readers, and swaps the right side in place', async () => {
@@ -536,6 +537,30 @@ describe('SettingsControls with a choice of agents', () => {
     await user.click(screen.getByTestId('option-model-opus'))
     expect(screen.queryByTestId('option-model-popover')).toBeNull()
     expect(screen.getByTestId('option-model')).toHaveAttribute('data-agent', 'claude-code')
+  })
+
+  it('shows how much of each account is used: a mark under every logo that has a number, the windows in text next to the models', async () => {
+    const user = userEvent.setup()
+    const resets_at_ms = Date.now() + 3_600_000
+    const usage = [
+      { id: 'mock', updated_at_ms: 1, limits: [{ window_minutes: 300, used_percent: 19, resets_at_ms }, { window_minutes: 10_080, used_percent: 55, resets_at_ms }] },
+      { id: 'claude-code', updated_at_ms: 1, limits: [{ window_minutes: 10_080, used_percent: 93, resets_at_ms }] },
+    ]
+    useNodes.setState({ byId: { n1: nodeEntry({ id: 'n1', agents: list, usage }) }, order: ['n1'] })
+    render(<Agents />)
+    await user.click(screen.getByTestId('option-model'))
+    // 短线是用得最多的那个窗口；没有数据的 agent 没有短线，不画成 0%
+    expect(within(screen.getByTestId('option-agent-mock')).getByTestId('usage-tick')).toHaveAttribute('data-percent', '55')
+    expect(within(screen.getByTestId('option-agent-claude-code')).getByTestId('usage-tick')).toHaveAttribute('data-percent', '93')
+    expect(within(screen.getByTestId('option-agent-opencode')).queryByTestId('usage-tick')).toBeNull()
+    expect(screen.getByRole('radio', { name: /^Claude Code.*Weekly limit 93% · resets/ })).toBeInTheDocument()
+    expect(screen.getByTestId('option-agent-usage')).toHaveTextContent('5-hour limit 19%Weekly limit 55%')
+
+    await user.click(screen.getByTestId('option-agent-claude-code'))
+    expect(screen.getByTestId('option-agent-usage')).toHaveTextContent(/^Weekly limit 93% · resets/)
+    await user.click(screen.getByTestId('option-agent-opencode'))
+    expect(screen.queryByTestId('option-agent-usage')).toBeNull()
+    act(() => useNodes.setState({ byId: {}, order: [] }))
   })
 
   it('has no agent column when there is only one agent to pick', async () => {

@@ -230,6 +230,33 @@ pub struct AgentListResult {
     pub not_modified: bool,
 }
 
+/// `agent.usage` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentUsageParams {
+    /// 用户点了「重新检测」：不管手里的数字新不新都重读一次（离上一次读不到 30 秒时仍不重读）。
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// 一个 agent 登录的账号此刻的用量窗口（docs/spec/daemon.md § 5.8）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentUsage {
+    /// `AgentInfo.id`。
+    pub id: String,
+    /// 先账号级的、后按模型的，短窗口在前。空 = 读到了，但这个账号没有用量窗口（如 API key 登录）。
+    #[serde(default)]
+    pub limits: Vec<crate::session::UsageWindow>,
+    /// 最近一次从 agent 得到用量的时间。
+    pub updated_at_ms: TimestampMs,
+}
+
+/// `agent.usage` 的结果，也是 `agent.usage_changed` 的参数：这个节点上所有知道用量的 agent，整份替换。
+/// 还没读到、读不到、不支持的 agent 不在里面。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentUsageResult {
+    pub agents: Vec<AgentUsage>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentDiagnoseParams {
     pub id: String,

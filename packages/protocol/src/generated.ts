@@ -1481,6 +1481,8 @@ export interface ProtocolSchema {
   agent_info: AgentInfo;
   agent_list_params: AgentListParams;
   agent_list_result: AgentListResult;
+  agent_usage_params: AgentUsageParams;
+  agent_usage_result: AgentUsageResult;
   attachment_ref: AttachmentRef;
   blob_get_params: BlobGetParams;
   blob_get_result: BlobGetResult;
@@ -2099,6 +2101,61 @@ export interface AgentListResult {
   not_modified?: boolean;
 }
 /**
+ * `agent.usage` 的参数。
+ */
+export interface AgentUsageParams {
+  /**
+   * 用户点了「重新检测」：不管手里的数字新不新都重读一次（离上一次读不到 30 秒时仍不重读）。
+   */
+  refresh?: boolean;
+}
+/**
+ * `agent.usage` 的结果，也是 `agent.usage_changed` 的参数：这个节点上所有知道用量的 agent，整份替换。
+ * 还没读到、读不到、不支持的 agent 不在里面。
+ */
+export interface AgentUsageResult {
+  agents: AgentUsage[];
+}
+/**
+ * 一个 agent 登录的账号此刻的用量窗口（docs/spec/daemon.md § 5.8）。
+ */
+export interface AgentUsage {
+  /**
+   * `AgentInfo.id`。
+   */
+  id: string;
+  /**
+   * 先账号级的、后按模型的，短窗口在前。空 = 读到了，但这个账号没有用量窗口（如 API key 登录）。
+   */
+  limits?: UsageWindow[];
+  /**
+   * 最近一次从 agent 得到用量的时间。
+   */
+  updated_at_ms: number;
+}
+/**
+ * `Usage.limits` 的一项：agent 报的一个用量窗口的占用。数字都来自上游，adapter 不估算。
+ */
+export interface UsageWindow {
+  /**
+   * 只对某个模型（或模型系列）计的窗口：它的名字（Claude Code 的 `opus` / `sonnet`，Codex 计量桶的
+   * `normalModelSlug`）。缺省 = 账号级的窗口。
+   */
+  model?: string | null;
+  /**
+   * 窗口恢复（清零）的时间。上游没给就缺省。
+   */
+  resets_at_ms?: number | null;
+  /**
+   * 已用的百分比（四舍五入）。上游报的超过 100 时照报。
+   */
+  used_percent: number;
+  /**
+   * 窗口长度（分钟）：300 = 5 小时，10080 = 一周。上游没说就缺省。
+   */
+  window_minutes?: number | null;
+}
+/**
  * 消息里的一个附件（ADR-35、ADR-44）：指向 daemon 上已经传完的 blob（图片或任意文件）。客户端从 `blob.put_end` 拿到它、原样放进
  * `session.send` / `session.create`；daemon 以自己记录的元数据为准写进 `user_message` 事件。
  */
@@ -2494,28 +2551,6 @@ export interface Usage {
   limits?: UsageWindow[];
   model?: string | null;
   output_tokens?: number | null;
-}
-/**
- * `Usage.limits` 的一项：agent 报的一个用量窗口的占用。数字都来自上游，adapter 不估算。
- */
-export interface UsageWindow {
-  /**
-   * 只对某个模型（或模型系列）计的窗口：它的名字（Claude Code 的 `opus` / `sonnet`，Codex 计量桶的
-   * `normalModelSlug`）。缺省 = 账号级的窗口。
-   */
-  model?: string | null;
-  /**
-   * 窗口恢复（清零）的时间。上游没给就缺省。
-   */
-  resets_at_ms?: number | null;
-  /**
-   * 已用的百分比（四舍五入）。上游报的超过 100 时照报。
-   */
-  used_percent: number;
-  /**
-   * 窗口长度（分钟）：300 = 5 小时，10080 = 一周。上游没说就缺省。
-   */
-  window_minutes?: number | null;
 }
 /**
  * 会话设置。`session.create` 和 `session.set_settings` 都收它；值来自 `AgentInfo`。
@@ -4666,6 +4701,11 @@ export interface NodeAttachmentLimits {
   max_per_message: number;
 }
 export interface NodeCapabilities {
+  /**
+   * 支持 `agent.usage`：不开会话也能读各 agent 登录账号的用量窗口（docs/spec/daemon.md § 5.8）。
+   * 旧 daemon 没有这个字段，读作 false：用量只跟着会话的 `turn_done` 来。
+   */
+  agent_usage?: boolean;
   audit: boolean;
   blobs: boolean;
   /**

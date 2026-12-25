@@ -94,6 +94,9 @@ export const METHODS = {
   AGENT_DIAGNOSE: 'agent.diagnose',
   /** D→C notification，params = AgentListResult */
   AGENT_CHANGED: 'agent.changed',
+  AGENT_USAGE: 'agent.usage',
+  /** D→C notification，params = AgentUsageResult（整份替换） */
+  AGENT_USAGE_CHANGED: 'agent.usage_changed',
 
   // workspace
   WORKSPACE_LIST: 'workspace.list',

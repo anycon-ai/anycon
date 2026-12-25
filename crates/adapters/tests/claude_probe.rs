@@ -682,3 +682,37 @@ async fn mirror_reviewer_is_off_when_the_command_has_extra_arguments() {
     assert!(!info.capabilities.mirrorable);
     assert!(!info.capabilities.mirror_reviewer);
 }
+
+/// 读账号用量（docs/spec/daemon.md § 5.8）：起的进程和取模型清单时一样干净，只问 `initialize` 和 `get_usage`，不发消息。
+#[tokio::test]
+async fn account_usage_asks_the_cli_without_starting_a_turn() {
+    let s = Setup::with_claude_on_path().with_log();
+    let limits = ClaudeCodeAdapter::new().account_usage(&s.ctx()).await.unwrap();
+    let got: Vec<_> = limits.iter().map(|w| (w.window_minutes, w.used_percent, w.model.as_deref())).collect();
+    assert_eq!(got, [(Some(300), 12, None), (Some(10_080), 40, None), (Some(10_080), 7, Some("Fable"))]);
+
+    let argv = s.spawned_argv();
+    assert_eq!(argv.len(), 1);
+    assert_eq!(argv[0], probe::models_query_args());
+    let log = std::fs::read_to_string(s.dir.path().join("fake.log")).unwrap();
+    let sent: Vec<String> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["kind"] == "stdin")
+        .map(|v| v["msg"]["request"]["subtype"].as_str().unwrap_or("not a control request").to_string())
+        .collect();
+    assert_eq!(sent, ["initialize", "get_usage"]);
+}
+
+#[tokio::test]
+async fn account_usage_tells_no_plan_from_a_failed_read() {
+    let read = |mode: &'static str, deadline: u64| async move {
+        let s = Setup::with_claude_on_path().var("FAKE_CLAUDE_USAGE", mode);
+        let ctx = ProbeContext { deadline: Duration::from_secs(deadline), ..s.ctx() };
+        ClaudeCodeAdapter::new().account_usage(&ctx).await.map_err(|e| e.to_string())
+    };
+    let (none, refused, silent) = tokio::join!(read("none", 30), read("error", 30), read("hang", 2));
+    assert_eq!(none, Ok(vec![]));
+    assert!(refused.unwrap_err().contains("get_usage failed"));
+    assert!(silent.unwrap_err().contains("did not answer within 2s"));
+}

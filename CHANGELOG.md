@@ -7,7 +7,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - An agent in a session can now hand a to-do to another agent or start a flow run when you ask it to: `anycon todo run` and `anycon flow run` work inside a session that anycon started. The node accepts them only while a turn that a person's message started is in progress, so sessions of flow runs, sessions the twin started and dispatched sessions on their first turn cannot use them. The to-do's history shows the person who started the turn and the session it went through, and the new session appears under that session in the sidebar. A session opened this way cannot use a mode that skips approvals. Agents that serve all their sessions from one process (ACP agents) cannot use this. anycon does not tell agents about these commands; mention the command in your message.
+- See how much of each agent's account limits is used before you pick one. The 5-hour and weekly limits of Claude Code and Codex, with their reset times, are now on the node's home page, on every card of the node settings' Agent tab, and in the agent and model picker, where a bar under each logo shows the fullest limit. The info panel of a session shows the same numbers, so it no longer waits for a turn to end. The node reads them again at most every 5 minutes and only while a page is open; reading them uses none of your limits. Agents that have no such limits, and API key accounts, show nothing.
 - Protocol: `todo.dispatch` and `flow.start` take an optional `origin_session`, `TodoActor` has an optional `session_id`, and nodes that check `origin_session` report `capabilities.dispatch_from_session`.
+- Protocol: `agent.usage` returns the account limits of every agent on a node, and `agent.usage_changed` pushes changes. Nodes that support them report `capabilities.agent_usage`.
 
 ## [0.6.5] - 2026-12-23
 

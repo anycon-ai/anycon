@@ -945,18 +945,7 @@ impl Translator {
         });
         let mut limits = Vec::new();
         for bucket in [account, mine].into_iter().flatten() {
-            for w in [bucket.primary.as_ref(), bucket.secondary.as_ref()].into_iter().flatten() {
-                let resets_at_ms = w.resets_at.filter(|t| *t > 0).map(|t| (t as u64).saturating_mul(1000));
-                if resets_at_ms.is_some_and(|t| t <= now) {
-                    continue;
-                }
-                limits.push(UsageWindow {
-                    window_minutes: w.window_duration_mins.filter(|m| *m > 0).map(|m| m as u64),
-                    used_percent: w.used_percent.clamp(0, i64::from(u32::MAX)) as u32,
-                    resets_at_ms,
-                    model: bucket.normal_model_slug.clone(),
-                });
-            }
+            limits.extend(super::usage::windows(bucket).filter(|w| w.resets_at_ms.is_none_or(|t| t > now)));
         }
         limits
     }

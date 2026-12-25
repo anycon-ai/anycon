@@ -4,10 +4,11 @@
 //!
 //! 模块：`probe`（找二进制、版本、认证、模型清单、诊断）、`models`（CLI 清单 → 模型表，内置表兜底）、`process`（启动参数）、
 //! `translate`（stream-json → 事件，纯同步）、`permissions`（权限请求 ↔ 答复）、`tools`（工具分类与渲染字段）、
-//! `input`（用户输入 → stream-json 用户消息，含图片附件）、`handle`（`AgentHandle`）。
+//! `input`（用户输入 → stream-json 用户消息，含图片附件）、`usage`（账号的用量窗口）、`handle`（`AgentHandle`）。
 
 mod oneshot;
 mod rewind;
+mod usage;
 
 mod native;
 mod workspace;
@@ -78,6 +79,10 @@ impl Adapter for ClaudeCodeAdapter {
         req: anycon_agent_api::OneshotRequest,
     ) -> std::result::Result<anycon_agent_api::OneshotReply, anycon_agent_api::OneshotError> {
         oneshot::call(req).await
+    }
+
+    async fn account_usage(&self, ctx: &ProbeContext) -> Result<Vec<anycon_protocol::UsageWindow>> {
+        usage::read(ctx).await
     }
 
     async fn list_native_sessions(

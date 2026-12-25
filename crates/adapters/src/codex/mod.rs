@@ -5,10 +5,11 @@
 //!
 //! 模块：`probe`（找二进制、版本、认证、取模型、诊断）、`models`（`model/list` → 模型表）、`process`（会话设置 → 请求参数）、
 //! `rpc`（JSON-RPC 行分类与请求 / 响应对应）、`wire`（线上格式的 serde 子集）、`translate`（通知 → 事件，纯同步）、
-//! `permissions`（审批 / 提问 ↔ 权限请求）、`tools`（item → category / 标题 / 渲染字段）、`handle`（`AgentHandle`）。
+//! `usage`（账号的用量窗口）、`permissions`（审批 / 提问 ↔ 权限请求）、`tools`（item → category / 标题 / 渲染字段）、`handle`（`AgentHandle`）。
 
 mod native;
 mod oneshot;
+mod usage;
 mod workspace;
 
 pub mod handle;
@@ -78,6 +79,10 @@ impl Adapter for CodexAdapter {
         req: anycon_agent_api::OneshotRequest,
     ) -> std::result::Result<anycon_agent_api::OneshotReply, anycon_agent_api::OneshotError> {
         oneshot::call(req).await
+    }
+
+    async fn account_usage(&self, ctx: &ProbeContext) -> Result<Vec<anycon_protocol::UsageWindow>> {
+        usage::read(ctx).await
     }
 
     async fn list_native_sessions(

@@ -5,11 +5,12 @@ import { Archive, ArchiveRestore, ChevronDown, Download, FolderOpen, Pencil, Rot
 import { AgentGlyph } from '@/components/AgentGlyph'
 import { useTranslation } from 'react-i18next'
 import { Collapsible } from 'radix-ui'
-import type { TFunction } from 'i18next'
 import type { SessionGitStatus, SessionStatus, SessionWorktree, UsageWindow, WorktreeDisposal } from '@/protocol'
 import { SessionStatusChip } from '@/components/SessionListItem'
 import { ArchiveWorktreeDialog, effectiveChoice, WorktreeDisposePicker, type DisposeChoice, type DisposeInfo } from '@/features/worktree/DisposeDialog'
 import type { ActiveOption } from '@/features/settings/resolve'
+import { liveWindows } from '@/features/usage/model'
+import { limitKey, LimitRow, MeterRow } from '@/features/usage/ui'
 import { compactNumber, formatCost, formatDateTime } from '@/lib/format'
 import { usePrefs } from '@/stores/prefs'
 import type { PendingPermission } from '@/stores/sessions'
@@ -48,7 +49,7 @@ export interface InfoPanelProps {
   usage: UsageSum
   /** 最近一个 turn 结束时的上下文占用（`turn_done.usage.context_*`）；agent 不报就没有，不显示这一行。 */
   context?: ContextUsage | null
-  /** 最近一次 `turn_done.usage.limits` 报的账号用量窗口（5 小时、周…）；agent 不报就没有这张卡片。 */
+  /** agent 登录账号的用量窗口（5 小时、周…）：全局的那份，没有时是这个会话最近一次 `turn_done.usage.limits` 报的；都没有就没有这张卡片。 */
   limits?: UsageWindow[]
   /** 事件流里最新一条事件的序号。turn 进行中它每往前走一次，就当作 agent 又有了输出（token 在消耗），「Agent」卡片的背景动一下。 */
   activitySeq?: number
@@ -130,7 +131,7 @@ export function InfoPanel(p: InfoPanelProps) {
 
   const now = Date.now()
   // 恢复时间已经过了的窗口：那个数是上一个窗口的，现在是多少不知道，不显示
-  const limits = (p.limits ?? []).filter((w) => w.resets_at_ms == null || w.resets_at_ms > now)
+  const limits = liveWindows(p.limits, now)
 
   const openWorkDir = p.onOpenWorkDir ? (
     <button
@@ -261,7 +262,7 @@ export function InfoPanel(p: InfoPanelProps) {
       {limits.length > 0 ? (
         <Card title={t('info.limits')} titleAside={p.agentLabel} testId="info-limits" collapseKey="limits">
           {limits.map((w) => (
-            <LimitRow key={`${w.model ?? ''}:${w.window_minutes ?? ''}`} limit={w} now={now} />
+            <LimitRow key={limitKey(w)} limit={w} now={now} testId="info-limit" />
           ))}
         </Card>
       ) : null}
@@ -489,70 +490,6 @@ function ContextRow({ context }: { context: ContextUsage }) {
     <MeterRow label={t('info.context')} percent={percent} testId="info-context">
       {t('info.contextValue', { percent, used: compactNumber(context.tokens), window: compactNumber(context.window) })}
     </MeterRow>
-  )
-}
-
-/** 用量窗口的名字：5 小时和一周有固定的叫法，其它长度按天 / 小时 / 分钟写，不知道长度的只说「用量额度」；按模型的窗口后面带模型名。 */
-export function limitLabel(t: TFunction, w: Pick<UsageWindow, 'window_minutes' | 'model'>): string {
-  const m = w.window_minutes
-  const name =
-    m == null
-      ? t('info.limitUnknown')
-      : m === 300
-        ? t('info.limit5h')
-        : m === 10_080
-          ? t('info.limitWeekly')
-          : m % 1440 === 0
-            ? t('info.limitDays', { count: m / 1440 })
-            : m % 60 === 0
-              ? t('info.limitHours', { count: m / 60 })
-              : t('info.limitMinutes', { count: m })
-  return w.model ? `${name} · ${w.model}` : name
-}
-
-const DAY_MS = 86_400_000
-
-/** 恢复时间的短写法，好和名称放在同一行：24 小时以内只写时间（只可能指下一次到这个钟点），更久的只写月日（窗口最长一周，不带年份）。 */
-function formatLimitReset(ms: number, lang: string, now: number): string {
-  const d = new Date(ms)
-  return ms - now < DAY_MS ? d.toLocaleTimeString(lang, { timeStyle: 'short' }) : d.toLocaleDateString(lang, { month: 'short', day: 'numeric' })
-}
-
-/** 一个账号用量窗口：进度条加「百分比 · 恢复时间」，悬停看完整的日期和时间。 */
-function LimitRow({ limit, now }: { limit: UsageWindow; now: number }) {
-  const { t, i18n } = useTranslation()
-  const percent = Math.max(0, Math.round(limit.used_percent))
-  const label = limitLabel(t, limit)
-  const resets = limit.resets_at_ms
-  if (resets == null) {
-    return (
-      <MeterRow label={label} percent={percent} testId="info-limit">
-        {t('info.limitValue', { percent })}
-      </MeterRow>
-    )
-  }
-  const full = new Date(resets).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
-  return (
-    <MeterRow label={label} percent={percent} testId="info-limit" valueTitle={t('info.limitValueResets', { percent, time: full })}>
-      {t('info.limitValueResets', { percent, time: formatLimitReset(resets, i18n.language, now) })}
-    </MeterRow>
-  )
-}
-
-/** 名称在左、数值在右，下面一条进度条（75% 起警告色，90% 起危险色；超过 100% 画满）。放不下时数值折到下一行。 */
-function MeterRow({ label, percent, testId, valueTitle, children }: { label: string; percent: number; testId: string; valueTitle?: string; children: ReactNode }) {
-  return (
-    <div className="py-1.5 text-sm" data-testid={testId} data-percent={percent}>
-      <div className="flex flex-wrap items-center justify-between gap-x-3">
-        <span className="font-medium">{label}</span>
-        <span className="ml-auto text-right text-fg-subtle tabular-nums" title={valueTitle} data-testid={`${testId}-value`}>
-          {children}
-        </span>
-      </div>
-      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-bg-muted" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)}>
-        <div className={cn('h-full rounded-full', percent >= 90 ? 'bg-danger' : percent >= 75 ? 'bg-warning' : 'bg-accent')} style={{ width: `${Math.min(100, percent)}%` }} />
-      </div>
-    </div>
   )
 }
 

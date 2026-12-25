@@ -7,6 +7,9 @@ import { AgentLabel } from '@/components/AgentPicker'
 import { AgentIssueCard } from '@/components/AgentIssueCards'
 import { SettingsControls } from '@/components/SettingsControls'
 import { resolveDefaults, type Selection } from '@/features/settings/resolve'
+import { useAgentUsage } from '@/features/usage/model'
+import { UsageWindows } from '@/features/usage/NodeUsage'
+import { syncUsage } from '@/features/usage/sync'
 import { describeError } from '@/lib/errors'
 import { warnOnError } from '@/lib/log'
 import { rpc } from '@/transport/instance'
@@ -39,6 +42,7 @@ export function AgentTab({ nodeId }: { nodeId: string }) {
     try {
       const res = await rpc().request<AgentListResult>(nodeId, 'agent.list', { refresh: true }, 60_000)
       useNodes.getState().setAgents(nodeId, res.agents, res.etag)
+      void syncUsage(nodeId, true)
     } catch (e) {
       toast.error(describeError(e, t))
     } finally {
@@ -156,6 +160,8 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
               </Chip>
             ) : null}
           </div>
+          {/* 用量在卡头下面，收起了也看得到：几个 agent 都收起时正好上下对着比 */}
+          <AgentUsage nodeId={nodeId} agent={agent} />
           {/* 收起只是 hidden、不卸载：Radix 的 Collapsible.Content 不带 forceMount 时关着会卸载 children，「Agent 设置」
               表单里没保存的输入就丢了；带 forceMount 虽然保留 children，却不会设 hidden。所以正文自己用 hidden 藏，
               触发器的 aria-controls 也自己指过来 */}
@@ -183,6 +189,20 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
         </div>
       </Card>
     </Collapsible.Root>
+  )
+}
+
+/** agent 登录账号的用量窗口（全局 store 里的那份）；就绪了却没有数据时说一声，免得以为没画出来。 */
+function AgentUsage({ nodeId, agent }: { nodeId: string; agent: AgentInfo }) {
+  const { t } = useTranslation()
+  const supported = useNodes((s) => s.byId[nodeId]?.info?.capabilities.agent_usage === true)
+  const usage = useAgentUsage(nodeId, agent)
+  if (usage?.length) return <UsageWindows agentId={agent.id} limits={usage} className="mt-2" />
+  if (!supported || agent.host || agent.status !== 'ready') return null
+  return (
+    <p className="mt-2 text-xs text-fg-subtle" data-testid="agent-usage-none">
+      {t('agent.noUsage')}
+    </p>
   )
 }
 

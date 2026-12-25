@@ -2298,6 +2298,7 @@
   "agent": {
     "noneReady": "这个节点上没有就绪的 agent。",
     "noneDetected": "这个节点上没有检测到 agent。",
+    "noUsage": "没有读到这个账号的额度。",
     "status": {
       "ready": "就绪",
       "loading": "检测中…",

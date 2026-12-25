@@ -829,6 +829,14 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     td.fake.task_control.store(true, std::sync::atomic::Ordering::SeqCst);
     w.call(methods::AGENT_LIST, json!({ "refresh": true })).await;
     w.call(methods::AGENT_DIAGNOSE, json!({ "id": "fake" })).await;
+    let window = anycon_protocol::UsageWindow {
+        window_minutes: Some(10_080),
+        used_percent: 33,
+        resets_at_ms: None,
+        model: Some("fake-large".into()),
+    };
+    *td.fake.account_usage.lock().unwrap() = Some(Ok(vec![window]));
+    w.call(methods::AGENT_USAGE, json!({})).await;
     w.call(methods::NODE_SET_AGENT_DEFAULTS, json!({ "agent": "fake", "mode": "yolo" })).await;
 
     // ---- 账号内接入（ADR-36）：单独一个函数（这个遍历测试的 future 已经很大，再往里塞会在 debug 下把栈撑爆）
@@ -872,6 +880,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     // ---- daemon 实际发出的通知也按注册表里的 params 类型校验
     let seen = w.check_notifications();
     for want in [
+        methods::AGENT_USAGE_CHANGED,
         methods::SESSION_EVENT,
         methods::SESSION_CHANGED,
         methods::PERMISSION_REQUEST,

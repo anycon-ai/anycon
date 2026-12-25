@@ -91,6 +91,10 @@ pub const AGENT_LIST: &str = "agent.list";
 pub const AGENT_DIAGNOSE: &str = "agent.diagnose";
 /// D→C notification，params = AgentListResult
 pub const AGENT_CHANGED: &str = "agent.changed";
+/// 各 agent 登录账号的用量窗口：马上回手里的数字，旧了就在后台重读，读到了发 `agent.usage_changed`。
+pub const AGENT_USAGE: &str = "agent.usage";
+/// D→C notification，params = AgentUsageResult
+pub const AGENT_USAGE_CHANGED: &str = "agent.usage_changed";
 
 // workspace
 pub const WORKSPACE_LIST: &str = "workspace.list";
@@ -387,6 +391,8 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(AGENT_LIST, Some("AgentListParams"), Some("AgentListResult")),
     req(AGENT_DIAGNOSE, Some("AgentDiagnoseParams"), Some("AgentDiagnoseResult")),
     notif(AGENT_CHANGED, "AgentListResult"),
+    req(AGENT_USAGE, Some("AgentUsageParams"), Some("AgentUsageResult")),
+    notif(AGENT_USAGE_CHANGED, "AgentUsageResult"),
     req(WORKSPACE_LIST, None, Some("WorkspaceListResult")),
     req(WORKSPACE_CREATE, Some("WorkspaceCreateParams"), Some("Project")),
     req(WORKSPACE_CLONE, Some("WorkspaceCloneParams"), Some("JobStarted")),

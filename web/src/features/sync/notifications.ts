@@ -1,5 +1,5 @@
 // daemon → 客户端的通知分发（session.event / session.changed / permission.* / agent.changed / workspace.changed / job.*）。
-import type { AgentListResult, JobDone, JobProgress, NodeDevicesResult, NodeEnrollResolved, NodeUpdateChanged, PermissionRequest, PermissionResolved, SessionChanged, SessionEvent, SessionSummary, WorkspaceChanged, WorkspaceListResult } from '@/protocol'
+import type { AgentListResult, AgentUsageResult, JobDone, JobProgress, NodeDevicesResult, NodeEnrollResolved, NodeUpdateChanged, PermissionRequest, PermissionResolved, SessionChanged, SessionEvent, SessionSummary, WorkspaceChanged, WorkspaceListResult } from '@/protocol'
 import { onConfigChanged, onFlowChanged } from '@/features/flows/library/store'
 import { METHODS, type FlowChanged, type FlowConfigChanged, type FlowRunChanged, type FlowRunExec } from '@/protocol'
 import { handleFlowRunChanged, handleFlowRunExec } from '@/features/flows/service'
@@ -178,6 +178,11 @@ export function handleNotification(nodeId: string, method: string, params: unkno
           .request<AgentListResult>(nodeId, 'agent.list', {})
           .then((r) => useNodes.getState().setAgents(nodeId, r.agents, r.etag))
           .catch((e: unknown) => console.warn('anycon: could not refresh the agent list after agent.changed', e))
+      return
+    }
+    case 'agent.usage_changed': {
+      const r = params as Partial<AgentUsageResult> | null
+      if (Array.isArray(r?.agents)) useNodes.getState().setUsage(nodeId, r.agents)
       return
     }
     case 'workspace.changed': {

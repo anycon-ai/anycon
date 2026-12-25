@@ -170,6 +170,8 @@ pub struct ProtocolSchema {
     pub agent_list_result: AgentListResult,
     pub agent_diagnose_params: AgentDiagnoseParams,
     pub agent_diagnose_result: AgentDiagnoseResult,
+    pub agent_usage_params: AgentUsageParams,
+    pub agent_usage_result: AgentUsageResult,
     // workspace / fs / jobs
     pub workspace_list_result: WorkspaceListResult,
     pub workspace_create_params: WorkspaceCreateParams,

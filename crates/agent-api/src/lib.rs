@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anycon_protocol::{
     AgentInfo, AttachmentRef, DiagnosticField, Event, ModelInfo, PermissionDetail, PermissionKind, PermissionOption,
-    SessionImportListResult, SessionSettings, SessionTaskOutputResult,
+    SessionImportListResult, SessionSettings, SessionTaskOutputResult, UsageWindow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -613,6 +613,13 @@ pub trait Adapter: Send + Sync + 'static {
     /// 不开会话的一次性调用；实现负责总超时与进程树清理，包括调用 future 被丢弃的情况。
     async fn oneshot(&self, _req: OneshotRequest) -> std::result::Result<OneshotReply, OneshotError> {
         Err(OneshotError::Unsupported)
+    }
+
+    /// 读这个 agent 登录的账号此刻的用量窗口（docs/spec/daemon.md § 5.8）。不开会话、不发模型请求、不消耗额度；
+    /// 顺序和 `turn_done.usage.limits` 相同。`ctx.previous` 是最近一次探测的结果，`ctx.deadline` 是整个调用的上限，
+    /// 实现负责超时和进程清理。空表 = 账号没有用量窗口（API key 登录）；读不到是 `Err`。
+    async fn account_usage(&self, _ctx: &ProbeContext) -> Result<Vec<UsageWindow>> {
+        Err(AdapterError::Unsupported("reading the account usage".into()))
     }
 
     /// 列出项目目录里的原生会话。实现负责超时、进程树清理和目录匹配。

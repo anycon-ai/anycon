@@ -199,6 +199,18 @@
   },
   {
     "direction": "request",
+    "name": "agent.usage",
+    "params": "AgentUsageParams",
+    "result": "AgentUsageResult"
+  },
+  {
+    "direction": "notification",
+    "name": "agent.usage_changed",
+    "params": "AgentUsageResult",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "workspace.list",
     "params": null,
     "result": "WorkspaceListResult"

@@ -552,6 +552,33 @@ pub async fn query_cli_models(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<InitializeReply, String> {
+    let request = json!({
+        "type": "control_request",
+        "request_id": MODELS_REQUEST_ID,
+        "request": { "subtype": "initialize" },
+    });
+    let query = ControlQuery { what: "initialize", requests: &[request], parse: parse_initialize_response };
+    control_query(program, prefix_args, env, cwd, timeout, query).await
+}
+
+/// 一次不开会话的询问：依次发 `requests`，等到 `parse` 认出要的那条回执。
+pub(super) struct ControlQuery<'a, T> {
+    /// 错误文字里说的是在等什么。
+    pub what: &'static str,
+    pub requests: &'a [Value],
+    pub parse: fn(&str) -> Option<Result<T, String>>,
+}
+
+/// 用 [`models_query_args`] 起一个 `claude` 进程问一件事，然后关掉它。整个过程不超过 `timeout`（加上关进程的几秒）。
+pub(super) async fn control_query<T>(
+    program: &Path,
+    prefix_args: &[String],
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    timeout: Duration,
+    query: ControlQuery<'_, T>,
+) -> Result<T, String> {
+    let ControlQuery { what, requests, parse } = query;
     let mut args = prefix_args.to_vec();
     args.extend(models_query_args());
     let spec = SpawnSpec {
@@ -563,24 +590,19 @@ pub async fn query_cli_models(
     };
     let (child, mut lines) =
         JsonlChild::spawn(&spec).map_err(|e| format!("failed to start {}: {e}", program.display()))?;
-    let request = json!({
-        "type": "control_request",
-        "request_id": MODELS_REQUEST_ID,
-        "request": { "subtype": "initialize" },
-    });
-    let result = if child.send_json(&request) {
+    let result = if requests.iter().all(|r| child.send_json(r)) {
         let wait = async {
             while let Some(line) = lines.recv().await {
-                if let Some(r) = parse_initialize_response(&line) {
+                if let Some(r) = parse(&line) {
                     return r;
                 }
             }
             let tail = child.stderr_tail();
-            Err(format!("claude exited before answering initialize: {}", tail.trim()))
+            Err(format!("claude exited before answering {what}: {}", tail.trim()))
         };
         match tokio::time::timeout(timeout, wait).await {
             Ok(r) => r,
-            Err(_) => Err(format!("initialize did not answer within {}s", timeout.as_secs())),
+            Err(_) => Err(format!("{what} did not answer within {}s", timeout.as_secs())),
         }
     } else {
         Err("could not write to the stdin of claude".to_string())

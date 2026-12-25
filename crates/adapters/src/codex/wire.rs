@@ -363,6 +363,17 @@ pub struct RateLimitsUpdated {
     pub rate_limits: RateLimitSnapshot,
 }
 
+/// `account/rateLimits/read` 的结果：完整的快照，不是稀疏更新。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitsRead {
+    /// 账号级的计量桶。
+    pub rate_limits: RateLimitSnapshot,
+    /// 全部计量桶，按 `limitId`；老版本没有。
+    #[serde(default)]
+    pub rate_limits_by_limit_id: Option<std::collections::BTreeMap<String, RateLimitSnapshot>>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitSnapshot {

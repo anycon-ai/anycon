@@ -53,6 +53,7 @@ import { MessageList } from '@/features/session/ui/MessageList'
 import { SessionFilesProvider, useSessionFiles } from '@/features/session/ui/LocalFiles'
 import { WorkDirContext } from '@/features/session/ui/workDirContext'
 import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFilesContext'
+import { useAgentUsage } from '@/features/usage/model'
 import { TaskControlContext, type TaskControl } from '@/features/session/ui/taskControlContext'
 import { describeError, describeMarkError } from '@/lib/errors'
 import { unreachableReason, unreachableText } from '@/lib/unreachable'
@@ -199,6 +200,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 已归档的会话不能 `send`（daemon 回 `invalid` / `archived`）：输入框换成「已归档 · 取消归档」，也不再给「重试这一轮」
   const archived = !!summary?.archived
   const agent = entry?.agents.find((a) => a.id === summary?.agent)
+  const accountUsage = useAgentUsage(nodeId, agent)
   // 标了「完成后提醒」（spec/web.md § 4.6.1）
   const followUp = !!summary && isFollowUp(summary)
   // 未读水位：开着会话页、会话停下来之后，把看到的位置报给 daemon（未读小红点据此消失）
@@ -437,7 +439,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
       options={agent ? activeOptions(agent, baseSettings) : undefined}
       usage={view?.usage ?? { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }}
       context={view?.context}
-      limits={view?.limits}
+      limits={accountUsage ?? view?.limits}
       activitySeq={view?.lastSeq}
       usageTotals={summary?.usage}
       pending={allPending}

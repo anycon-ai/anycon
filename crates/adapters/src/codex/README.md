@@ -100,6 +100,13 @@ leader 一退出就清整个进程组——都来自 `common/child.rs`，和 Cla
   都没有就是空列表 + `allow_custom_model`，**不会**因此把 status 打成 error。`config/read`、`account/read` 单独失败不影响模型列表（`account/read` 失败见上，退回 `login status`）。
 - `cheap` 探测不拉起 app-server，模型来自 `previous`；modes / options / capabilities 每次都按当前代码重新给出。
 
+## 账号用量
+
+`usage.rs`（`Adapter::account_usage`，docs/spec/daemon.md § 5.8）：另起一个 `codex app-server`，`initialize` → `account/read` → `account/rateLimits/read`（`params: null`），然后关掉。不开 thread，不消耗额度；0.179.0 实测约 4 秒，录制在 `tests/fixtures/codex/rate_limits_read.json`。
+
+- `rateLimits` 是账号级的桶；`rateLimitsByLimitId` 里带 `normalModelSlug` 的是各个模型自己的桶，排在后面、`model` 填这个模型名；别的桶分不清算什么，不报。
+- 报错时看 `account/read`：不是 ChatGPT 登录（API key、Bedrock、自定义提供方）的账号没有用量窗口，返回空；是 ChatGPT 登录的按读不到处理。
+
 ## 权限模式与选项
 
 四档权限模式（id 是 adapter 自己的，不翻译不归一）映射到 `approvalPolicy × sandbox × approvalsReviewer`：
@@ -299,7 +306,7 @@ stdout 单行上限 8 MiB。真实 codex 0.157.1 上实测（本地假模型服�
 
 “得全部恢复才能接着用，取最晚的”只在**同一个桶内**成立（`primary` / `secondary` 都满了）。已经过去的 `resetsAt` 是过期的记录，不用（时钟可注入，`Translator::with_clock`）。
 
-**已知限制**：adapter 不读 `account/rateLimits/read` 的基线，只靠 `account/rateLimits/updated` 的推送。新进程的第一个 turn 就撞限额时可能还没收到过用量通知，这时拿不到恢复时间（错误本身照常报 `usage_limit`）。`usage_limit` 的真实录制 `real_error_usage_limit.jsonl` 里没有用量通知，但那份录制是在通知被 opt-out 的状态下做的，所以它说明不了 Codex 在限额时会不会推这条通知；窗口、桶和 `resetsAt` 的形状只按 schema 写。
+**已知限制**：会话的进程不读 `account/rateLimits/read` 的基线，只靠 `account/rateLimits/updated` 的推送（读账号用量的 `usage.rs` 另起进程，结果不给会话的进程）。新进程的第一个 turn 就撞限额时可能还没收到过用量通知，这时拿不到恢复时间（错误本身照常报 `usage_limit`）。`usage_limit` 的真实录制 `real_error_usage_limit.jsonl` 里没有用量通知，但那份录制是在通知被 opt-out 的状态下做的，所以它说明不了 Codex 在限额时会不会推这条通知；窗口、桶和 `resetsAt` 的形状只按 schema 写。
 
 不带 `limit_scope`：`limitName` / `normalModelSlug` 暗示有模型专属的计量桶，但错误本身没有说是哪一个，不够可靠。
 

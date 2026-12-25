@@ -2337,6 +2337,7 @@
   "agent": {
     "noneReady": "No agent is ready on this node.",
     "noneDetected": "No agents detected on this node.",
+    "noUsage": "No usage limits reported for this account.",
     "status": {
       "ready": "Ready",
       "loading": "Detecting…",

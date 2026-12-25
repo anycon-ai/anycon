@@ -325,6 +325,105 @@ async fn source_loss(idle: bool) {
     td.shutdown().await;
 }
 
+/// 镜像会话里 anycon 给 agent 的两段文字，在项目所在节点的会话历史里读得到原文（docs/spec/daemon.md § 31）：工作区工具的
+/// 定义（本机写的，和交给源节点的那一份一致），和源节点上的 adapter 报来的说明全文。agent 重新拉起时两者都会重报，
+/// 没变就不再记；说明变了再记一条。
+#[tokio::test]
+async fn the_text_given_to_a_mirror_agent_is_in_the_history_and_not_repeated_when_the_agent_starts_again() {
+    let instructions = |text: &str| -> SourceEvent {
+        AgentEvent::Event(Event::AgentInput {
+            kind: AgentInputKind::MirrorInstructions,
+            text: text.into(),
+            message_ids: vec![],
+            request_id: None,
+            truncated: false,
+        })
+        .into()
+    };
+    // 源节点不该报的种类：合并的消息、附件清单、工具定义都由本机自己记
+    let made_up = |kind: AgentInputKind| -> SourceEvent {
+        AgentEvent::Event(Event::AgentInput {
+            kind,
+            text: "made up by the source".into(),
+            message_ids: vec!["first".into()],
+            request_id: None,
+            truncated: false,
+        })
+        .into()
+    };
+    let recorded = |h: &SessionHistoryResult| -> Vec<(AgentInputKind, String)> {
+        h.events
+            .iter()
+            .filter_map(|e| match &e.event {
+                Event::AgentInput { kind, text, message_ids, request_id: None, truncated: false }
+                    if message_ids.is_empty() =>
+                {
+                    Some((*kind, text.clone()))
+                }
+                Event::AgentInput { .. } => panic!("unexpected agent input: {:?}", e.event),
+                _ => None,
+            })
+            .collect()
+    };
+    let turn_done = |turn: u64| move |e: &Event| matches!(e, Event::TurnDone { turn_id, .. } if *turn_id == turn);
+
+    let source = FakeSource::new("fake");
+    source.script(vec![
+        instructions("The project is on another machine. Branch: main"),
+        made_up(AgentInputKind::Merged),
+        made_up(AgentInputKind::Attachments),
+        made_up(AgentInputKind::MirrorTools),
+        done(TurnDoneReason::Completed),
+    ]);
+    let td = TestDaemon::start_mirror(source.clone()).await;
+    let mut c = td.client("owner");
+    let s: SessionSummary = c.call(&td, methods::SESSION_CREATE, json!({"agent":"fake@source"})).await.unwrap();
+    let send = |id| json!({"session_id":s.id,"message_id":id,"content":"hello"});
+    let _: SessionSendResult = c.call(&td, methods::SESSION_SEND, send("first")).await.unwrap();
+    let h = wait_history(&td, &mut c, &s.id, turn_done(1)).await;
+    let tools = anycon_daemon::wstools::describe(&source.spawns.lock().unwrap()[0].tools);
+    assert!(tools.starts_with("Read\nRead a file from the working directory") && tools.contains("\n\nWrite\n"));
+    let first = vec![
+        (AgentInputKind::MirrorTools, tools.clone()),
+        (AgentInputKind::MirrorInstructions, "The project is on another machine. Branch: main".to_string()),
+    ];
+    assert_eq!(recorded(&h), first);
+
+    // 源节点掉线再回来：下一条消息重新拉起 agent，同样的两段文字不再记一遍
+    source.set_offline(true, true);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let summary: SessionSummary = c.call(&td, methods::SESSION_GET, json!({"session_id":s.id})).await.unwrap();
+            if summary.status == SessionStatus::Interrupted {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    source.set_offline(false, false);
+    source
+        .script(vec![instructions("The project is on another machine. Branch: main"), done(TurnDoneReason::Completed)]);
+    let _: SessionSendResult = c.call(&td, methods::SESSION_SEND, send("second")).await.unwrap();
+    let h = wait_history(&td, &mut c, &s.id, turn_done(2)).await;
+    assert_eq!(source.spawns.lock().unwrap().len(), 2);
+    assert_eq!(anycon_daemon::wstools::describe(&source.spawns.lock().unwrap()[1].tools), tools);
+    assert_eq!(recorded(&h), first);
+
+    // 说明变了（比如换了分支）：再记一条
+    source.script(vec![
+        instructions("The project is on another machine. Branch: feature"),
+        done(TurnDoneReason::Completed),
+    ]);
+    let _: SessionSendResult = c.call(&td, methods::SESSION_SEND, send("third")).await.unwrap();
+    let h = wait_history(&td, &mut c, &s.id, turn_done(3)).await;
+    let mut all = first;
+    all.push((AgentInputKind::MirrorInstructions, "The project is on another machine. Branch: feature".to_string()));
+    assert_eq!(recorded(&h), all);
+    td.shutdown().await;
+}
+
 async fn wait_history(
     td: &TestDaemon,
     c: &mut anycon_daemon::testutil::TestClient,

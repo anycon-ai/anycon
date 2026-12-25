@@ -92,13 +92,13 @@ impl Fixture {
     }
     async fn spawn_in(&self, mode: &str) -> Box<dyn AgentHandle> {
         let mut h = self.adapter.spawn(self.req_in(mode).await).await.unwrap();
-        assert!(matches!(next(&mut h).await, AgentEvent::Started { .. }));
+        assert!(matches!(started(&mut h).await, AgentEvent::Started { .. }));
         h
     }
     async fn spawn(&self) -> Box<dyn AgentHandle> {
         let mut h = self.adapter.spawn(self.req().await).await.unwrap();
         assert!(
-            matches!(next(&mut h).await, AgentEvent::Started { resume } if Some(&resume) == h.resume_handle().as_ref())
+            matches!(started(&mut h).await, AgentEvent::Started { resume } if Some(&resume) == h.resume_handle().as_ref())
         );
         assert!(!h.is_busy() && h.pid().is_none());
         h
@@ -137,6 +137,19 @@ fn decision(id: &str) -> PermissionDecision {
 }
 async fn next(h: &mut Box<dyn AgentHandle>) -> AgentEvent {
     timeout(WAIT, h.events().recv()).await.unwrap().unwrap()
+}
+
+/// 拉起之后的两个启动事件：`Started`（返回它），接着是这一代运行给 agent 的工作区工具定义的原文。
+async fn started(h: &mut Box<dyn AgentHandle>) -> AgentEvent {
+    let started = next(h).await;
+    let AgentEvent::Event(Event::AgentInput { kind, text, message_ids, request_id, truncated }) = next(h).await else {
+        panic!("the workspace tool descriptions follow the startup event");
+    };
+    assert_eq!(kind, anycon_protocol::AgentInputKind::MirrorTools);
+    assert!(text.starts_with("Read\nRead a file from the working directory"), "{text}");
+    assert!(text.contains("\n\nWrite\n") && text.contains("\nInput schema: {"), "{text}");
+    assert!(message_ids.is_empty() && request_id.is_none() && !truncated);
+    started
 }
 
 #[tokio::test]
@@ -324,7 +337,7 @@ async fn disconnect_and_offline_rpc_end_the_stream_and_resume_the_original_run()
         let mut req = f.req().await;
         req.resume = Some(resume.clone());
         let mut resumed = f.adapter.spawn(req).await.unwrap();
-        assert_eq!(next(&mut resumed).await, AgentEvent::Started { resume: resume.clone() });
+        assert_eq!(started(&mut resumed).await, AgentEvent::Started { resume: resume.clone() });
         let calls = f.source.spawns.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert!(calls.iter().all(|c| c.run_id == resume.agent_session_id));
@@ -472,7 +485,7 @@ async fn session_grant_survives_handle_restart_and_shell_audit_contains_only_met
     h.shutdown().await.unwrap();
     let mut h = f.adapter.spawn(f.req().await).await.unwrap();
     assert_ne!(initial, h.resume_handle().unwrap());
-    assert!(matches!(next(&mut h).await, AgentEvent::Started { .. }));
+    assert!(matches!(started(&mut h).await, AgentEvent::Started { .. }));
     f.source.script(vec![SourceEvent::Call(shell()), done(TurnDoneReason::Completed)]);
     h.send(input()).await.unwrap();
     assert!(matches!(next(&mut h).await, AgentEvent::Event(Event::ToolCall { .. })));
@@ -833,7 +846,7 @@ async fn replayed_done_after_resume_cannot_finish_new_turn() {
     req.resume = first.resume_handle();
     first.shutdown().await.unwrap();
     let mut h = f.adapter.spawn(req).await.unwrap();
-    assert!(matches!(next(&mut h).await, AgentEvent::Started { .. }));
+    assert!(matches!(started(&mut h).await, AgentEvent::Started { .. }));
     h.send(input()).await.unwrap();
     let run = f.source.last_run();
     run.push(turn_done(old, TurnDoneReason::Completed));

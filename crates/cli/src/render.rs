@@ -8,9 +8,9 @@ use std::fmt::Write as _;
 use std::io::Write;
 
 use anycon_protocol::{
-    ActivityState, AttachmentRef, Event, GitAction, LimitScope, MessageDeliveryState, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOptionKind, PermissionRequest, SessionEvent, TaskKind, TaskStatus, TaskUsage,
-    ToolCategory, TurnDoneReason, Usage,
+    ActivityState, AgentInputKind, AttachmentRef, Event, GitAction, LimitScope, MessageDeliveryState, NoticeLevel,
+    PermissionKind, PermissionOption, PermissionOptionKind, PermissionRequest, SessionEvent, TaskKind, TaskStatus,
+    TaskUsage, ToolCategory, TurnDoneReason, Usage,
 };
 
 use anycon_protocol::{
@@ -1277,6 +1277,23 @@ fn delivery_warning(message_id: &str, preview: Option<&str>) -> String {
     )
 }
 
+/// `agent_input` 的显示：一行说明这是 anycon 交给 agent 的哪一种文字，下面是原文（每行缩进两格，控制字符可见化）。
+fn agent_input_text(kind: AgentInputKind, text: &str, truncated: bool) -> String {
+    let what = match kind {
+        AgentInputKind::Attachments => "attachment paths added after the message",
+        AgentInputKind::Merged => "queued messages sent as one message",
+        AgentInputKind::PermissionReply => "reply to the declined request",
+        AgentInputKind::InstructionsChanged => "notice that the additional instructions changed",
+        AgentInputKind::MirrorInstructions => "instructions for working on the linked project",
+        AgentInputKind::MirrorTools => "workspace tools given to the agent",
+        AgentInputKind::MirrorReviewer => "note for the agent's own reviewer of commands",
+        AgentInputKind::Unknown => "text added by anycon",
+    };
+    let cut = if truncated { ", truncated" } else { "" };
+    let body: String = safe_text(text).lines().map(|l| format!("\n  {l}")).collect();
+    format!("[anycon sent this to the agent: {what}{cut}]{body}")
+}
+
 pub fn format_usage(reason: TurnDoneReason, usage: &Option<Usage>) -> String {
     let mut parts = vec![format!("{reason:?}").to_lowercase()];
     if let Some(u) = usage {
@@ -1529,6 +1546,13 @@ impl Renderer {
                     self.write("\n");
                 }
                 eprintln!("{}", self.out.err_yellow(&text));
+            }
+            Event::AgentInput { kind, text, truncated, .. } => {
+                // anycon 自己写、交给了 agent 的文字：和别的说明一样走 stderr，不混进 agent 的输出
+                if !self.at_line_start {
+                    self.write("\n");
+                }
+                self.write_diagnostic(&self.out.err_dim(&agent_input_text(*kind, text, *truncated)));
             }
             Event::Error { code, message, recoverable, resets_at_ms, limit_scope } => {
                 if !self.at_line_start {
@@ -3446,6 +3470,50 @@ mod tests {
         assert_eq!(
             error_text("usage_limit", "hit\x1b[2K", true, Some(1_800_000_000_000), Some(LimitScope::Model)),
             "error: usage_limit: hit\\x1b[2K (resets 2027-01-15 08:00:00 UTC) (this limit is for one model; another model may still work)"
+        );
+    }
+
+    #[test]
+    fn text_anycon_gave_the_agent_is_shown_in_full_on_stderr_with_what_it_is() {
+        assert_eq!(
+            agent_input_text(
+                AgentInputKind::Attachments,
+                "[Attached files, saved in the working directory]\n- .anycon/attachments/s/a.pdf (application/pdf, 10 B)",
+                false
+            ),
+            "[anycon sent this to the agent: attachment paths added after the message]\n  [Attached files, saved in the working directory]\n  - .anycon/attachments/s/a.pdf (application/pdf, 10 B)"
+        );
+        // 截断的说出来；控制字符照常可见化，不能借这段文字改写终端
+        assert_eq!(
+            agent_input_text(AgentInputKind::PermissionReply, "timeout\x1b[2K", true),
+            "[anycon sent this to the agent: reply to the declined request, truncated]\n  timeout\\x1b[2K"
+        );
+        for (kind, what) in [
+            (AgentInputKind::Merged, "queued messages sent as one message"),
+            (AgentInputKind::InstructionsChanged, "notice that the additional instructions changed"),
+            (AgentInputKind::MirrorInstructions, "instructions for working on the linked project"),
+            (AgentInputKind::MirrorTools, "workspace tools given to the agent"),
+            (AgentInputKind::MirrorReviewer, "note for the agent's own reviewer of commands"),
+            (AgentInputKind::Unknown, "text added by anycon"),
+        ] {
+            assert_eq!(agent_input_text(kind, "x", false), format!("[anycon sent this to the agent: {what}]\n  x"));
+        }
+        // 和别的说明一样走 stderr：stdout 什么都不写
+        let (mut r, buf) = capturing(plain(), false);
+        let errs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        r.stderr_capture = Some(errs.clone());
+        r.event(&sev(Event::AgentInput {
+            kind: AgentInputKind::Merged,
+            text: "[2026-01-01 00:00:00 UTC] a\n---\n[2026-01-01 00:00:05 UTC] b".into(),
+            message_ids: vec!["m1".into(), "m2".into()],
+            request_id: None,
+            truncated: false,
+        }));
+        assert!(buf.lock().unwrap().is_empty());
+        assert_eq!(
+            *errs.lock().unwrap(),
+            vec!["[anycon sent this to the agent: queued messages sent as one message]\n  [2026-01-01 00:00:00 UTC] a\n  ---\n  [2026-01-01 00:00:05 UTC] b"
+                .to_string()]
         );
     }
 

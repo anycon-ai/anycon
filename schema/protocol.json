@@ -289,6 +289,52 @@
       ],
       "type": "object"
     },
+    "AgentInputKind": {
+      "description": "`Event::AgentInput` 的种类。之后可能多出新的值，客户端把不认识的按 `unknown` 显示原文。",
+      "oneOf": [
+        {
+          "enum": [
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "attachments",
+          "description": "附件的路径说明：接在消息文字之后，中间空一行（§ 7.10）。",
+          "type": "string"
+        },
+        {
+          "const": "merged",
+          "description": "几条排队的消息合成一条：`text` 是合并之后的全文（§ 7.5）。",
+          "type": "string"
+        },
+        {
+          "const": "permission_reply",
+          "description": "拒绝权限请求时交给 agent 的那句话（缺省措辞，或 daemon 自动拒绝的原因）。",
+          "type": "string"
+        },
+        {
+          "const": "instructions_changed",
+          "description": "会话的附加说明在对话开始之后变了，告诉 agent 的那条消息（Codex）。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_instructions",
+          "description": "镜像会话拉起 agent 时给它的说明全文（§ 29.4）。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_tools",
+          "description": "镜像会话给 agent 的工作区工具的说明（§ 29.6）。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_reviewer",
+          "description": "审查的镜像运行（§ 29.14）里给 agent 自己的自动模式分类器的环境说明。",
+          "type": "string"
+        }
+      ]
+    },
     "AgentIssue": {
       "properties": {
         "code": {
@@ -3200,6 +3246,45 @@
             "type",
             "message_id",
             "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "anycon 自己写的、已经交给 agent 的文字（docs/spec/daemon.md § 31，ADR-90）：用户没有打这些字，\n记进事件流，客户端据此显示 agent 实际收到的原文。事件流只追加：和用户消息有关的用 `message_ids`\n挂到那几条消息上，和权限请求有关的用 `request_id`，别的按顺序显示。旧 daemon 不发这个事件。",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/AgentInputKind"
+            },
+            "message_ids": {
+              "description": "`attachments`、`merged`：这段文字属于哪几条用户消息。",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "request_id": {
+              "description": "`permission_reply`：答复的是哪个权限请求。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "agent 收到的原文。超过事件的大小上限时截断，`truncated = true`。",
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "agent_input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "kind",
+            "text"
           ],
           "type": "object"
         },
@@ -7218,6 +7303,10 @@
             "object",
             "null"
           ]
+        },
+        "automatic": {
+          "description": "这次答复不是人做的：B 的 daemon 自动答复（超时、取消、不支持的请求），`message` 是它写的原因。A 上的 adapter 据此\n把交给 agent 的那句话报告回来（`agent_input`），B 记进会话历史。缺省 `false`；旧的 B 不发。",
+          "type": "boolean"
         },
         "message": {
           "description": "附给 agent 的说明。",

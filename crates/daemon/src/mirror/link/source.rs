@@ -796,7 +796,7 @@ mod tests {
             ToolGate::new(workspace, Mode::Default),
             SessionSettings::default(),
             ResumeHandle { agent_session_id: "run".into(), launch_args: json!(null) },
-            false,
+            Default::default(),
             "session".into(),
             Arc::new(NoAudit),
         );

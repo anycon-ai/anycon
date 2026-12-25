@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anycon_agent_api::{Adapter, AdapterError, AgentEvent, AgentHandle, PermissionDecision, ResumeHandle};
 use anycon_protocol::{
-    AttachmentRef, Event, FileChangeKind, PermissionKind, SessionSettings, ToolCategory, TurnDoneReason,
+    AgentInputKind, AttachmentRef, Event, FileChangeKind, PermissionKind, SessionSettings, ToolCategory, TurnDoneReason,
 };
 use common::*;
 use serde_json::{json, Value};
@@ -1103,6 +1103,17 @@ async fn opencode_mirror_launches_in_the_run_directory_and_loads_with_only_works
         assert_eq!(prompt.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
     let text = std::fs::read_to_string(&prompt).unwrap();
+    // 启动之后原样报告一次这份说明，daemon 记进会话历史
+    assert_eq!(
+        next_event(&mut handle).await,
+        AgentEvent::Event(Event::AgentInput {
+            kind: AgentInputKind::MirrorInstructions,
+            text: text.clone(),
+            message_ids: vec![],
+            request_id: None,
+            truncated: false,
+        })
+    );
     assert!(text.starts_with("The project is on another machine."));
     assert!(text.contains("workspace_*"));
     assert!(text.contains("If you need clarification, ask in your reply."));
@@ -1184,6 +1195,11 @@ async fn opencode_mirror_rejects_permissions_and_warns_without_local_tool_conten
     let h = fake_opencode();
     let mut handle = h.adapter.spawn(opencode_request(&h).await).await.unwrap();
     started(&mut handle).await;
+    // 启动之后先报告一次交给 agent 的说明，不算这一轮的事件
+    assert!(matches!(
+        next_event(&mut handle).await,
+        AgentEvent::Event(Event::AgentInput { kind: AgentInputKind::MirrorInstructions, .. })
+    ));
     let events = run_turn(&mut handle, "mirror-events").await;
     assert_eq!(turn_done(&events).0, TurnDoneReason::Completed);
     assert!(!events.iter().any(|event| matches!(event, AgentEvent::Permission(_))));

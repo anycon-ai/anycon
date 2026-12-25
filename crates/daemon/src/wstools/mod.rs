@@ -47,6 +47,16 @@ use serde_json::{json, Value};
 
 pub use shell::{detect_shell, ShellInfo, ShellKind};
 
+/// 把工具表写成一段文字：每个工具一段，依次是名字、用法说明、参数的 JSON Schema，段之间空一行。这三样就是 agent
+/// 收到的工具定义；镜像会话把这段文字记进会话历史，用户据此读到原文（docs/spec/daemon.md § 31）。
+pub fn describe(specs: &[ToolSpec]) -> String {
+    specs
+        .iter()
+        .map(|spec| format!("{}\n{}\nInput schema: {}", spec.name, spec.description, spec.input_schema))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// 一个工具给模型看的定义。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {

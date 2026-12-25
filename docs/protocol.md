@@ -409,7 +409,7 @@ daemon                      hub                        新客户端
 | `mirror.status` | B→A | `{}` → `{ name, enabled, paused, agents: [MirrorAgent], remaining_runs, remaining_turns, checks? }`（`checks { projects: [{ project, names, defined }], remaining, max }` 在 `[mirror] checks` 开着、检查范围不空时给：`defined` 是 `names` 里此刻有定义的，`remaining` 是今天还剩几次，不带命令行）：A 对这条连接开放了什么、还剩多少。`agents` 只列范围内能被镜像的；`MirrorAgent { id, label, version?, status, issue?: { code, message }, models, allow_custom_model }` 是专门的类型，带不了可执行文件路径、登录身份和修复命令 |
 | `mirror.spawn` | B→A | `{ run_id, agent, settings: { model?, thinking? }, context: { environment, claude_md?, agents_md?, system_prompt_append? }, tools: [{ name, description, input_schema, read_only }] }` → `{ resumed }`。`run_id` 是 B 生成的 UUID；A 见过它就续接，没见过就开新对话。`context` 和 `tools` 每次由 B 重新给。拒绝的 `data.reason`：`out_of_scope`、`no_capacity`、`budget`、`paused`、`source_off`、`agent_not_ready` |
 | `mirror.send` | B→A | `{ run_id, turn, message_id, text }` → `{}`：一条用户消息，开一轮。`turn` 是 B 分配的 `MirrorTurnId`（见下），A 在这一轮结束时原样带回 |
-| `mirror.respond` | B→A | `{ run_id, request_id, decision: { option_id?, message?, answers? } }` → `{}`：答复 agent 自己的提问。工作区工具的放行不经过 A |
+| `mirror.respond` | B→A | `{ run_id, request_id, decision: { option_id?, message?, answers?, automatic? } }` → `{}`：答复 agent 自己的提问。工作区工具的放行不经过 A。`automatic = true`：这个答复是 B 的 daemon 自己给的，不是人答的（缺省 `false`） |
 | `mirror.cancel` | B→A | `{ run_id, turn }` → `{}`：取消这一轮；已经结束的一轮是空操作 |
 | `mirror.set_settings` | B→A | `{ run_id, settings }` → `{ restart_required }` |
 | `mirror.shutdown` | B→A | `{ run_id }` → `{}`：关掉进程，运行记录留着供续接 |
@@ -528,6 +528,7 @@ Event =
   | { type: "activity",         state: none | retrying | compacting, attempt?, max_attempts?, delay_ms?, reason? }  // turn 进行中的临时状态；见下
   | { type: "rewind",           message_id, to_seq, turn_seq?, scope, message_count }
   | { type: "message_delivery", message_id, state: uncertain }   // 这条用户消息可能没有送达；见下
+  | { type: "agent_input",      kind, text, message_ids?, request_id?, truncated? }   // anycon 写的、交给了 agent 的文字的原文；见下
 ```
 
 `tool_call.category` 取 `shell | file_edit | file_read | search | web | subagent | mcp | other`，各 agent 工具名到 category 的映射见 [spec/daemon.md § 8](spec/daemon.md#8-事件翻译)。adapter 的职责就是把各 agent 的原生事件翻译成这个集合。
@@ -542,6 +543,14 @@ Event =
 - `usage { total_tokens?, tool_calls?, duration_ms? }` 是整个任务的用量；`last_tool` 是最近一次调用的工具名；`summary` 是 agent 给的进度 / 结果摘要。
 - `phases[] { index, title }` 和 `agents[]` 只有 workflow 才有。`agents[]` 的每项：`index`、`label`、`state`（`queued` / `running` / `done` / `failed` / `skipped`）、`phase_index?`、`model?`、`tokens?`、`tool_calls?`、`duration_ms?`、`last_tool?`、`error?`、`attempt?`（第几次尝试）、`cached?`（结果来自缓存）。
 - daemon 对同一个任务的快照节流（至多每秒一条，状态变化不受节流）；agent 进程退出时还没收尾的任务各补一条 `cancelled`（[spec/daemon.md § 8.3](spec/daemon.md#83-task--notice--activity)）。快照的大小上限见 [spec/daemon.md § 8.2](spec/daemon.md#82-事件大小上限)。
+
+**`agent_input`：anycon 写的、交给了 agent 的文字。** 用户消息之外，anycon 自己拼出来、进了 agent 输入的文字，交出去之后原样记一条，用户据此读到 agent 实际收到的那一份（[ADR-90](decisions.md#adr-90-anycon-不往会话里悄悄加提示词)；每一种的原文和条件登记在 [spec/daemon.md § 31](spec/daemon.md#31-anycon-写给-agent-的文字)）。
+
+- `kind`：`attachments`（落到工作目录的附件的路径清单，接在消息文字后面）、`merged`（几条排队的消息合成一条之后的全文，带时间和分隔）、`permission_reply`（拒绝一个权限请求时带给 agent 的话，用户自己没写理由时才有）、`instructions_changed`（Codex：会话的附加说明变了的那条通知）、`mirror_instructions`（镜像会话的说明）、`mirror_tools`（镜像会话的工作区工具的名字、说明和输入 schema）、`mirror_reviewer`（镜像会话 `auto` 模式下给 agent 自己的审查器的说明）。以后会加新的种类：不认识的 `kind` 照样显示 `text`。
+- `text` 是原文。超过 64 KiB 时只有开头，末尾是 `…`，并带 `truncated: true`。
+- `message_ids`：这段文字属于哪几条用户消息（`attachments`、`merged`）；`request_id`：属于哪个权限请求（`permission_reply`；镜像会话里有的请求不进历史，这时对不上）。
+- 它不是 agent 的输出：不算 turn 的内容，不触发通知。镜像会话里 `mirror_instructions`、`mirror_reviewer`、`instructions_changed`、`permission_reply` 是 agent 所在的节点报告的，项目所在的节点核实不了。
+- 旧节点不发这个事件；旧客户端把它当不认识的事件略过。
 
 **`notice`：给用户的提示。** 不是错误，不影响 turn，也不触发推送通知。客户端认识 `code` 时用自己的文案（可本地化），`message` 作为补充原文；不认识的 `code` 按 `level` 显示 `message`。`message` 是 agent 给的原文（通常是英文），可以是空串；`command_output` 的 `message` 是本地命令的输出，可能多行。`code` 的稳定取值：
 

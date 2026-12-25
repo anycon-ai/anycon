@@ -821,6 +821,7 @@
       "loading": "Reading the rules…",
       "none": "No active rules.",
       "count": "Active rules added to the system prompt: {{count}}",
+      "flowNote": "Every session an agent step of this flow starts gets them, except for agents that take no system prompt.",
       "unsupported": "{{agent}} does not receive rules: it has no system prompt to add them to."
     },
     "action": "Let an agent handle it",
@@ -1953,6 +1954,19 @@
     "attachmentLost_other": "{{count}} attachments could not be restored. Add them again.",
     "attachmentInUse": "These attachments already belong to another session (for example one that was just created while the connection dropped). Edit the message and add the attachments again.",
     "attachmentsTooLarge": "The attachments on this message add up to more than the node accepts. Edit the message and remove some."
+  },
+  "agentInput": {
+    "attachments": "anycon added the attachment paths after this message",
+    "merged": "These {{n}} messages went to the agent as one message",
+    "mergedSome": "Several messages went to the agent as one message",
+    "permissionReply": "anycon told the agent:",
+    "instructionsChanged": "anycon told the agent that the additional instructions changed",
+    "mirrorInstructions": "Instructions anycon gave the mirrored agent",
+    "mirrorTools": "Workspace tools anycon gave the mirrored agent",
+    "mirrorReviewer": "Note anycon gave the mirrored agent's command reviewer",
+    "other": "Text anycon added for the agent",
+    "exact": "The exact text the agent received:",
+    "truncated": "The text is too long to show in full. This is the beginning."
   },
   "thinking": {
     "running": "Thinking…",

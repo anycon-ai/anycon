@@ -85,8 +85,14 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
         {message}
       </p>
     ) : null
+    // 没写理由就拒绝、或者 daemon 自动拒绝时，agent 收到的那句话是 anycon 写的：原文跟在下面
+    const reply = block.agentReply ? (
+      <p className="mt-1 border-l-2 border-border pl-3 text-xs text-fg-subtle [overflow-wrap:anywhere]" data-testid="permission-agent-reply">
+        {t('agentInput.permissionReply')} <span className="whitespace-pre-wrap text-fg-muted">{block.agentReply.text}</span>
+      </p>
+    ) : null
     return (
-      <ResolvedLine block={block} testState="resolved" extra={{ 'data-option': block.resolved.optionId ?? '', 'data-by': auto ? 'daemon' : undefined }} below={qa || note ? <>{qa}{note}</> : undefined}>
+      <ResolvedLine block={block} testState="resolved" extra={{ 'data-option': block.resolved.optionId ?? '', 'data-by': auto ? 'daemon' : undefined }} below={qa || note || reply ? <>{qa}{note}{reply}</> : undefined}>
         {block.title} — {text}
         {opt && block.kind !== 'question' ? ` (${opt.label})` : null}
       </ResolvedLine>

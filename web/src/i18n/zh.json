@@ -809,6 +809,7 @@
       "loading": "正在读取规则…",
       "none": "没有生效的规则。",
       "count": "会写进系统提示的生效规则：{{count}} 条",
+      "flowNote": "流程里每个 agent 步骤开出的会话都会带上，收不到系统提示的 agent 除外。",
       "unsupported": "{{agent}} 收不到规则：它没有可以放规则的系统提示。"
     },
     "action": "让 agent 处理",
@@ -1928,6 +1929,19 @@
     "attachmentLost_other": "有 {{count}} 个附件没能恢复，请重新添加。",
     "attachmentInUse": "这些附件已经属于另一个会话（比如连接断开时刚建好的那个）。点「编辑」重新添加附件。",
     "attachmentsTooLarge": "这条消息的附件加起来超过了节点接受的大小。点「编辑」去掉几个。"
+  },
+  "agentInput": {
+    "attachments": "anycon 在这条消息后面加了附件的路径",
+    "merged": "这 {{n}} 条消息合成一条发给了 agent",
+    "mergedSome": "几条消息合成一条发给了 agent",
+    "permissionReply": "anycon 告诉 agent：",
+    "instructionsChanged": "anycon 把附加说明的改动告诉了 agent",
+    "mirrorInstructions": "anycon 给镜像 agent 的说明",
+    "mirrorTools": "anycon 给镜像 agent 的工作区工具",
+    "mirrorReviewer": "anycon 给镜像 agent 的命令审查器的说明",
+    "other": "anycon 加给 agent 的文字",
+    "exact": "agent 收到的原文：",
+    "truncated": "原文太长，这里只有开头。"
   },
   "thinking": {
     "running": "思考中…",

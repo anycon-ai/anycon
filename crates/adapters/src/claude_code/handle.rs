@@ -27,7 +27,7 @@ use anycon_agent_api::{
     AdapterConfig, AdapterError, AgentEvent, AgentHandle, PermissionDecision, Result, ResumeHandle, SettingsApply,
     SpawnRequest, TaskReply, UserInput,
 };
-use anycon_protocol::{AgentInfo, Event, SessionSettings, SessionTaskOutputResult};
+use anycon_protocol::{AgentInfo, AgentInputKind, Event, SessionSettings, SessionTaskOutputResult};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -185,6 +185,7 @@ impl ClaudeHandle {
                 translator.set_review(review.clone());
             }
         }
+        let mirror_prompt = prompt.as_ref().map(|prompt| prompt.text().to_string());
         let (busy, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             translator: Mutex::new(translator),
@@ -202,6 +203,20 @@ impl ClaudeHandle {
         // 我们自己生成 / 指定了会话 id，所以不用等 `system/init`（CLI 要等到第一条用户消息才发它）。
         if req.fork_from.is_none() && !rewinding {
             let _ = queue.send(AgentEvent::Started { resume });
+        }
+        // 镜像运行：这一代进程的系统提示里带着这段说明，把原文报告给 daemon
+        if let Some(text) = mirror_prompt {
+            let _ = queue.send(AgentEvent::Event(crate::common::workspace::instructions_event(text)));
+        }
+        // 审查的镜像运行：给自动模式分类器的那句环境说明也是 anycon 写的
+        if req.workspace.as_ref().is_some_and(|workspace| workspace.review.is_some()) {
+            let _ = queue.send(AgentEvent::Event(Event::AgentInput {
+                kind: AgentInputKind::MirrorReviewer,
+                text: workspace::REVIEW_ENVIRONMENT.to_string(),
+                message_ids: Vec::new(),
+                request_id: None,
+                truncated: false,
+            }));
         }
         let events_tx = queue.downgrade();
         tokio::spawn(forward_events(queued, tx));
@@ -414,6 +429,18 @@ fn dispatch(shared: &Shared, child: &JsonlChild, tx: &mpsc::UnboundedSender<Agen
         Out::Reply(line) => {
             child.send_json(&line);
         }
+        // translator 自己拒绝的请求：拒绝的话写给 CLI 之后，把原文报告出去
+        Out::Denied { line, request_id, text } => {
+            if child.send_json(&line) {
+                let _ = tx.send(AgentEvent::Event(Event::AgentInput {
+                    kind: AgentInputKind::PermissionReply,
+                    text: text.to_string(),
+                    message_ids: Vec::new(),
+                    request_id: Some(request_id),
+                    truncated: false,
+                }));
+            }
+        }
         Out::Unsupported { request_id, subtype } => {
             tracing::debug!(%subtype, "claude: replying with an error to an unsupported control_request");
             child.send_json(&permissions::control_error(
@@ -606,8 +633,25 @@ impl AgentHandle for ClaudeHandle {
                 }
             },
         };
+        // 拒绝时带给 agent 的那句话：用户自己写的已经在 `permission_resolved.message` 里；缺省措辞和 daemon 自动拒绝的原因
+        // 是 anycon 写的，送出之后报告原文（docs/spec/daemon.md § 31）
+        let written_by_user =
+            decision.by_device.is_some() && decision.message.as_deref().is_some_and(|m| !m.trim().is_empty());
+        let reply_text = (inner.get("behavior").and_then(Value::as_str) == Some("deny") && !written_by_user)
+            .then(|| inner.get("message").and_then(Value::as_str).map(str::to_string))
+            .flatten();
         if !self.child.send_json(&permissions::control_response(request_id, inner)) {
             return Err(AdapterError::Exited("claude is not running".into()));
+        }
+        if let (Some(text), Some(tx)) = (reply_text, self.events_tx.upgrade()) {
+            let ev = Event::AgentInput {
+                kind: AgentInputKind::PermissionReply,
+                text,
+                message_ids: Vec::new(),
+                request_id: Some(request_id.to_string()),
+                truncated: false,
+            };
+            let _ = tx.send(AgentEvent::Event(ev));
         }
         if let (Some(message), Some(tx)) = (problem, self.events_tx.upgrade()) {
             let ev = Event::Error {

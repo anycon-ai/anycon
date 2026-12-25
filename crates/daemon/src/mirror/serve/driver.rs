@@ -460,16 +460,7 @@ impl Driver {
         if p.decision.option_id.as_ref().is_some_and(|id| !options.contains(id)) {
             return Err(super::invalid_field("decision.option_id"));
         }
-        operate(handle.respond_permission(
-            &p.request_id,
-            PermissionDecision {
-                by_device: Some(self.requester.clone()),
-                option_id: p.decision.option_id,
-                message: p.decision.message,
-                answers: p.decision.answers,
-            },
-        ))
-        .await?;
+        operate(handle.respond_permission(&p.request_id, permission_decision(&self.requester, p.decision))).await?;
         self.questions.remove(&p.request_id);
         Ok(())
     }
@@ -652,6 +643,17 @@ async fn wait_offline(calls: &Calls, idle_since: Option<Instant>, limit: Duratio
     }
 }
 
+/// 线上的答复 → 交给 adapter 的答复。目标节点自动答复的（`automatic`）不算人的答复，没有答复设备：adapter 据此把它带的
+/// 原因当作 anycon 写的文字，交给 agent 之后报告回去（docs/spec/daemon.md § 31）。
+fn permission_decision(requester: &str, decision: anycon_protocol::MirrorDecision) -> PermissionDecision {
+    PermissionDecision {
+        by_device: (!decision.automatic).then(|| requester.to_string()),
+        option_id: decision.option_id,
+        message: decision.message,
+        answers: decision.answers,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,6 +661,23 @@ mod tests {
     use crate::testutil::{TestClient, TestDaemon};
     use anycon_agent_api::SettingsApply;
     use anycon_protocol::{methods, Event, MirrorEventNotice};
+
+    #[test]
+    fn an_automatic_answer_from_the_target_has_no_answering_device() {
+        let wire = |automatic| anycon_protocol::MirrorDecision {
+            option_id: Some("deny".into()),
+            message: Some("timeout".into()),
+            answers: None,
+            automatic,
+        };
+        let by_person = permission_decision("device-b", wire(false));
+        assert_eq!(by_person.by_device.as_deref(), Some("device-b"));
+        let automatic = permission_decision("device-b", wire(true));
+        assert_eq!(automatic.by_device, None);
+        for decision in [by_person, automatic] {
+            assert_eq!((decision.option_id.as_deref(), decision.message.as_deref()), (Some("deny"), Some("timeout")));
+        }
+    }
 
     struct Handle {
         events: mpsc::Receiver<AgentEvent>,

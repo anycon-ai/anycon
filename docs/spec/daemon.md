@@ -541,7 +541,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - 每次 `send` 开一个 turn，`turn_id` 单调递增，事件 `turn_start { turn_id, message_id }`
 - **agent 自己开的 turn**：Claude Code 的后台任务结束后，CLI 不等用户消息、自己再跑一轮处理结果（没有 turn 时出现的 `system/init`）。adapter 发 `AgentEvent::TurnStarted`，daemon 开一个 `turn_start { turn_id, message_id: "" }` 的 turn（空串 = 没有对应的用户消息），状态 `running`，照常以 adapter 的 `turn_done` 结束、计入用量；它不占并发名额（§ 7.2，进程已经在跑，daemon 拦不住）。期间到达的消息和普通 turn 一样入队，这一轮结束后作为下一个 turn 发出；可以 `session.cancel`。daemon 已经有 turn 时收到 `TurnStarted` 直接忽略；已归档的会话（归档不一定收进程，后台任务可能还在跑）也不开，这一轮的事件记在 turn 之外
 - 竞态：daemon 发出 `send` 时 CLI 恰好自己开始了一轮（`TurnStarted` 还在通道里没被读到）。这时写进 stdin 的话，CLI 会把消息排到这一轮之后，先到的是这一轮的 `result`，会被当成用户 turn 的结束。所以 adapter 把消息**暂存**，这一轮的 `result` 之后再写进去，不为这一轮发 `turn_done`，两轮合成一个用户 turn（事件、用量都归它）。暂存期间取消的，消息不再写，以 `cancelled` 收尾
-- 积压消息合并规则见 [protocol.md § 7.3](../protocol.md#73-daemon-侧突发消息合并)
+- 积压消息合并规则见 [protocol.md § 7.3](../protocol.md#73-daemon-侧突发消息合并)。几条合成一条时，合并之后的全文在交给 agent 之后记一条 `agent_input { kind: merged }`（§ 31.4）：历史里的 `user_message` 是每条的原文，agent 收到的是带时间和分隔的那一份
 - 带附件的积压合并时按顺序收消息，附件累计超过 20 个或 20 MiB 就停（第一条总是收），剩下的留在队列里，本 turn 结束后作为下一个 turn 发出，并立刻发 `status { queued_messages }`（§ 7.10）。合并后的文字末尾只有一段附件清单，列出这一轮所有要落到工作目录的文件（按消息顺序）；agent 原生收的附件照旧拼进 `UserInput.attachments`
 - turn 进行中收到的 `send`：`capabilities.interject` 为 true 且当前可插话时直接送入（`UserInput.interject = true`）。其余消息入队，turn 结束后作为下一 turn 发出，事件 `status { state: running, queued_messages: n }` 让客户端显示「1 条待发送」
 - **消息送达**（ADR-50）：daemon 接受的用户消息最终必须满足一项：agent 已确认读到、仍在可继续派发的队列里、已在事件日志中记下 `message_delivery` 标记。普通开轮消息（含合并的积压消息）以该轮的实际响应或 adapter 报告的正常完成确认，单纯进程启动或退出不构成确认。agent 自己开的 turn 和用户 turn 合并时，合并的输出只能在 adapter 报告正常完成后确认送达。
@@ -702,7 +702,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
   - .anycon/attachments/<session_id>/report.pdf (application/pdf, 120.0 KiB)
   ```
 
-  （英文，给 agent 看；路径相对工作目录，永远用 `/`；大小是 B / KiB / MiB，一位小数；消息没有文字时没有开头的空行。合并后的一轮只有一段，列出这一轮所有落盘的文件。）事件流里的 `user_message` 是用户原文和附件元数据，不含这段文字。**工作目录**：scratch 会话是 `.scratch/<id>`，项目会话是项目目录，worktree 会话是 worktree 目录（项目目录加 `SessionWorktree.path`）。
+  （英文，给 agent 看；路径相对工作目录，永远用 `/`；大小是 B / KiB / MiB，一位小数；消息没有文字时没有开头的空行。合并后的一轮只有一段，列出这一轮所有落盘的文件。）事件流里的 `user_message` 是用户原文和附件元数据，不含这段文字；它交给 agent 之后另记一条 `agent_input { kind: attachments }`（§ 31.4）。**工作目录**：scratch 会话是 `.scratch/<id>`，项目会话是项目目录，worktree 会话是 worktree 目录（项目目录加 `SessionWorktree.path`）。
   - **时机**：复制在 driver 里、送进 adapter 之前做（不在会话锁里，也不是 `session.send` 被接受的那一刻）：开 turn 时目录已经过 ADR-33 / ADR-34 的复核，worktree 会话第一条消息的 worktree 也已经建好；插话在送进当前 turn 之前复制。工作目录解析不了（项目不见了、worktree 不是 `active` / `kept`）时不插话，消息入队等下一个 turn
   - **目录**：`.anycon`、`attachments`、`<session_id>` 必须是真目录（符号链接 / 文件 → 失败）；不存在的建出来，`attachments` 和 `<session_id>` 是 0700（Windows 上是受保护的 DACL），`.anycon` 按平时的权限；两个会话同时建同一个项目的 `.anycon` 不冲突（已存在的真目录照用）。**unix**：相对目录 fd 逐级打开，没有「先检查、再按路径打开」的窗口——从边界目录（项目目录；scratch 会话是工作目录自己，`PlaceJob` 里的 `WorkDir.boundary`）起，经过 `cwd` 相对边界的那几段（worktree 目录），再到这三级，每一级 `openat(O_DIRECTORY | O_NOFOLLOW)`，缺的一级 `mkdirat` 之后再用 `O_NOFOLLOW` 打开（`fsopen::open_dir_chain`）。某一级在被打开之前被换成链接：`O_NOFOLLOW` 让这一级失败；拿到 fd 之后再换：文件仍落在 fd 指的那个目录里，不会写到链接指向的地方。**Windows**：没有相对句柄创建文件的有文档的办法，仍是 `worktree::ensure_real_dirs`（逐级 `lstat`）之后按路径建，检查和创建之间有一个很短的窗口（agent 恰好在这一刻把某一级换成指向别处的链接，文件会建到那里；不覆盖已有文件），是已知残余（ADR-44「威胁模型」）
   - **文件**：`create_new_file_at`（unix：`openat(目录 fd, 名字, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)`；Windows：`create_new`）创建，复制后核对字节数；重名依次试 `<主名> (2).<扩展名>`、`(3)`…（至多 1000，名字总长不超过 255 字节）；文件名里的 `.` / `..` 换成 `file`，Windows 上再把 `< > : " | ? *` 换成 `_`、去掉结尾的 `.` 和空格、给 `CON` / `NUL` / `COM1` 这类保留名加 `_` 前缀。同一个 blob 再次落盘（插话没送进去后退回队列、两条消息引用同一个 blob）沿用已有的文件（内存里记着 blob → 路径；文件还在且大小对得上才沿用）
@@ -744,6 +744,7 @@ task              { id, kind, tool_id?, title, status, usage?, last_tool?, summa
 notice            { code, level, message, model_from?, model_to?, resets_at_ms? }                          // 给用户的提示，不是错误；§ 8.3
 activity          { state: none | retrying | compacting, attempt?, max_attempts?, delay_ms?, reason? }     // turn 进行中的临时状态；§ 8.3
 message_delivery  { message_id, state: uncertain }                                                         // 这条用户消息可能没有送达；daemon 生成，§ 7.5
+agent_input       { kind, text, message_ids?, request_id?, truncated? }                                    // anycon 写的、交给了 agent 的文字的原文；§ 31.4
 ```
 
 `detail` 让客户端不用认识每个 agent 的工具参数名就能画出像样的块：
@@ -786,6 +787,7 @@ daemon 在**写库和发送之前**限制单个事件的体积，存储和发送
 | `task` 的 `agents`、`phases` | 各 500 项 | 多出的丢掉。`agents` 先保住 `running` / `failed` 的（用户最想看的），空位再按原顺序补其它的，留下来的仍按原顺序排；`phases` 留前 500 项 |
 | `task` 的 `title`、`last_tool`、`agents[].label`、`agents[].last_tool`、`phases[].title` | 200 字符 | 截成 200 个字符，最后一个是 `…` |
 | `task` 的 `summary`、`agents[].error` | 4 KiB | 在字符边界截断，末尾补 `…`，结果不超过 4 KiB |
+| `agent_input.text` | 64 KiB | 只留开头：在字符边界截断，末尾补 `…`，结果不超过 64 KiB，并带 `truncated = true`（§ 31.4） |
 | `notice.message` | 64 KiB | 同 `tool_result.output`：保留前 48 KiB 和后 16 KiB，中间放 `\n…[truncated N bytes]\n`（`/context` 之类的本地命令输出可能很长） |
 
 旧数据库里已存的超大事件在读出时同样会被截。其余可能很大的字段（`unified_diff`、`text_delta` 合并后的长文本）不截断，由传输层分片兜底；一页历史的总字节数另受 § 7.9 约束。
@@ -905,6 +907,7 @@ ACP 的 options 是 agent 定义的，可能只有两项或有四项，客户端
 - 重复答复返回 `already_resolved`；两个客户端同一毫秒答复，先到的赢
 - `permission.list { session_id? }` 返回所有未决请求，客户端重连后先拉一次再渲染，不依赖事件重放
 - `permissions.request_timeout` 到期自动 deny，message = "timeout"
+- Claude Code 的拒绝带一句话给 agent。用户写了理由就是那段理由（`permission_resolved.message`）；没写时是 adapter 的缺省措辞，daemon 自动拒绝时是原因。后两种是 anycon 写的，答复写给 agent 之后记一条 `agent_input { kind: permission_reply, request_id }`（§ 31.3）。别的 agent 的答复不带文字
 - 会话被取消时，未决请求自动 deny
 - agent 自己撤回了未决请求（adapter 的 `AgentEvent::PermissionWithdrawn`：Claude Code 的 `control_cancel_request`，比如 MCP 工具超时撤回它的 elicitation；Codex 的 `serverRequest/resolved`），daemon 同样自动 deny（message = "withdrawn by the agent"，adapter 那边是 no-op）并广播 `permission_resolved { by_device: "daemon" }`，客户端撤下卡片；之后的答复得到 `already_resolved`
 - 本机 CLI `anycon attach` 也是一个答复来源
@@ -3000,7 +3003,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
   - `settings` 只有模型和思考等级；`context` 是 B 给的环境说明、项目说明和系统提示追加（§ 29.5）；`tools` 是工作区工具的名字、说明、参数 schema 和是否只读（§ 29.6）。工具表由 B 给，A 原样交给 agent，所以 B 升级工具不用等 A 升级。
   - `run_id` 在 `mirror_runs` 里已有 → 续接它记下的 `resume`；没有 → 新对话，记一行。
   - 拒绝：`out_of_scope`（agent 或模型不在范围里）、`no_capacity`、`budget`、`paused`、`source_off`、`agent_not_ready`。名额给人留 `sessions.max_concurrent` 里的一个。
-- **`mirror.send { run_id, turn, message_id, text }`**：一条用户消息，接受时算进 `daily_turns`；`turn` 是 B 给这一轮的编号（§ 29.8「轮次的身份」）。`mirror.respond { run_id, request_id, decision }` 答复经事件流来的权限请求；第一步只有 agent 自己的提问会走到这里，工作区工具的放行不经过 A。`mirror.cancel`、`mirror.set_settings`（返回是否要重启进程）同 adapter 的对应操作。
+- **`mirror.send { run_id, turn, message_id, text }`**：一条用户消息，接受时算进 `daily_turns`；`turn` 是 B 给这一轮的编号（§ 29.8「轮次的身份」）。`mirror.respond { run_id, request_id, decision }` 答复经事件流来的权限请求；第一步只有 agent 自己的提问会走到这里，工作区工具的放行不经过 A。`decision.automatic = true` 表示这个答复是 B 的 daemon 自己给的（超时、取消、B 替它拒绝），带的原因不是人写的；A 上的 adapter 把它交给 agent 之后，把原文作为 `agent_input` 报告回来（§ 31.4）。缺省 `false`，旧的 B 不发，旧的 A 不认识、忽略。`mirror.cancel`、`mirror.set_settings`（返回是否要重启进程）同 adapter 的对应操作。
 - **`mirror.shutdown { run_id }`** 关掉进程，运行记录留着供续接。**`mirror.forget { run_id }`** 删掉运行记录和它的空目录。
 - 连接断开超过 10 分钟、又没有 turn 在跑的运行，A 自己关掉进程；之后照常续接。
 - **运行不是 A 上的会话**：不进会话表，不出现在 `session.*` 里，不占会话调度器的名额。名额单独数：每台镜像设备活着的运行数不超过范围的 `max_runs`，所有镜像设备的运行数之和不超过 `sessions.max_concurrent - 1`。
@@ -3397,7 +3400,7 @@ OpenCode 1.x 在工具调用返回之后还会发一条 `notifications/cancelled
   - adapter 用 `AgentEvent::Disconnected` 告诉会话层「不是出错」，并说明是哪一种：离线（提示 `agent_disconnected`，下一条消息续接）或不可用（`agent_unavailable`：B 关了 `[mirror] target`、A 吊销或拒绝了这台镜像设备，要等重新可用）。客户端按提示的 `code` 判断能不能续接，不看 `message` 的原文。别的 adapter 不发它。
 - **运行属于别的设备**：`mirror.spawn` 续接一个 `run_id` 时，A 回 `forbidden`、`data.reason = "mirror_device"`，意思是这个运行是 A 上另一台镜像设备建的——常见的情形是 B 的镜像设备被某个 A 吊销后，B 用新的身份重新连上了另一个 A，而那个 A 还留着旧身份建的运行。这不是「连接没了」，不把连接标成被拒。B 换一个新的 `run_id` 拉起一个新对话，会话里发一条可恢复的 `error { agent_context_reset }`（同本机 agent 续接不上时的做法，§ 7），这条消息照常发出去。只有 `mirror.status` 回 `mirror_device`、或者任何方法回 `not_paired`，才表示 A 不认这台设备，连接标成被拒（`link_revoked`）。A 在拉起时再次核对设备、发现已被吊销的，回 `not_paired`，和分发时的核对一致。
 - **续接句柄是 B 自己的**：会话里存的续接信息只有 `run_id`，由 B 的句柄在起来时自己给会话。A 发来的「已启动」、续接句柄更新、回退点一律丢掉。
-- **A 发来的事件按允许表过滤**：文字和思考、agent 自己的提问、标题、后台任务数、和工作区无关的工具事件（子 agent 等）放行。读、写、搜、命令这四类的工具事件和 `file_changed` 只能由 B 的工具门生成，A 发来的丢掉；A 的事件也不能用工具门已经用过的调用 id。A 发来的不是提问的权限请求（计划、模式切换）B 立刻替它拒绝。
+- **A 发来的事件按允许表过滤**：文字和思考、agent 自己的提问、标题、后台任务数、和工作区无关的工具事件（子 agent 等）放行。A 上的 adapter 报告的「交给了 agent 的文字」（`agent_input` 的 `mirror_instructions`、`mirror_reviewer`、`instructions_changed`、`permission_reply`，§ 31.4）放行，别的种类丢掉：合并的消息、附件清单和工具说明由 B 自己记。读、写、搜、命令这四类的工具事件和 `file_changed` 只能由 B 的工具门生成，A 发来的丢掉；A 的事件也不能用工具门已经用过的调用 id。A 发来的不是提问的权限请求（计划、模式切换）B 立刻替它拒绝。
 - **轮次的身份**：
   - B 发消息开的一轮，编号由 B 给：每个句柄一个随机的连接代，加句柄内递增的序号。`mirror.send` 和 `mirror.cancel` 带着它，A 的「这一轮结束」原样带回，对不上的丢掉。所以上一次连接里迟到或重放的结束，不会结束续接之后的新一轮。
   - A 自己开的一轮（后台任务结束后 agent 自己再跑一轮）用 A 给的另一种标记，和 B 给的编号是两个名字空间。B 空闲时收到就照常开一轮；B 自己的一轮在跑时收到，内容并进当前这一轮，它的结束不影响当前这一轮。
@@ -5021,51 +5024,71 @@ FlowExec {
 
 规矩见 [ADR-90](../decisions.md#adr-90-anycon-不往会话里悄悄加提示词)：anycon 自己写的、会进入 agent 模型输入的文字，要**看得见**（用户能在会话历史、发起之前的预览或会话信息里读到一字不差的原文）并且**有来由**（用户写的、逐条确认过的，或者来自一个写明会带上它的动作或选项）。这一节是现状的登记：加一处新的，或者改已有的原文，同时改这里。
 
+进了 agent 的输入、又不在用户消息和会话设置里的那几类文字，用会话事件 `agent_input` 记进会话历史（§ 31.4）。
+
 ### 31.1 手动开的会话
 
-用户从 Web、CLI 或 SDK 直接开的会话（不是镜像，缺省配置）：agent 收到的就是用户打的字，没有 anycon 加的系统提示、规则或说明。下面几种情况例外，都是转述（§ 31.3），不是指令：消息带了 agent 不原生收的附件；两条以上的消息在排队时被合成一条；用户拒绝、取消了 agent 的权限请求。另外两种来自用户自己的动作（§ 31.2）：点了 Web 的快捷操作；在 Codex 会话中途改了 `system_prompt_append`（Web 和 CLI 没有改它的地方，SDK 可以）。
+用户从 Web、CLI 或 SDK 直接开的会话（不是镜像，缺省配置）：agent 收到的就是用户打的字，没有 anycon 加的系统提示、规则或说明。下面几种情况例外，都是转述（§ 31.3），不是指令，agent 收到的那一份记在会话历史里：消息带了 agent 不原生收的附件；两条以上的消息在排队时被合成一条；用户拒绝、取消了 agent 的权限请求。另外两种来自用户自己的动作（§ 31.2）：点了 Web 的快捷操作；在 Codex 会话中途改了 `system_prompt_append`（Web 和 CLI 没有改它的地方，SDK 可以）。
 
 ### 31.2 指令
 
 | 文字 | 什么时候加 | 原文在哪里看 |
 |---|---|---|
-| 生效的规则：固定的一句开头，接着每条规则一行（§ 23.5），放在系统提示的追加里 | `todo.dispatch` 开出的会话和流程的 `agent` 步骤：总是带（agent 收系统提示时）。手动开的会话：只在 `rules.inject_manual_sessions = true` 时，缺省关。规则是人写的或人确认过的 | 会话信息里看得到这个会话带的规则全文；手动派发的对话框在发出之前显示全文（`todo.dispatch_preview` 的 `rules_text`）。流程的开始表单不显示 |
+| 生效的规则：固定的一句开头，接着每条规则一行（§ 23.5），放在系统提示的追加里 | `todo.dispatch` 开出的会话和流程的 `agent` 步骤：总是带（agent 收系统提示时）。手动开的会话：只在 `rules.inject_manual_sessions = true` 时，缺省关。规则是人写的或人确认过的 | 会话信息里看得到这个会话带的规则全文。手动派发的对话框在发出之前显示全文（`todo.dispatch_preview` 的 `rules_text`），选了流程时同样显示。流程的每个 `agent` 步骤在它的会话开出来时取当时生效的规则：运行期间规则改了，后面的步骤带的是改过之后的，以那个会话的会话信息为准。`anycon flow run` 开始之前不显示；生效的规则用 `anycon rule ls`、`anycon rule show` 看 |
 | 派发的第一条消息（§ 22.4）：标题、正文、之前各次的报告、跨次状态的用法说明、收尾报告的要求、「不 push、不开 PR」的一行 | `todo.dispatch` 每一次。收尾报告的要求每次都有，没有开关；「不 push」那一行跟着 `no_push`；用法说明跟着模板的 `keep_state` / `state_hint_off` | 会话历史里的第一条用户消息；手动派发之前可以预览（Web 的对话框、`anycon todo run --dry-run`），一字不差。Twin 的派发没有人预览，只在历史里 |
 | Twin 的说明（`Twin note (written by the twin):` 和后面的文字），接在派发的第一条消息末尾 | Twin 派发时给了说明才有（§ 26.4）。文字是判断后端的模型写的，不是用户写的 | 会话历史里的第一条用户消息 |
 | 流程的步骤消息（§ 30.8）：这一步的提示（流程里人写的，或内置模板自带的），加上 daemon 写的固定段落（总目标、当前条目、上游输出的标签、改动留不留、「不 push」、输出块的格式要求） | 流程的每次 `agent` 执行 | 会话历史里的用户消息。开始运行之前不预览组装好的消息；步骤的提示在流程的定义里（编辑器、`anycon flow export`） |
 | 流程替运行发的后续消息：输出块不合格时的补要、限额暂停之后的 `Continue the task from where you stopped.`、镜像 agent 断开之后的续做、解决合并冲突的消息（§ 30.8、§ 30.16、§ 30.21） | 运行走到相应的情况时 | 会话历史里的用户消息 |
 | Web 的快捷操作（提交、开 PR、解决冲突、验收页的「推送并开 PR」）：一条写好的消息，用界面的语言 | 用户点了那个按钮 | 发出之后在会话历史里；点之前不显示消息的原文 |
-| 镜像会话的说明（§ 29.4）：一段固定的话（项目在另一台机器上，只用工作区工具），各 agent 的补充，daemon 写的环境（系统、工作目录、shell、分支），项目的说明文件；以及七个工作区工具的说明（§ 29.6） | 镜像会话，每次拉起 agent | **界面上看不到**（缺口，§ 31.4）。原文在 `crates/adapters/src/common/workspace.rs`、各 adapter 的 `workspace.rs` 和 `crates/daemon/src/wstools/` |
-| Codex 的说明变更通知：一条 developer 消息，`The user changed this conversation's additional instructions. …` 或 `The user removed …` | 会话的 `system_prompt_append` 在 thread 开始之后变了；续接或分叉时 thread 记着的说明和现在的不一样（§ 6.3） | **界面上看不到**（缺口）。原文在 `crates/adapters/src/codex/process.rs` 的 `instructions_notice` |
+| 镜像会话的说明（§ 29.4）：一段固定的话（项目在另一台机器上，只用工作区工具），各 agent 的补充，daemon 写的环境（系统、工作目录、shell、分支），项目的说明文件 | 镜像会话，每次拉起 agent | 会话历史：`agent_input`，`kind = mirror_instructions`，是源节点上的 adapter 写进说明文件、交给 agent 的全文。每次拉起都报告一次，和这个会话上一次记下的一样就不再记，变了（换了分支、改了项目说明）才多一条 |
+| 镜像会话的七个工作区工具的说明（§ 29.6）：每个工具的名字、说明和输入的 JSON Schema | 同上 | 会话历史：`agent_input`，`kind = mirror_tools`，项目所在的节点自己记，文字是它交给源节点的工具定义；每个工具一段：名字、说明、`Input schema: <JSON>`，段之间空一行。同样只在变了的时候多一条 |
+| 给 Claude Code 自动模式分类器的环境说明（§ 29.14）：一段固定的话，写明工作区工具操作的是用户自己在另一台机器上的项目、本机的工作目录是空的 | 镜像会话用 `auto` 模式（连接打开了「信任对方的审查器」），每次拉起 agent。它进的是分类器的输入，不是会话模型的 | 会话历史：`agent_input`，`kind = mirror_reviewer`。同样只在变了的时候多一条。原文是 `crates/adapters/src/claude_code/workspace.rs` 的 `REVIEW_ENVIRONMENT` |
+| Codex 的说明变更通知：一条 developer 消息，`The user changed this conversation's additional instructions. …` 或 `The user removed …` | 会话的 `system_prompt_append` 在 thread 开始之后变了；续接或分叉时 thread 记着的说明和现在的不一样（§ 6.3） | 会话历史：`agent_input`，`kind = instructions_changed`，是那条 developer 消息的全文（固定的话和新的说明）。Codex 接受了这条消息之后才记 |
 
 用户自己在会话设置里写的 `system_prompt_append` 是用户的输入，不在这张表里。`anycon mcp` 的工具说明和 server 说明只在用户自己把它配给某个 agent 之后才进那个 agent（[cli.md § 3.7](cli.md#37-anycon-mcp)），anycon 不替用户配置。
 
 ### 31.3 转述
 
-这几类文字把用户做过的事告诉 agent，不带指令。原文固定；它们同样要让用户在界面上看得到 agent 实际收到的那一份（ADR-90 第 6 条），现在还做不到（§ 31.4）：
+这几类文字把用户做过的事告诉 agent，不带指令。它们同样要让用户在界面上看得到 agent 实际收到的那一份（ADR-90 第 6 条）：
 
-| 文字 | 什么时候加 | 原文 |
-|---|---|---|
-| 附件的路径说明，接在消息文字的末尾 | 消息带了 agent 不原生收的附件（所有非图片，和 agent 不收的图片格式），daemon 把它们落到工作目录（§ 7.10，ADR-44） | `[Attached files, saved in the working directory]`，下面每个文件一行 `- .anycon/attachments/<session_id>/<文件名> (<mime>, <大小>)` |
-| 合并排队消息时的时间和分隔 | 一轮开始时有两条以上的消息在等（§ 7.5）。只有一条时原样发 | 每条前面加 `[YYYY-MM-DD HH:MM:SS UTC] `，两条之间是单独一行的 `---` |
-| 权限答复的缺省措辞（Claude Code） | 用户拒绝、跳过提问或选了继续规划，而没有写理由 | `The user denied this tool call.`、`The user skipped this question.`、`The user wants to keep planning.` |
-| 自动拒绝的原因（Claude Code） | 未决的权限请求被 daemon 自动拒绝（§ 9.2） | `cancelled`、`timeout`、`turn ended`、`agent exited`、`session restarted`、`session archived`、`daemon shutting down`、`withdrawn by the agent` 等（`crates/daemon/src/sessions.rs` 里调用 `deny_all` 的地方） |
-| 镜像工作区工具的拒绝和出错信息 | 镜像会话里一次工具调用没有执行（§ 29.7） | 在 `crates/daemon/src/mirror/gate.rs`；作为工具结果进会话历史 |
+| 文字 | 什么时候加 | 原文 | 在哪里看 |
+|---|---|---|---|
+| 附件的路径说明，接在消息文字的末尾 | 消息带了 agent 不原生收的附件（所有非图片，和 agent 不收的图片格式），daemon 把它们落到工作目录（§ 7.10，ADR-44） | `[Attached files, saved in the working directory]`，下面每个文件一行 `- .anycon/attachments/<session_id>/<文件名> (<mime>, <大小>)` | 会话历史：`agent_input`，`kind = attachments`，`message_ids` 指向这次输入里的用户消息。只记清单本身，不重复消息的文字 |
+| 合并排队消息时的时间和分隔 | 一轮开始时有两条以上的消息在等（§ 7.5）。只有一条时原样发 | 每条前面加 `[YYYY-MM-DD HH:MM:SS UTC] `，两条之间是单独一行的 `---` | 会话历史：`agent_input`，`kind = merged`，是合并之后交给 agent 的全文（不含附件清单，清单另记一条），`message_ids` 是被合并的那几条 |
+| 权限答复的缺省措辞（Claude Code） | 用户拒绝、跳过提问或选了继续规划，而没有写理由 | `The user denied this tool call.`、`The user skipped this question.`、`The user wants to keep planning.` | 会话历史：`agent_input`，`kind = permission_reply`，`request_id` 是那个请求。用户自己写了理由时不记：agent 收到的就是 `permission_resolved.message` 里的那段话 |
+| 自动拒绝的原因（Claude Code） | 未决的权限请求被 daemon 自动拒绝（§ 9.2） | `cancelled`、`timeout`、`turn ended`、`agent exited`、`session restarted`、`session archived`、`daemon shutting down`、`withdrawn by the agent` 等（`crates/daemon/src/sessions.rs` 里调用 `deny_all` 的地方） | 同上。agent 进程已经不在、答复送不出去时不记 |
+| 镜像会话里项目节点替用户拒绝 agent 自己的请求（Claude Code） | 源节点上的 agent 发来的权限请求不是提问，或者没答复的提问太多（§ 29.8）；这种请求不进会话历史 | `This permission request is not supported in a mirror session.`、`Too many pending mirror questions.` | 会话历史：`agent_input`，`kind = permission_reply`；对不上历史里的请求，单独成一条 |
+| 镜像会话里 Claude Code 的 adapter 自己拒绝一次工具调用 | 源节点上的 agent 要用工作区工具和提问之外的工具（§ 29.4）；`auto` 模式下一次工作区工具调用没有调用 id，没法登记成「问过人」（§ 29.14）。这两种都不问人 | `Tool is unavailable in a mirrored workspace`、`The call could not be marked as asked, so it was not run` | 同上：`agent_input`，`kind = permission_reply`，单独成一条 |
+| 镜像工作区工具的拒绝和出错信息 | 镜像会话里一次工具调用没有执行（§ 29.7） | 在 `crates/daemon/src/mirror/gate.rs` | 会话历史：那次调用的工具结果 |
 
-除了最后一行，这些文字在会话历史里看不到（历史里是用户的原话、附件和「已拒绝」的状态），只写在这里和源码里。
+Codex 和 ACP 的 agent 的权限答复只带选了哪个选项，anycon 不另外给它们文字，所以没有 `permission_reply`。
 
-### 31.4 缺口
+### 31.4 `agent_input`：记进历史的那一份
 
-下面几处不满足「看得见」，是这条规矩立下时已有的，要逐项补上；不得再增加：
+```
+agent_input { kind, text, message_ids?, request_id?, truncated? }
+```
 
-- **镜像会话的说明和工作区工具的说明**：会话历史和会话信息里都没有。
-- **Codex 的说明变更通知**：同上。
-- **§ 31.3 的转述**：附件的路径说明、合并时的时间和分隔、权限答复的措辞，界面上不显示 agent 实际收到的那一份。
-- **流程的开始表单**不显示会注入的规则：开始之前看不到，会话开出来之后才在会话信息里看得到。
+- `kind`：`attachments`、`merged`、`permission_reply`、`instructions_changed`、`mirror_instructions`、`mirror_tools`、`mirror_reviewer`，各是 § 31.2、§ 31.3 表里的一行。`text` 是交给 agent 的原文。
+- **交出去之后才记。** `attachments` 和 `merged` 在 adapter 接受了这次输入之后记，落盘失败、`send` 失败的不记；插话没送进去、退回队列的不记，下一轮真正送出时再记。`permission_reply` 在答复写给 agent 之后记。`instructions_changed` 在 Codex 接受之后记。镜像的三种在 agent 拉起成功之后记。
+- **谁写的。** `attachments`、`merged` 只由 daemon 自己记，adapter 报上来的这两种和不认识的种类丢掉。`permission_reply`、`instructions_changed`、`mirror_instructions`、`mirror_reviewer` 由拼出这段文字的 adapter 报告（daemon 自动拒绝的原因是 daemon 写的，由把它交给 agent 的 adapter 报告）。镜像会话里 adapter 在源节点上，报告随运行的事件流到项目节点；项目节点只收这四种，`mirror_tools` 由它自己记。
+- **镜像里谁答复的。** `mirror.respond` 的 `decision.automatic = true` 表示这个答复是项目节点的 daemon 自己给的（自动拒绝、§ 31.3 里项目节点替用户拒绝的两种），不是人答的；源节点据此把它带的原因当作 anycon 写的文字，交给 agent 之后报告回来。缺省是 `false`。
+- **镜像里是源节点的报告。** 这四种的文字是源节点说它交给了 agent 的那一份，项目节点核实不了：源节点被入侵时可以报告别的文字，或者不报告。项目节点把它当外来的文字处理（按大小上限截断，客户端按纯文字显示），和源节点发来的别的事件一样（§ 29.8）。`mirror_tools` 是项目节点自己交出去的工具定义，不经源节点。
+- **去重。** `mirror_instructions`、`mirror_tools`、`mirror_reviewer` 每次拉起 agent 都会重报（空闲回收、改设置、daemon 重启之后都要重新拉起）。和这个会话最近一次记下的同一种文字一样就不记；比的是截断之后的文字，只看最近一次回退（`rewind`）之后的记录，回退之后会重新记一次。
+- **大小。** `text` 超过 64 KiB 时只留开头，末尾是 `…`，并带 `truncated = true`（§ 8.2）。这时历史里不是全文。
+- **不算 agent 的输出。** 它不算一个 turn 的第一个事件（§ 7.5 判断消息是否送达时不看它），不改会话的状态，不触发通知。
+- **客户端。** Web 把带 `message_ids` 的挂在对应的用户消息下面，带 `request_id` 的挂在那张权限卡片上，其余的单独成一行；都是一行说明加可以展开的原文（[web.md § 4.6](web.md#46-会话页-nnodessession)）。CLI 把它写到 stderr。不认识 `kind` 的客户端照样显示原文。
+
+**还做不到的：**
+
+- **超过 64 KiB 的文字只记开头。** 镜像会话的说明带着项目的说明文件，可以超过这个数；合并很多条长消息也可以。界面上写明被截断了。
+- **旧版本不记。** 这个事件加进来之前的会话历史里没有这些记录。镜像会话里，源节点是旧版本时没有 `mirror_instructions`、`mirror_reviewer`、`instructions_changed` 和 `permission_reply`（`mirror_tools` 照样有）；项目节点是旧版本时一条都没有。
+- **流程开始之前不预览组装好的步骤消息**，Web 的快捷操作点之前不显示消息的原文（§ 31.2）：它们发出之后都在会话历史里。
 
 ### 31.5 不算在内
 
 - 判断后端的调用（§ 25：Twin 的分拣和顾问、规则的提炼、流程的 `judge` 和起草）：那是给另一个模型的一次性调用，不进用户的会话。它的产出要进用户的会话，只能经 § 31.2 里登记的路：Twin 的说明、人确认之后的规则、流程的步骤消息。
 - 环境变量 `ANYCON_AGENT`、`ANYCON_SESSION_ID`（§ 5.5）：不是提示词，agent 的命令读得到。
+- adapter 给 agent 程序的协议层应答：不认识的请求回的错误（`unsupported control request: …`、`method not supported: …`）、选了哪个选项、设置的值。收的是 agent 的程序；它会不会把错误的文字转述给模型由 agent 决定，anycon 不记。
 - agent 自己的系统提示、项目说明文件、它自己装的 skill、插件和 MCP server：anycon 不读、不改。
 

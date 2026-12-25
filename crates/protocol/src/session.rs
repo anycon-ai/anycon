@@ -1181,6 +1181,44 @@ pub enum Event {
         message_id: String,
         state: MessageDeliveryState,
     },
+    /// anycon 自己写的、已经交给 agent 的文字（docs/spec/daemon.md § 31，ADR-90）：用户没有打这些字，
+    /// 记进事件流，客户端据此显示 agent 实际收到的原文。事件流只追加：和用户消息有关的用 `message_ids`
+    /// 挂到那几条消息上，和权限请求有关的用 `request_id`，别的按顺序显示。旧 daemon 不发这个事件。
+    AgentInput {
+        kind: AgentInputKind,
+        /// agent 收到的原文。超过事件的大小上限时截断，`truncated = true`。
+        text: String,
+        /// `attachments`、`merged`：这段文字属于哪几条用户消息。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        message_ids: Vec<String>,
+        /// `permission_reply`：答复的是哪个权限请求。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// `Event::AgentInput` 的种类。之后可能多出新的值，客户端把不认识的按 `unknown` 显示原文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentInputKind {
+    /// 附件的路径说明：接在消息文字之后，中间空一行（§ 7.10）。
+    Attachments,
+    /// 几条排队的消息合成一条：`text` 是合并之后的全文（§ 7.5）。
+    Merged,
+    /// 拒绝权限请求时交给 agent 的那句话（缺省措辞，或 daemon 自动拒绝的原因）。
+    PermissionReply,
+    /// 会话的附加说明在对话开始之后变了，告诉 agent 的那条消息（Codex）。
+    InstructionsChanged,
+    /// 镜像会话拉起 agent 时给它的说明全文（§ 29.4）。
+    MirrorInstructions,
+    /// 镜像会话给 agent 的工作区工具的说明（§ 29.6）。
+    MirrorTools,
+    /// 审查的镜像运行（§ 29.14）里给 agent 自己的自动模式分类器的环境说明。
+    MirrorReviewer,
     #[serde(other)]
     Unknown,
 }

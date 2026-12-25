@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-25
+
 ### Added
 
 - An agent in a session can now hand a to-do to another agent or start a flow run when you ask it to: `anycon todo run` and `anycon flow run` work inside a session that anycon started. The node accepts them only while a turn that a person's message started is in progress, so sessions of flow runs, sessions the twin started and dispatched sessions on their first turn cannot use them. The to-do's history shows the person who started the turn and the session it went through, and the new session appears under that session in the sidebar. A session opened this way cannot use a mode that skips approvals. Agents that serve all their sessions from one process (ACP agents) cannot use this. anycon does not tell agents about these commands; mention the command in your message.
@@ -17,6 +19,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - On wide windows the message box is now at most 1000px wide and centered under the conversation. The conversation itself keeps its width.
+- Claude Code is now shown with the Claude logo, the same mark as the Claude desktop app, instead of the pixel figure.
 
 ## [0.6.5] - 2026-12-23
 
@@ -703,7 +706,8 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.6
 [0.6.5]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.5
 [0.6.4]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.4
 [0.6.3]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.3

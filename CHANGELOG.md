@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex sessions no longer show a background task stuck at zero tool calls after a sub-agent messages the main agent and all work has finished.
+
 ## [0.6.6] - 2026-12-25
 
 ### Added

@@ -332,7 +332,7 @@ MCP 用一个只靠标准库的 stdio MCP server（一个工具在 `tools/call` 
 - 旧代码的后果：子 agent 的 `turn/completed` 之所以没结束主 turn，只是因为 turn id 对不上；它的文本、思考、计划会混进主流，工具调用没有 `parent_id`，`subAgentActivity` 被丢弃。
 - **现在的处理**（`translate.rs`）：
   - 主 thread 的 id 由 `handle` 在握手后告诉翻译器（回放时从第一个我们自己的 turn 的 `turn/started` 学）。其它 thread 的通知**绝不**碰主 turn：不结束它、不进它的用量 / 计划 / 错误、文本和思考不进主流（和 Claude Code 一致：子 agent 的文本不进主流）。
-  - **只有被明确宣布为子 agent 的 thread 才会露面**：`subAgentActivity`、`collabAgentToolCall` 的 `receiverThreadIds`（`spawnAgent`）和 `agentsStates` 的键。别的 thread（比如自动审批的审查 thread，它有自己的 `item/autoApprovalReview/*`）发来的通知一律忽略。
+  - **只有被明确宣布为子 agent 的 thread 才会露面**。从 `subAgentActivity`、`collabAgentToolCall` 的 `receiverThreadIds`（`spawnAgent`）和 `agentsStates` 的键登记子 agent 时，始终排除主 thread。Codex 0.180.0 中子 agent 向主 agent 汇报时，`subAgentActivity { kind: "interacted", agentPath: "/root" }` 的 `agentThreadId` 是接收消息的主 thread。别的 thread（比如自动审批的审查 thread，它有自己的 `item/autoApprovalReview/*`）发来的通知一律忽略。
   - `subAgentActivity(started)` → `tool_call`（`spawnAgent`，category `subagent`，`parent_id` 为空；嵌套时指向上一层）+ `task`（`id` = 子 thread id，`tool_id` = 这次调用的 id，`title` = `agentPath` 去掉 `/root/`）；`item/completed` → `tool_result`（`Started sub-agent <名字> (<模型>)`）。
     `collabAgentToolCall(spawnAgent)` 的接收方登记为子 agent，`tool_id` 是这次调用，名字取 prompt 的第一行；`tool_result` 的 `output` 是每个子 agent 一段「名字: 状态」加它的消息，不再是 `agentsStates` 的原始 JSON。
   - 子 agent 里的工具调用 → `tool_call` / `tool_result`，`parent_id` = 启动它的那次调用。**只在主 turn 进行中展示**（turn 之外发出去的 `tool_call` 没有地方收尾）；子 agent 的 turn 结束时它没完成的调用补一条出错的 `tool_result`。

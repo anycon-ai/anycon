@@ -1208,6 +1208,41 @@ impl Scenario {
 }
 
 #[test]
+fn a_sub_agent_reporting_to_the_main_thread_does_not_create_a_task_for_it() {
+    let mut s = Scenario::new();
+    s.spawn("c1", "kid");
+    // Codex 0.180.0：子 agent 向主 agent 汇报，agentThreadId 是接收消息的主 thread。
+    let report = json!({"threadId": "kid", "turnId": "kid-t", "item": {
+        "type": "subAgentActivity", "id": "reply", "kind": "interacted", "agentThreadId": "main", "agentPath": "/root"
+    }});
+    s.note("item/started", report.clone()).note("item/completed", report);
+    s.child_turn("kid", "completed").main_done("completed");
+
+    assert_eq!(s.counts(), [1, 0]);
+    assert!(tasks(&s.outs).iter().all(|e| matches!(e, Event::Task { id, .. } if id == "kid")));
+    assert_eq!(done(&s.outs).0, TurnDoneReason::Completed);
+}
+
+#[test]
+fn collab_receivers_and_states_only_count_the_real_sub_agents() {
+    let mut s = Scenario::new();
+    let item = json!({
+        "type": "collabAgentToolCall", "id": "c1", "tool": "spawnAgent", "status": "completed",
+        "receiverThreadIds": ["main", "kid"], "prompt": "Review",
+        "agentsStates": {"main": {"status": "running", "message": "Received"}, "kid": {"status": "running"}}
+    });
+    s.note("item/completed", json!({"threadId": "main", "turnId": "t1", "item": item}));
+    s.main_done("completed");
+    assert_eq!(s.counts(), [1]);
+    s.child_turn("kid", "completed");
+    assert_eq!(s.counts(), [1, 0]);
+    assert!(tasks(&s.outs).iter().all(|e| matches!(e, Event::Task { id, .. } if id == "kid")));
+    // 工具结果仍保留主 agent 的消息，不把它标为子 agent。
+    assert!(events(&s.outs).iter().any(|e| matches!(e, Event::ToolResult { output, .. }
+        if output.as_str().is_some_and(|text| text.contains("main agent: running\nReceived")))));
+}
+
+#[test]
 fn every_way_a_sub_agent_can_end_brings_the_count_back_to_zero() {
     for status in ["completed", "failed", "interrupted"] {
         let mut s = Scenario::new();

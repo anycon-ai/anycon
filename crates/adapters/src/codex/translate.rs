@@ -128,10 +128,10 @@ struct Child {
 }
 
 impl Child {
-    fn new(name: Option<String>, tool_id: Option<String>) -> Self {
+    fn new() -> Self {
         Self {
-            name,
-            tool_id,
+            name: None,
+            tool_id: None,
             status: TaskStatus::Running,
             tool_calls: 0,
             last_tool: None,
@@ -1294,8 +1294,12 @@ impl Translator {
     /// 子 thread 的登记项（没见过就新建）。只给**明确说了"这是子 agent"的消息**用（`subAgentActivity`、
     /// `collabAgentToolCall` 的接收方 / `agentsStates`）；光是某个 thread 发来了通知不算：别的内部 thread（比如自动审批的
     /// 审查 thread）也可能出现在这条连接上，它们有各自的通知，不该冒充子 agent。
-    fn child_entry(&mut self, thread_id: &str) -> &mut Child {
-        self.children.entry(thread_id.to_string()).or_insert_with(|| Child::new(None, None))
+    fn child_entry(&mut self, thread_id: &str) -> Option<&mut Child> {
+        // 子 agent 向主 agent 汇报时，交互的目标是主 thread。它的 turn 走主线程收尾，不能登记为后台任务。
+        if thread_id.is_empty() || self.is_main(Some(thread_id)) {
+            return None;
+        }
+        Some(self.children.entry(thread_id.to_string()).or_insert_with(Child::new))
     }
 
     /// 发这个子 agent 的 `task` 快照（和上一次发的一样就不发）。
@@ -1325,7 +1329,7 @@ impl Translator {
     }
 
     fn set_child_status(&mut self, thread_id: &str, status: TaskStatus, out: &mut Vec<Out>) {
-        let c = self.child_entry(thread_id);
+        let Some(c) = self.child_entry(thread_id) else { return };
         c.status = status;
         if status == TaskStatus::Running {
             // 又开始跑了：上一个 turn 的耗时不再适用
@@ -1412,15 +1416,11 @@ impl Translator {
         out: &mut Vec<Out>,
     ) {
         let ThreadItem::SubAgentActivity { id, kind, agent_thread_id, agent_path, .. } = item else { return };
-        if agent_thread_id.is_empty() {
-            return;
-        }
         match kind.as_str() {
             "started" => {
-                let name = agent_name(agent_path);
-                let c = self.children.entry(agent_thread_id.clone()).or_insert_with(|| Child::new(None, None));
-                if name.is_some() {
-                    c.name = name;
+                let Some(c) = self.child_entry(agent_thread_id) else { return };
+                if let Some(name) = agent_name(agent_path) {
+                    c.name = Some(name);
                 }
                 c.tool_id = Some(id.clone());
                 c.status = TaskStatus::Running;
@@ -1444,10 +1444,9 @@ impl Translator {
             return;
         }
         for t in receiver_thread_ids {
-            let name = prompt.as_deref().filter(|p| !p.trim().is_empty()).map(|p| tools::first_line_clipped(p, 80));
-            let c = self.children.entry(t.clone()).or_insert_with(|| Child::new(None, None));
+            let Some(c) = self.child_entry(t) else { continue };
             if c.name.is_none() {
-                c.name = name;
+                c.name = prompt.as_deref().filter(|p| !p.trim().is_empty()).map(|p| tools::first_line_clipped(p, 80));
             }
             if c.tool_id.is_none() {
                 c.tool_id = Some(id.clone());
@@ -1466,8 +1465,8 @@ impl Translator {
         let Some(states) = agents_states.as_object() else { return };
         for (t, st) in states {
             let Some(status) = st.get("status").and_then(Value::as_str).and_then(collab_status) else { continue };
+            let Some(c) = self.child_entry(t) else { continue };
             let message = st.get("message").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty());
-            let c = self.child_entry(t);
             c.status = status;
             if let Some(m) = message {
                 c.summary = Some(clip_summary(m));
@@ -1482,8 +1481,11 @@ impl Translator {
         states
             .iter()
             .map(|(t, st)| {
-                let name =
-                    self.children.get(t).map(|c| c.title(t)).unwrap_or_else(|| format!("sub-agent {}", short_id(t)));
+                let name = if self.is_main(Some(t)) {
+                    "main agent".to_string()
+                } else {
+                    self.children.get(t).map(|c| c.title(t)).unwrap_or_else(|| format!("sub-agent {}", short_id(t)))
+                };
                 let status = st.get("status").and_then(Value::as_str).map(collab_status_word).unwrap_or("unknown");
                 match st.get("message").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()) {
                     Some(m) => format!("{name}: {status}\n{m}"),

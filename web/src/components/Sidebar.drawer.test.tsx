@@ -59,6 +59,7 @@ describe('the sidebar in the phone drawer', () => {
   it('scrolls Inbox, To-dos and the sessions together, in that order; the filter row and the last row stay put', () => {
     openDrawer()
     const scroll = screen.getByTestId('sidebar-scroll')
+    expect(scroll).toHaveClass('overflow-y-auto', 'scroll-thin')
     const nav = within(scroll).getByTestId('sidebar-nav')
     const tree = within(scroll).getByRole('navigation', { name: 'Sessions' })
     expect(nav.compareDocumentPosition(tree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -95,7 +96,7 @@ it('the desktop sidebar keeps the Logo, its own scrolling session tree and the f
   wrap(<Sidebar nodeId={NODE} />)
   expect(screen.getAllByRole('link').some((a) => a.getAttribute('href') === '/')).toBe(true)
   expect(screen.queryByTestId('sidebar-scroll')).toBeNull()
-  expect(screen.getByRole('navigation', { name: 'Sessions' })).toHaveClass('overflow-y-auto')
+  expect(screen.getByRole('navigation', { name: 'Sessions' })).toHaveClass('overflow-y-auto', 'scroll-thin')
   expect(screen.getByTestId('sidebar-twin-bar')).not.toContainElement(screen.getByTestId('account-menu'))
   expect(screen.getByTestId('account-menu')).toHaveTextContent('Robin')
 })

@@ -261,8 +261,7 @@ html[data-font='lg'] {
   padding-right: max(calc(var(--spacing) * --value(number)), env(safe-area-inset-right, 0px));
 }
 
-/* 细滚动条：只给嵌在页面里的次要滚动区（代码块、标签栏、日志框、表格…）。整页 / 整栏的主滚动区不用它，
-   留浏览器默认宽度的滚动条：细滑块太窄，手不稳的人拖不住（DESIGN.md「滚动条」）。
+/* 左栏、消息列表和页面内的次要滚动区共用细滚动条（DESIGN.md「滚动条」）。
    滑块对各级底色 ≥ 3:1；轨道透明（macOS 的浮动滚动条本来也不画轨道），所以只看滑块对容器底色的对比度。
    不要给 scrollbar-color 加过渡：WebKit 每变一次就闪一下 */
 .scroll-thin {

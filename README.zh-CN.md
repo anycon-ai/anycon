@@ -2,13 +2,13 @@
   <a href="https://anycon.ai/zh/"><img src="docs/assets/readme/zh/banner.webp" width="100%" alt="在手机浏览器中打开 Anycon，远程控制运行在 Mac mini 和 Windows 笔记本上的多个 Agent。"></a>
 </h1>
 
-**开发机留在家里，出门带台轻薄本。** 让 Claude Code、Codex 或[其他编程 agent](#支持的-agent) 在你的 Mac mini、工作站或服务器上改代码、跑测试。轻薄本打开浏览器就能派任务、看改动、预览网页，路上换手机也能批准命令。无需 VPN。
+**用 Anycon，你可以在一个浏览器里远程控制多台机器上的多个编程 Agent。** 让 Claude Code、Codex 和[其他 Agent](#支持的-agent) 在各自的机器上并行工作。在浏览器里派任务，用电脑或手机打开同一个「待处理」页，就能批准命令、回答问题、验收改动。
 
 开源 · 可自建 · [会话通信端到端加密](#隐私模型)
 
 <p align="center">
   <a href="#快速开始"><strong>快速开始</strong></a> ·
-  <a href="https://anycon.ai/zh/">观看演示</a> ·
+  <a href="https://anycon.ai/zh/#demo">观看演示</a> ·
   <a href="https://anycon.ai/zh/docs/">使用指南</a> ·
   <a href="https://x.com/Anyconai">关注 X</a> ·
   <a href="README.md">English</a>
@@ -20,22 +20,24 @@
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-555" alt="支持 macOS、Linux 和 Windows">
 </p>
 
-## 看看 Anycon 怎么用
+## 两台机器，一个「待处理」页
 
-在轻薄本上让 Claude Code 修一个失败的测试，合上电脑去赶地铁。路上它需要你批准一条命令。用手机打开「待处理」，看清命令，点 **Allow** 批准这一次。测试在家里的主机上继续跑，手机上就能看结果。
+发票总额差了一分钱。让 Mac mini 上的 Claude Code 查查哪里算错了。同时，把「给订单页加上 CSV 导出功能」这项任务交给 Windows 电脑上的 Codex。
+
+在手机上打开[「待处理」](https://anycon.ai/zh/docs/inbox-todos/)，核对 Claude Code 发来的测试命令，点 **Allow** 批准这一次。趁 Mac 跑测试，打开 Codex 的改动，看看客户姓名里有逗号时，导出的 CSV 会不会错列。
 
 <p align="center">
-  <img src="docs/assets/readme/zh/hero.webp" width="72%" alt="手机收到命令审批请求。开发者逐步批准，Claude Code 在配对的电脑上修好失败的测试。"><br>
-  <sub>Anycon v0.6.3 · Web UI 示例会话</sub>
+  <a href="https://anycon.ai/zh/#demo"><img src="docs/assets/readme/zh/multi-machine.webp" width="100%" alt="官网演示中，mac-mini 上的 Claude Code 在等待批准测试命令，windows-pc 上的 Codex 已完成 CSV 导出功能，等待验收。"></a><br>
+  <sub><a href="https://anycon.ai/zh/#demo">观看多机演示</a> · <a href="docs/assets/readme/zh/hero.webp">查看手机审批动图</a></sub>
 </p>
 
 ## 为什么用 Anycon
 
-- **沿用已有的开发环境。** agent 继续用你已有的订阅、代码目录、数据库和工具。关掉浏览器，会话继续跑。
-- **有浏览器就能接上。** 你的机器主动连接中继服务 hub，无需安装手机应用、配置 VPN、公网 IP 或端口转发。
-- **需要你决定的事都在「待处理」。** 跨项目回答问题、批准计划、验收改动，省去逐个查看会话的时间。
+- **多台机器的项目放在一起看。** 把每台机器和同一个浏览器配对，在侧栏就能切换项目和会话。还可以用[空间](https://anycon.ai/zh/docs/spaces/)把家里和公司的机器分开。
+- **沿用已有的开发环境。** Agent 继续用各台机器上已有的订阅、数据库和工具。关掉浏览器，会话继续跑。
+- **手机和电脑都能用。** 每台机器主动连接中继服务 hub，无需安装手机应用、配置 VPN、公网 IP 或端口转发。
 
-**出门前**，先[用手机热点试一次](https://anycon.ai/zh/docs/#出门前检查)。家里的主机要保持唤醒和联网。Anycon 能处理 agent 的审批请求，遇到系统弹窗、重启后登录或要操作桌面应用时，仍要有备用办法。
+运行 Agent 的机器需要保持唤醒和联网。遇到系统弹窗、重启后登录或需要操作桌面应用时，要有[备用办法](https://anycon.ai/zh/docs/#出门前检查)。
 
 ## 快速开始
 
@@ -65,11 +67,13 @@ anycon init
 
 按回车接受默认的公共 hub、工作区（`~/anycon`）和机器名，也可以自行指定。选择立即启动 daemon 并在登录时自启，再选择配对浏览器。用 `anycon pair` 获取新码，用 `anycon agents` 查看检测到的 agent。
 
-**3. 用轻薄本或手机打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入 16 位配对码。选择工作区里的项目，也可以克隆仓库或关联已有目录。
+**3. 用电脑或手机打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入 16 位配对码。选择工作区里的项目，也可以克隆仓库或关联已有目录。
 
 **4. 核对权限模式，再发第一条消息。** 新会话和手动派发的清单项会预选上次使用的模式或默认模式。节点允许时，Codex 的 **Full Access** 也可能被预选。此时界面只显示警告，手动切换到危险模式时才会要求确认。想在改文件和执行命令前先审批，试试 Claude Code 的 **Always Ask**。
 
 选好项目后，可以问 **「项目的核心功能有哪些测试？告诉我怎么运行。」**
+
+**连接第二台机器。** 在另一台机器上重复前两步，连接同一个 hub。在原来的浏览器里打开侧栏顶部的节点菜单，选「配对另一个节点」，输入新机器的配对码。在菜单中勾选两台机器，就能一起查看它们的项目和请求。[多台机器的设置方法](https://anycon.ai/zh/docs/spaces/)
 
 工作区在移动硬盘上？拔掉硬盘时，其他磁盘上的项目仍可用。主工作区不可用时也能开[临时会话](https://anycon.ai/zh/docs/projects/#临时会话)，默认保存在 `~/.anycon-scratch/`，这类会话不能直接转成项目。重新接上硬盘后，项目会自动出现。
 
@@ -92,9 +96,9 @@ anycon pair
 
 </details>
 
-## 在轻薄本上验收改动
+## 在浏览器里验收改动
 
-**先试页面，再看代码。** 让 agent 在家里的开发机上启动开发服务器。用轻薄本打开同一会话，在[预览](https://anycon.ai/zh/docs/preview/)里选中对应的端口，试用页面，再切到[改动](https://anycon.ai/zh/docs/worktrees/#查看改动)对照基准分支检查 diff。每个会话都可以有独立的 Git worktree，几个 agent 能同时在一个仓库里工作。
+**先试页面，再看代码。** 让 Agent 在所在机器上启动开发服务器。在同一会话的[预览](https://anycon.ai/zh/docs/preview/)里选中对应的端口，试用页面，再切到[改动](https://anycon.ai/zh/docs/worktrees/#查看改动)对照基准分支检查 diff。每个会话都可以有独立的 Git worktree，几个 Agent 能同时在一个仓库里工作。
 
 会话里连续的工具步骤会收成一行，点开就能查看命令和审批结果。点开截图，再轻点要检查的位置，就能按原始大小看细节。
 

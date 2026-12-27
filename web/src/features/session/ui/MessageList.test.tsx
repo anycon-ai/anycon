@@ -108,6 +108,26 @@ describe('MessageList', () => {
     expect(within(card).getByTestId('permission-answer')).toHaveTextContent('Which database?SQLite')
   })
 
+  it('renders split automation references in replies only and copies the original Markdown', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const raw = '\uE200genui\uE202{"list_automations":{}}\uE201'
+    const view = buildView(evs([
+      { type: 'user_message', message_id: 'm1', content: raw, by_device: 'me' },
+      { type: 'turn_start', turn_id: 1, message_id: 'm1' },
+      { type: 'text_delta', text: raw.slice(0, 4) },
+      { type: 'text_delta', text: raw.slice(4) },
+      { type: 'text_done' },
+      { type: 'turn_done', turn_id: 1, reason: 'completed' },
+    ]))
+    render(<MessageList {...props({ blocks: view.blocks })} />)
+    expect(screen.getByText(raw)).toBeInTheDocument()
+    expect(screen.getByTestId('message-assistant')).toHaveTextContent('Codex automation list')
+    expect(screen.getByTestId('assistant-marker')).not.toHaveTextContent(raw)
+    await user.click(screen.getByTestId('turn-copy'))
+    expect(writeText).toHaveBeenCalledWith(raw)
+  })
+
   it('each finished turn has a “copy” that takes all of that turn’s reply text (not the tools, not the previous turn)', async () => {
     const user = userEvent.setup()
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()

@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-26
+
 ### Fixed
 
 - Codex sessions no longer show a background task stuck at zero tool calls after a sub-agent messages the main agent and all work has finished.
@@ -710,7 +712,8 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.6...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.7...HEAD
+[0.6.7]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.7
 [0.6.6]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.6
 [0.6.5]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.5
 [0.6.4]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.4

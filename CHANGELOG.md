@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- The session sidebar now uses the same thin scrollbar as the conversation, including in the mobile drawer.
+
 ## [0.6.7] - 2026-12-26
 
 ### Added

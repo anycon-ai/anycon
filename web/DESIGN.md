@@ -220,8 +220,8 @@
 
 ## 滚动条
 
-- 整页 / 整栏的主滚动区（页面内容、左栏会话树、设置页）用浏览器默认宽度的滚动条，颜色跟 `color-scheme` 走：细滑块太窄，手不稳的人拖不住。
-- 嵌在页面里的次要滚动区（代码块、diff、标签栏、日志框、表格、弹层里的列表）用 `.scroll-thin`：细滚动条，滑块是 `scrollbar-thumb`，轨道透明。滑块对各级底色（`bg` / `bg-subtle` / `surface` / `bg-muted`）都 ≥ 3:1——轨道透明（macOS 的浮动滚动条也不画轨道），所以只看滑块对容器底色。`prefers-contrast: more` 下滑块换成 `fg`。
+- 设置页等整页滚动区保留浏览器默认宽度的滚动条，便于拖动，颜色跟 `color-scheme` 走。
+- 左栏（含手机抽屉）、消息列表和页面内的次要滚动区（代码块、diff、标签栏、日志框、表格、弹层里的列表）共用 `.scroll-thin`。滑块用 `scrollbar-thumb`，轨道透明。滑块对各级底色（`bg` / `bg-subtle` / `surface` / `bg-muted`）都 ≥ 3:1。`prefers-contrast: more` 下滑块换成 `fg`。
 - 自己会滚动的框（代码块、diff、工具输出、日志）要能用键盘滚：`tabIndex=0`、`role="region"`、`aria-label` 说明里面是什么，焦点环画在框里面（`focus-visible:-outline-offset-2`，往外画会被外层裁掉）。
 - 不支持 `scrollbar-color` 的浏览器（Safari 26.2 之前）退回 `::-webkit-scrollbar`（`@supports not (scrollbar-color: auto)`）。不要给 `scrollbar-color` 加过渡（WebKit 每变一次就闪一下）。
 

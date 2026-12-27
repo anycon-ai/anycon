@@ -139,7 +139,7 @@ export function Sidebar({ nodeId, onNavigate, onSearch, pin, drawer }: { nodeId:
       <div className="flex h-full min-h-0 flex-col bg-bg-subtle" data-testid="sidebar">
         <SpaceRow nodeId={nodeId} onNavigate={onNavigate} onSearch={onSearch} className="border-b border-border pt-3" end={<DialogClose label={t('common.close')} className="self-center" />} />
         {/* 抽屉每次打开都重新挂载、从顶上开始，所以导航和它的个数一打开总看得见，往下滚时才让出位置 */}
-        <div className="min-h-0 flex-1 overflow-y-auto pt-2" data-testid="sidebar-scroll">
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto pt-2" data-testid="sidebar-scroll">
           <SidebarNav onNavigate={onNavigate} />
           <SessionTree nodeId={nodeId} onNavigate={onNavigate} />
         </div>
@@ -158,7 +158,7 @@ export function Sidebar({ nodeId, onNavigate, onSearch, pin, drawer }: { nodeId:
       </div>
       <SpaceRow nodeId={nodeId} onNavigate={onNavigate} onSearch={onSearch} />
       <SidebarNav onNavigate={onNavigate} />
-      <SessionTree nodeId={nodeId} onNavigate={onNavigate} className="min-h-0 flex-1 overflow-y-auto" />
+      <SessionTree nodeId={nodeId} onNavigate={onNavigate} className="scroll-thin min-h-0 flex-1 overflow-y-auto" />
       <TwinBar onNavigate={onNavigate} />
       <AccountFooter onNavigate={onNavigate} />
     </div>

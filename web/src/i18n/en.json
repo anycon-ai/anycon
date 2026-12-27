@@ -3823,6 +3823,24 @@
     "agent_config": "The agent’s own configuration no longer matches this conversation. Do what the message below says (for Codex, switch back to the model provider the conversation was created with), then send again.",
     "model_not_found": "The provider says this model does not exist or is not available to you. Pick another model in the session settings."
   },
+  "marker": {
+    "automation": "Codex automation",
+    "automations": "Codex automation list",
+    "cite": "Web source",
+    "file": "File reference",
+    "visualization": "Visualization",
+    "followup": "Suggested follow-up",
+    "review": "Code review",
+    "browser": "Browser activity",
+    "git-stage": "Git staging",
+    "git-commit": "Git commit",
+    "git-create-branch": "Git branch",
+    "git-push": "Git push",
+    "git-create-pr": "Pull request",
+    "unknown": "Unknown marker",
+    "source": "Original text",
+    "sourceOf": "Show original text for {{title}}"
+  },
   "markdown": {
     "loadImage": "Load image from {{host}}",
     "imageHint": "Remote images can leak information to their host, so they only load when you click - and the hub’s security policy may block them anyway.",

@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next'
 import remarkGfm from 'remark-gfm'
 import { ViewableImage } from '@/features/attachments/ui/ViewableImage'
 import { LOCAL_SCHEME } from '@/features/files/localPaths'
+import { AssistantMarker } from './AssistantMarker'
+import { assistantMarkers } from './assistantMarkers'
 import { CodeBlock } from './CodeBlock'
 
 const remarkPlugins = [remarkGfm]
@@ -179,13 +181,19 @@ const isLocalUrl = (local: LocalFiles, url: string): boolean => !isAbsoluteUrl(u
  * `streaming` 为 true 时代码块不高亮、末尾带闪烁光标。`local` 见 [`LocalFiles`]：只有渲染节点上的文件时才传，
  * 绝对地址（外部链接、远程图片、`data:`）的处理和消息里完全一样。
  */
-export const Markdown = memo(function Markdown({ text, streaming, local }: { text: string; streaming?: boolean; local?: LocalFiles }) {
+export const Markdown = memo(function Markdown({ text, streaming, local, assistant }: { text: string; streaming?: boolean; local?: LocalFiles; assistant?: boolean }) {
+  const markers = assistant && /\uE200|:(?:codex-|code-comment|git-|browser-complete)/.test(text)
   return (
     <div className={streaming ? 'md stream-caret' : 'md'}>
       <ReactMarkdown
-        remarkPlugins={remarkPlugins}
+        remarkPlugins={markers ? [...remarkPlugins, assistantMarkers(text, !!streaming)] : remarkPlugins}
         urlTransform={urlTransform}
         components={{
+          mark: function MarkdownMarker({ node, children }) {
+            const linked = useInMarkdownLink()
+            const raw = node?.properties.dataMarker
+            return linked || typeof raw !== 'string' ? children : <AssistantMarker raw={raw} local={local} />
+          },
           a: ({ node: _n, ...props }: ComponentProps<'a'> & { node?: unknown }) => {
             if (local && typeof props.href === 'string' && isLocalUrl(local, props.href)) {
               const path = local.resolve(props.href)

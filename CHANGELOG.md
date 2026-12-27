@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [0.6.7] - 2026-12-26
 
+### Added
+
+- The web app shows Codex automation references, citations, visualizations, suggested follow-ups, review comments and Git activity in replies. Open a marker to inspect or copy its original text. These are read-only and never trigger an action on their own.
+
 ### Fixed
 
 - Codex sessions no longer show a background task stuck at zero tool calls after a sub-agent messages the main agent and all work has finished.

@@ -3764,6 +3764,24 @@
     "agent_config": "agent 自己的配置和这段对话对不上了。按下面的提示处理（Codex：切回创建这段对话时用的模型提供方）后再发送。",
     "model_not_found": "提供方说这个模型不存在，或者你没有权限用它。请在会话设置里换一个模型。"
   },
+  "marker": {
+    "automation": "Codex 自动任务",
+    "automations": "Codex 自动任务列表",
+    "cite": "网页引用",
+    "file": "文件引用",
+    "visualization": "可视化",
+    "followup": "建议追问",
+    "review": "代码审查",
+    "browser": "浏览器操作",
+    "git-stage": "Git 暂存",
+    "git-commit": "Git 提交",
+    "git-create-branch": "Git 新建分支",
+    "git-push": "Git 推送",
+    "git-create-pr": "拉取请求",
+    "unknown": "未知标记",
+    "source": "标记原文",
+    "sourceOf": "查看「{{title}}」的标记原文"
+  },
   "markdown": {
     "loadImage": "加载来自 {{host}} 的图片",
     "imageHint": "远程图片可能把信息泄露给对方主机，所以点击后才加载；hub 的安全策略也可能直接拦掉。",

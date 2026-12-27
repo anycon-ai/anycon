@@ -150,7 +150,7 @@ export function AssistantMessage({ block, readOnly }: { block: AssistantBlock; r
   const local = useSessionLocalFiles()
   return (
     <div className="group relative" data-seq={block.seq} data-testid="message-assistant" data-done={block.done}>
-      <Markdown text={block.text} streaming={!block.done} local={local} />
+      <Markdown assistant text={block.text} streaming={!block.done} local={local} />
       {!readOnly ? <MessageTodoMenu text={block.text} seq={block.seq} /> : null}
       {/* 手机上省去会遮住正文的常驻按钮。宽屏无悬停时一直显示；有悬停时在悬停或聚焦时显示。复制成功的对勾始终可见。 */}
       {!isPhone ? (
@@ -207,7 +207,7 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
           {hasText ? <StepChevron open={open} /> : null}
         </button>
       </div>
-      {open && hasText ? <div className="ml-1.5 mt-1 border-l-2 border-border pl-3 text-fg-muted [--md-strong:currentColor]"><Markdown text={block.text} streaming={!block.done} local={local} /></div> : null}
+      {open && hasText ? <div className="ml-1.5 mt-1 border-l-2 border-border pl-3 text-fg-muted [--md-strong:currentColor]"><Markdown assistant text={block.text} streaming={!block.done} local={local} /></div> : null}
       {!open && !block.done && lastLines ? <p className="ml-1.5 line-clamp-2 whitespace-pre-wrap border-l-2 border-border pl-3 text-xs text-fg-subtle">{lastLines}</p> : null}
     </div>
   )
@@ -539,7 +539,7 @@ export function SubagentView({ block, tree }: { block: ToolBlock; tree: ToolTree
           ))}
           {output ? (
             <div className={cn('scroll-thin max-h-96 overflow-auto rounded-lg border px-3 py-2 text-fg-muted', state === 'error' ? 'border-danger/60' : 'border-border')} data-testid="subagent-result">
-              <Markdown text={output} local={local} />
+              <Markdown assistant text={output} local={local} />
             </div>
           ) : null}
         </div>

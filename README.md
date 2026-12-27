@@ -2,13 +2,13 @@
   <a href="https://anycon.ai/"><img src="docs/assets/readme/en/banner.webp" width="100%" alt="Use Anycon in your phone’s browser to remotely control multiple coding agents running on a Mac mini and a Windows laptop."></a>
 </h1>
 
-**Leave your dev machine at home. Take any laptop.** Run Claude Code, Codex, or [another coding agent](#supported-agents) on your Mac mini, workstation, or server. Open a browser to start a task, review the diff, and preview the running app. Switch to your phone to approve a command. No VPN required.
+**Anycon lets you remotely control multiple coding agents across machines from one browser.** Run Claude Code, Codex and [other agents](#supported-agents) in parallel on your own machines. Start tasks from your browser and handle approvals, questions and reviews in one inbox on your laptop or phone.
 
 Open source · Self-hostable · End-to-end encrypted [session traffic](#privacy-model)
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> ·
-  <a href="https://anycon.ai/">Watch demos</a> ·
+  <a href="https://anycon.ai/#demo">Watch demos</a> ·
   <a href="https://anycon.ai/docs/">Docs</a> ·
   <a href="https://x.com/Anyconai">Follow on X</a> ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -20,22 +20,24 @@ Open source · Self-hostable · End-to-end encrypted [session traffic](#privacy-
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-555" alt="Runs on macOS, Linux, and Windows">
 </p>
 
-## See Anycon in action
+## Two machines, one inbox
 
-From your laptop, ask Claude Code to fix a failing test on your home machine. Close the lid and catch your train. When Claude Code asks to run a command, open **Inbox** on your phone, read the command, and tap **Allow** to approve it once. The test runs at home.
+An invoice total is off by a cent. Ask Claude Code on your Mac mini to track down the rounding bug. Meanwhile, assign Codex on your Windows PC a separate task to add CSV export to the orders page.
+
+Open **[Inbox](https://anycon.ai/docs/inbox-todos/)** on your phone. Check the test command from Claude Code and tap **Allow** to run it once. While the tests run on the Mac, open the diff from Codex and check how it handles commas in customer names.
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" width="72%" alt="A command request arrives on the phone. The developer approves the steps and Claude Code fixes the failing test on the paired computer."><br>
-  <sub>Anycon v0.6.3 · Example session in the Web UI</sub>
+  <a href="https://anycon.ai/#demo"><img src="docs/assets/readme/en/multi-machine.webp" width="100%" alt="In the Anycon demo, Claude Code on mac-mini needs approval to run tests and Codex on windows-pc has a CSV export ready to review."></a><br>
+  <sub><a href="https://anycon.ai/#demo">Watch the multi-machine demo</a> · <a href="docs/assets/readme/en/hero.webp">See a phone approval</a></sub>
 </p>
 
 ## Why Anycon
 
-- **Keep your setup.** Keep using your existing agent subscriptions, local databases, and tools. Closing the browser leaves sessions running.
-- **Connect from a browser.** Your machine connects out to the hub. No mobile app, VPN, public IP, or port forwarding required.
-- **Check one inbox.** Answer questions, approve plans, and review changes across your projects without checking every session.
+- **See all your projects together.** Pair each machine with the same browser. The sidebar shows projects and sessions across machines. [Spaces](https://anycon.ai/docs/spaces/) let you group them by home or work.
+- **Keep your setup.** Agents use the subscriptions, tools and databases already on each machine. Sessions keep running when you close the browser.
+- **Connect from a phone or laptop.** Each machine connects out to the hub. No mobile app, VPN, public IP or port forwarding required.
 
-**Before you head out**, [try it over a hotspot](https://anycon.ai/docs/#before-you-leave-home). Keep your home machine awake and online. Anycon handles agent requests. Have a fallback for OS dialogs, login after a restart, or apps that need the full desktop.
+Keep the machines running your agents awake and online. For OS dialogs, login after a restart or apps that need the full desktop, [plan a fallback](https://anycon.ai/docs/#before-you-leave-home).
 
 ## Quick start
 
@@ -71,6 +73,8 @@ Press Enter to accept the public hub, workspace (`~/anycon`), and machine name, 
 
 Ask **“Which tests cover this project’s main feature? Show me how to run them.”**
 
+**Add a second machine.** Repeat steps 1 and 2 on the other machine using the same hub. In your browser, open the node menu at the top of the sidebar, choose **Pair another node** and enter the new code. Check both machines in that menu to see their projects and requests together. [Multi-machine setup](https://anycon.ai/docs/spaces/)
+
 Workspace on an external drive? While it’s disconnected, you can still work on projects on other drives. If the workspace root is unavailable, [temporary sessions](https://anycon.ai/docs/projects/#temporary-sessions) use `~/.anycon-scratch/` by default. You can’t turn those sessions directly into projects. Reconnect the drive and its projects reappear automatically.
 
 [Try a walkthrough with a reproducible bug](https://anycon.ai/blog/anycon-from-zero/) · [Troubleshoot setup](https://anycon.ai/docs/troubleshooting/)
@@ -92,9 +96,9 @@ anycon pair
 
 </details>
 
-## Work from anywhere
+## Review changes from your browser
 
-**Try the change on your laptop.** Ask the agent to start the dev server on your home machine. In the same session, open [Preview](https://anycon.ai/docs/preview/) and select its port. Try the page, then open [Changes](https://anycon.ai/docs/worktrees/) to inspect the diff against the base branch. Each session can have its own Git worktree, so several agents can work on the same repo.
+**Try the change before you merge it.** Ask the agent to start the dev server on its machine. In the same session, open [Preview](https://anycon.ai/docs/preview/) and select its port. Try the page, then open [Changes](https://anycon.ai/docs/worktrees/) to inspect the diff against the base branch. Each session can have its own Git worktree, so several agents can work on the same repo.
 
 Expand a group of tool steps to see individual commands and their approvals. Open a screenshot and tap the area you want to inspect at actual size.
 

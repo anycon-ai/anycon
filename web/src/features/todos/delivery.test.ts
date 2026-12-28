@@ -22,6 +22,13 @@ describe('which delivery is reviewed', () => {
     expect(select([flow(1, 'r1', 'done', 9000), result(2, 1000)])).toEqual({ kind: 'ordinary' })
   })
 
+  it('a result recorded in a run session after the flow ended is still that run’s delivery, with the result', () => {
+    const later = { ...result(3), run_id: 'r1' } as TodoEvent
+    expect(select([result(1), flow(2, 'r1'), later])).toEqual({ kind: 'flow', runId: 'r1', followUp: later })
+    // 之后的普通派发结果又换回普通交付
+    expect(select([flow(2, 'r1'), later, result(4)])).toEqual({ kind: 'ordinary' })
+  })
+
   it('a later cancelled run does not replace the finished one', () => {
     expect(select([flow(1, 'r1'), flow(2, 'r2', 'cancelled')])).toEqual({ kind: 'flow', runId: 'r1' })
   })

@@ -989,6 +989,7 @@
       "reworkQueuedStep": "Queued for that step’s session: the agent is busy and will get it next. The item stays ready for review, and this does not update the conclusion shown here.",
       "stepActive": "The agent is still working in this step’s session. You can ask for more changes when it finishes.",
       "workedSince": "This conclusion is from when the flow finished. The session has had activity since then.",
+      "workedSinceResult": "This is the latest recorded result. The session has had activity since then.",
       "approved": "Approved.",
       "pushAction": "Commit, push and open a pull request",
       "pushConfirmTitle": "Let the agent push?",
@@ -1030,6 +1031,8 @@
         "verdictHeading": "Reviewer’s conclusion",
         "lastStepHeading": "Conclusion of the last agent step",
         "fromStep": "From the step “{{step}}”",
+        "followUpFrom": "Latest result from the “{{step}}” step’s session, after the flow ended.",
+        "followUp": "Latest result from a session of this run, after the flow ended.",
         "checks": "Checks",
         "noCheckSteps": "This flow has no check steps.",
         "result": {

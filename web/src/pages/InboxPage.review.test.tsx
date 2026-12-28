@@ -339,6 +339,23 @@ describe('an item delivered by a flow run', () => {
     expect(rpc.calls.filter((c) => c.method === METHODS.FLOW_RUN_GET)).toHaveLength(1)
   })
 
+  it('a follow-up result after the flow ended is shown and followed; rework says the item goes back to in progress', async () => {
+    useNodes.setState({ byId: { [A]: nodeEntry({ id: A, name: 'alpha', info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_follow_up: true } }), conn: 'ready' }) } })
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => detail
+    rpc.handlers['todo.history'] = () => ({ events: [{ seq: 4, ts_ms: 4000, kind: 'result', session_id: 's_wrap', turn: 2, text: 'Fixed the leftover.', truncated: false, run_id: 'r1' } as never, finished], has_more: false })
+    const user = userEvent.setup()
+    await load(item())
+    expect(screen.getByTestId('inbox-review-brief')).toHaveTextContent('Fixed the leftover.')
+    await user.click(screen.getByTestId('inbox-rework'))
+    expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Fixed the leftover.')
+    expect(screen.getByTestId('inbox-review-follow-up')).toHaveTextContent('after the flow ended')
+    expect(screen.queryByText('Goal achieved')).toBeNull()
+    expect(screen.queryByTestId('inbox-review-worked-since')).toBeNull()
+    await user.type(screen.getByTestId('inbox-rework-input'), 'one more')
+    await user.click(screen.getByTestId('inbox-rework-send'))
+    await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text).join()).toContain('The item goes back to in progress.'))
+  })
+
   it('the detail sums up the check results without claiming they cover the current version, and adds no buttons', async () => {
     const check = (seq: number, node: string, result: string) => flowExec({ seq, node, status: 'ok', input_sha: 'b'.repeat(40), outputs: { result, output: '' } })
     rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({

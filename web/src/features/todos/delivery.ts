@@ -16,11 +16,14 @@ import type { ViewTodo } from './types'
 /** 找决定性事件时，第一页之外最多再往前翻几页。 */
 export const MAX_OLDER_PAGES = 5
 
-export type Delivery = { kind: 'ordinary' } | { kind: 'flow'; runId: string } | { kind: 'pending' } | { kind: 'unknown' }
+/** 运行结束之后在它的某个会话里做的工作记下的结果。 */
+export type FollowUpResult = Extract<TodoEvent, { kind: 'result' }>
+
+export type Delivery = { kind: 'ordinary' } | { kind: 'flow'; runId: string; followUp?: FollowUpResult } | { kind: 'pending' } | { kind: 'unknown' }
 
 /**
  * 从新到旧（只按 `seq`，时间戳可能相同）找第一条 `result` 或做完的 `flow_finished`，它决定交付是哪一种。
- * 停掉的运行不算交付。没有运行、或节点不支持流程的项只有普通派发。
+ * 带 `run_id` 的 `result` 是那次运行结束之后接着做的：交付仍是那次运行，结论换成这一条。停掉的运行不算交付。没有运行、或节点不支持流程的项只有普通派发。
  * 有运行的项要等节点这次就绪之后第一页读成功过才判定：断线期间做完的运行不在缓存里，按缓存判定会指向更早的会话。
  */
 export function selectDelivery({ hasRuns, supportsFlow, history }: { hasRuns: boolean; supportsFlow: boolean; history: Pick<HistoryEntry, 'events' | 'loaded' | 'loading' | 'hasMore' | 'failed' | 'olderPages' | 'fresh'> }): Delivery {
@@ -28,7 +31,7 @@ export function selectDelivery({ hasRuns, supportsFlow, history }: { hasRuns: bo
   if (!history.fresh) return history.failed ? { kind: 'unknown' } : { kind: 'pending' }
   const events: TodoEvent[] = [...history.events].sort((a, b) => b.seq - a.seq)
   for (const e of events) {
-    if (e.kind === 'result') return { kind: 'ordinary' }
+    if (e.kind === 'result') return e.run_id ? { kind: 'flow', runId: e.run_id, followUp: e } : { kind: 'ordinary' }
     if (e.kind === 'flow_finished' && e.outcome === 'done') return { kind: 'flow', runId: e.run_id }
   }
   if (history.failed) return { kind: 'unknown' }
@@ -54,11 +57,17 @@ export interface DeliveryState {
   resolving: boolean
   /** 流程交付的会话这会儿在干活（或排队、启动中、等审批）。 */
   stepActive: boolean
-  /** 流程结束之后那个会话又有过活动（含正在干活）：结论停在流程结束时。 */
+  /** 结论之后那个会话又有过活动（含正在干活）：结论是流程结束时的，或者 `followUp` 时是之前记下的那条结果。 */
   workedSince: boolean
+  /** 流程交付，但结论是运行结束之后某个会话里最近一次的结果。 */
+  followUp: boolean
+  /** 现在发给交付会话的话做完会记成新的结果、这一项回到处理中：节点支持（`flow_follow_up`），而且交付的是最近一次运行。 */
+  followUpRecorded: boolean
   detail?: FlowRunGetResult
   /** 流程交付里最后一条不在车道里、有会话的执行。 */
   finalExec?: FlowExec
+  /** 交付会话对应的执行：平时就是 `finalExec`；结论是之后的结果时是那个会话的执行。 */
+  sessionExec?: FlowExec
   canRetry: boolean
   retry: () => void
 }
@@ -103,6 +112,7 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
   const nodeId = item.node_id
   const history = useHistoryEntry(nodeId, item.id)
   const supportsFlow = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow === true)
+  const supportsFollowUp = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow_follow_up === true)
   const hasRuns = (item.runs?.length ?? 0) > 0
   const delivery = selectDelivery({ hasRuns, supportsFlow, history })
 
@@ -131,18 +141,26 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
   }, [online, nodeId, runId])
 
   const finalExec = detail?.execs.findLast((exec) => exec.lane == null && exec.session_id)
+  const followUp = delivery.kind === 'flow' ? delivery.followUp : undefined
+  const sessionExec = followUp ? detail?.execs.findLast((exec) => exec.session_id === followUp.session_id) : finalExec
+  // 和普通交付一样，运行详情读到之前不给会话
+  const flowSessionId = followUp ? (detail ? followUp.session_id : undefined) : (finalExec?.session_id ?? undefined)
   const ordinary = useLinkedSession(nodeId, delivery.kind === 'ordinary' ? item.sessions : undefined)
-  const flow = useLinkedSession(nodeId, finalExec?.session_id ? [finalExec.session_id] : undefined)
+  const flow = useLinkedSession(nodeId, flowSessionId ? [flowSessionId] : undefined)
   const linked = delivery.kind === 'ordinary' ? ordinary : flow
 
   const status: DeliveryState['status'] = delivery.kind === 'flow' ? (detail ? 'flow' : entry?.failed ? 'error' : 'pending') : delivery.kind
   const result = status === 'ordinary' ? latestResult(history.events) : undefined
-  const conclusion = detail ? flowConclusion(detail, finalExec) : result ? { ts_ms: result.ts_ms, text: result.text, truncated: result.truncated } : undefined
-  // 流程的会话不记 `result`、这一项也一直是待验收，所以靠会话摘要自己看：`updated_at_ms` 是最后一次活动的时间，和 `finished_ms` 同一个节点的时钟
+  const latest = followUp ?? result
+  const conclusion = detail && !followUp ? flowConclusion(detail, finalExec) : latest && (status === 'flow' || status === 'ordinary') ? { ts_ms: latest.ts_ms, text: latest.text, truncated: latest.truncated } : undefined
+  // 旧节点不记流程会话的 `result`、这一项也一直是待验收，所以靠会话摘要自己看：`updated_at_ms` 是最后一次活动的时间，和 `finished_ms` 同一个节点的时钟
   const stepSession = status === 'flow' ? linked.session : undefined
   const stepActive = !!stepSession && isSessionActive(stepSession)
   const finishedMs = detail?.run.finished_ms
-  const workedSince = stepActive || (!!stepSession && finishedMs != null && stepSession.updated_at_ms > finishedMs)
+  // 结论是之后记下的结果时和那条结果比：节点记 `result` 时这一轮的会话活动都已发生，正常接着做完不会晚于它。之后的工作可能
+  // 没记下（节点不支持、有了更新的运行、取消或出错、报告丢了）
+  const concludedMs = followUp ? followUp.ts_ms : finishedMs
+  const workedSince = stepActive || (!!stepSession && concludedMs != null && stepSession.updated_at_ms > concludedMs)
   const retry = useCallback(() => {
     if (runId) fetchRunDetail(nodeId, runId)
     else void loadHistory(nodeId, item.id)
@@ -156,8 +174,11 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
     resolving: status === 'pending' ? online : linked.resolving,
     stepActive,
     workedSince,
+    followUp: status === 'flow' && !!followUp,
+    followUpRecorded: status === 'flow' && supportsFollowUp && item.runs?.at(-1) === runId,
     detail,
     finalExec,
+    sessionExec,
     canRetry: status === 'error' || (status === 'unknown' && history.failed),
     retry,
   }

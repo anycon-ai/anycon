@@ -87,6 +87,8 @@ fn check_value(value: &str) -> RpcResult<()> {
 struct Target {
     template: Todo,
     attribute: Option<String>,
+    /// 调用带的来源会话：读写次数按它分开记。
+    origin: Option<String>,
 }
 
 /// 找到状态所属的模板并检查调用方（§ 26.11 的「谁能调」）。`need_on`：模板必须开着 `keep_state`（清空不要求）。
@@ -156,12 +158,12 @@ async fn resolve(
     if !agentish {
         attribute = None;
     }
-    Ok(Target { template, attribute })
+    Ok(Target { template, attribute, origin: origin_session.filter(|s| !s.is_empty()).map(str::to_string) })
 }
 
 fn count_use(c: &Ctx, t: &Target, write: bool) {
     if let Some(id) = &t.attribute {
-        c.sessions.todo_signal().count_state_use(id, write);
+        c.sessions.todo_signal().count_state_use(id, t.origin.as_deref(), write);
     }
 }
 

@@ -2154,3 +2154,6 @@ async fn one_pass_records_all_fifty_empty_branches() {
     assert_eq!(r.run(&run).await.status, FlowRunStatus::Done);
     r.finish().await;
 }
+
+#[path = "flow_exec/follow_up.rs"]
+mod follow_up;

@@ -345,7 +345,7 @@ struct St {
     tasks: HashMap<String, TaskTrack>,
     /// 下一个 [`TaskTrack::order`]。
     next_task_order: u64,
-    /// 从清单派出的会话（`row.todo_id`）：这一轮 agent 的最后一段文字（docs/spec/daemon.md § 22.4）。别的会话不收集。
+    /// 从清单派出的会话和流程运行的会话（`row.todo_id`）：这一轮 agent 的最后一段文字（docs/spec/daemon.md § 22.4）。别的会话不收集。
     last_text: crate::todo_dispatch::LastText,
     /// 已结束、但「turn 完成」被后台任务推迟了的轮次的结果：和推迟的 `turn_finished` 同一个时机交给清单（§ 22.4）。
     pending_results: Vec<crate::todo_dispatch::PendingResult>,
@@ -2422,6 +2422,20 @@ impl Sessions {
         Ok(())
     }
 
+    /// 运行里的会话这一轮结束时要不要记这一项的 `result`：它在运行的主线上，运行已经 `done`、而且是这一项最近的一次
+    /// （§ 30.11）。运行自己开的轮到不了这里：步骤要等那一轮结束才收尾，运行在所有步骤收尾之后才 `done`。和
+    /// [`Sessions::flow_guard`] 一样，会话锁里只读一次库。读不出来就不记，记一条警告：`activity` 不看这条结果在不在，
+    /// 这一项照样回到待验收，显示运行原来的交付。
+    async fn flow_takes_follow_ups(&self, st: &St, run_id: &str) -> bool {
+        match self.d.store.flow_takes_follow_ups(run_id, &st.row.id).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(session = %st.row.id, error = %e, "cannot read the state of a flow run; not recording this turn's result");
+                false
+            }
+        }
+    }
+
     /// 通知用：运行没结束的会话不发 `turn_finished`、`error`（§ 30.11）。读不出来按没结束算，记一条警告。
     async fn flow_silenced(&self, st: &St) -> bool {
         match self.flow_unfinished(st).await {
@@ -3456,14 +3470,32 @@ impl Sessions {
         self.add_turn_usage(st, usage.as_ref());
         // 从清单派出的会话：这一轮结束了，把 agent 的最后一段话交给清单（§ 22.4）。时机和 `turn_finished` 一样：
         // 正常结束的一轮在后台任务还在跑时推迟，到推迟的通知发出（或作废）时一起交；取消、出错的立即交
-        // 运行里的会话不记这一项的 `result`：每一步的结果在执行记录里（§ 22.4、§ 30.11）
-        if st.row.todo_id.is_some() && st.row.flow_run.is_none() {
+        // 运行里的会话：运行自己开的轮不记这一项的 `result`（每一步的结果在执行记录里）；运行结束之后在它主线的会话里正常
+        // 结束的一轮才记（§ 30.11）——记下的结果会换掉给人验收的结论，取消、出错的轮没有东西可换
+        if let Some(todo_id) = st.row.todo_id.clone() {
+            // 记不记都取走：下一轮没有文字时不能带出这一轮的
             let (text, truncated) = st.last_text.take();
-            st.pending_results.push(crate::todo_dispatch::PendingResult { turn: turn_id, text, truncated });
-            // 在结果记进「经过」之前，这一项的 `activity` 算 `working`（§ 22.3）
-            self.todo_signal.hold(&st.row.id);
-            if !(completed && st.background_tasks > 0) {
-                self.release_pending_results(st);
+            let run_id = st.row.flow_run.as_ref().map(|f| f.run_id.clone());
+            let records = match &run_id {
+                None => true,
+                Some(run) => completed && self.flow_takes_follow_ups(st, run).await,
+            };
+            if records {
+                st.pending_results.push(crate::todo_dispatch::PendingResult { turn: turn_id, text, truncated, run_id });
+                // 在结果记进「经过」之前，这一项的 `activity` 算 `working`（§ 22.3）
+                self.todo_signal.hold(&st.row.id);
+                if !(completed && st.background_tasks > 0) {
+                    self.release_pending_results(st);
+                }
+            } else {
+                // 之前那一轮的结果还没记下（推迟着，或者在队列里：进程退出时摘进程的一步已经交出去了）：这一轮不记，
+                // 不能丢掉读写次数，那条结果记下时要带上。推迟着的也在这时交出，时机同记结果的一轮
+                if !self.todo_signal.is_held(&st.row.id) {
+                    self.todo_signal.drop_state_use(&todo_id, &st.row.id);
+                }
+                if !(completed && st.background_tasks > 0) {
+                    self.release_pending_results(st);
+                }
             }
         }
         st.turn = None;
@@ -3928,7 +3960,7 @@ impl Sessions {
                     st.text_buf_seq = st.row.last_seq + 1;
                 }
                 st.text_buf.push_str(&text);
-                if st.row.todo_id.is_some() && st.row.flow_run.is_none() {
+                if st.row.todo_id.is_some() {
                     st.last_text.push(&text);
                 }
                 let flush = st.text_buf.len() >= FTS_FLUSH_BYTES;

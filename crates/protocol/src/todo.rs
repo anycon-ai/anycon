@@ -542,6 +542,10 @@ pub enum TodoEventData {
         turn: u64,
         text: String,
         truncated: bool,
+        /// 这一轮是流程运行结束之后在它的某个会话里做的（docs/spec/daemon.md § 30.11）：那次运行的 id。普通派发会话的结果没有，
+        /// 旧 daemon 的记录也没有。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
     },
     /// 人改了状态（这一项有过派发之后才记）。会话引起的变化不在这里：它是算出来的 `activity`，不存、不进「经过」。
     State {
@@ -1009,11 +1013,24 @@ mod tests {
         let r = TodoEvent {
             seq: 1,
             ts_ms: 1,
-            data: TodoEventData::Result { session_id: "s".into(), turn: 2, text: String::new(), truncated: false },
+            data: TodoEventData::Result {
+                session_id: "s".into(),
+                turn: 2,
+                text: String::new(),
+                truncated: false,
+                run_id: None,
+            },
         };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["kind"], "result");
-        assert_eq!(serde_json::from_value::<TodoEvent>(v).unwrap(), r);
+        // 普通会话的结果不带 `run_id`，旧记录（没有这个字段）照常读出
+        assert!(v.get("run_id").is_none());
+        assert_eq!(serde_json::from_value::<TodoEvent>(v.clone()).unwrap(), r);
+        let mut follow_up = v;
+        follow_up["run_id"] = serde_json::json!("r1");
+        let parsed: TodoEvent = serde_json::from_value(follow_up.clone()).unwrap();
+        assert!(matches!(&parsed.data, TodoEventData::Result { run_id: Some(id), .. } if id == "r1"));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), follow_up);
     }
 
     #[test]

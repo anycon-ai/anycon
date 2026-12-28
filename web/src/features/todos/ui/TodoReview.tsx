@@ -43,12 +43,12 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const order = useNodes((s) => s.order)
   const history = useHistoryEntry(nodeId, item.id)
   const delivery = useDelivery(item, online)
-  const { session, resolving, detail, finalExec, conclusion } = delivery
+  const { session, resolving, detail, finalExec, sessionExec, conclusion, followUp } = delivery
   const flowRun = detail?.run
   const verdictText = conclusion?.verdict ? t(`flows.builtin.verdict.${conclusion.verdict}`) : undefined
   // 定不下来是哪次交付、或运行还没读到：不知道会话是哪一个，不写「会话不存在」
   const undecided = delivery.status === 'pending' || delivery.status === 'unknown' || delivery.status === 'error'
-  const stepTarget = delivery.status === 'flow' && detail && finalExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, finalExec) }) : undefined
+  const stepTarget = delivery.status === 'flow' && detail && sessionExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, sessionExec) }) : undefined
   const flowNoSession = delivery.status === 'flow' && !session && !resolving
   // 流程交付分开写：跑完了、结论、检查
   const flowDetail = delivery.status === 'flow' ? detail : undefined
@@ -138,6 +138,8 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
     setSending(true)
     const isRun = delivery.status === 'flow'
     try {
+      // 节点会把这一轮记成新结果时，说法和普通交付一样
+      const stays = isRun && !delivery.followUpRecorded
       const r = await sendMessage(nodeId, session.id, text.trim())
       // `failed`：节点拒绝了，留着输入框和文字。`unsent`：链路断了，消息已经在会话的「未发送」队列里，重连时会用同一个 id 自动重发
       // （超时的话它也可能已经到了）：说清楚「还没送到、会自动发」，清掉草稿，不再邀请用户把同一段话再发一次
@@ -147,8 +149,8 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
         clearText()
         setReworking(false)
       } else {
-        const sentKey = isRun ? 'todos.reviewPage.reworkSentStep' : 'todos.reviewPage.reworkSent'
-        const queuedKey = isRun ? 'todos.reviewPage.reworkQueuedStep' : 'todos.reviewPage.reworkQueued'
+        const sentKey = stays ? 'todos.reviewPage.reworkSentStep' : 'todos.reviewPage.reworkSent'
+        const queuedKey = stays ? 'todos.reviewPage.reworkQueuedStep' : 'todos.reviewPage.reworkQueued'
         toast.info(t(r.state === 'queued' ? queuedKey : sentKey))
         clearText()
         setReworking(false)
@@ -223,9 +225,14 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
 
           <section className="space-y-2" aria-labelledby="review-conclusion" data-testid="review-conclusion">
             <h3 id="review-conclusion" className="text-sm font-semibold">
-              {t(!flowDetail ? 'todos.reviewPage.conclusion' : builtin ? 'todos.reviewPage.flowReview.verdictHeading' : 'todos.reviewPage.flowReview.lastStepHeading')}
+              {t(!flowDetail || followUp ? 'todos.reviewPage.conclusion' : builtin ? 'todos.reviewPage.flowReview.verdictHeading' : 'todos.reviewPage.flowReview.lastStepHeading')}
             </h3>
-            {flowDetail && !builtin && finalExec ? <p className="text-xs text-fg-muted" data-testid="review-conclusion-step">{t('todos.reviewPage.flowReview.fromStep', { step: execStepLabel(t, flowDetail, finalExec) })}</p> : null}
+            {flowDetail && followUp ? (
+              <p className="text-xs text-fg-muted" data-testid="review-follow-up">
+                {sessionExec ? t('todos.reviewPage.flowReview.followUpFrom', { step: execStepLabel(t, flowDetail, sessionExec) }) : t('todos.reviewPage.flowReview.followUp')}
+              </p>
+            ) : null}
+            {flowDetail && !followUp && !builtin && finalExec ? <p className="text-xs text-fg-muted" data-testid="review-conclusion-step">{t('todos.reviewPage.flowReview.fromStep', { step: execStepLabel(t, flowDetail, finalExec) })}</p> : null}
             {delivery.status === 'error' ? (
               <p className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert">
                 {t('flows.runLoadFailed')}
@@ -259,7 +266,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
             ) : null}
             {delivery.workedSince && session ? (
               <p className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted" data-testid="review-worked-since">
-                {t('todos.reviewPage.workedSince')}
+                {t(followUp ? 'todos.reviewPage.workedSinceResult' : 'todos.reviewPage.workedSince')}
                 <SessionRef nodeId={nodeId} sessionId={session.id} label={t('todos.reviewPage.openSession')} />
               </p>
             ) : null}

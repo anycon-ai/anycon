@@ -8601,6 +8601,11 @@
           "description": "支持流程的定义、运行和人的控制（docs/spec/daemon.md § 30）。旧 daemon 没有这个字段，读作 false。",
           "type": "boolean"
         },
+        "flow_follow_up": {
+          "default": false,
+          "description": "运行结束之后在它主线的会话里正常结束的轮会记成这一项的 `result`（带 `run_id`），`activity` 也跟着这些会话走\n（docs/spec/daemon.md § 30.11）。旧节点缺省为 false：结束了的运行一直是 `review`。",
+          "type": "boolean"
+        },
         "flow_parallel": {
           "default": false,
           "description": "支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。",
@@ -15078,6 +15083,13 @@
               "const": "result",
               "type": "string"
             },
+            "run_id": {
+              "description": "这一轮是流程运行结束之后在它的某个会话里做的（docs/spec/daemon.md § 30.11）：那次运行的 id。普通派发会话的结果没有，\n旧 daemon 的记录也没有。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "session_id": {
               "type": "string"
             },
@@ -15612,6 +15624,13 @@
             "kind": {
               "const": "result",
               "type": "string"
+            },
+            "run_id": {
+              "description": "这一轮是流程运行结束之后在它的某个会话里做的（docs/spec/daemon.md § 30.11）：那次运行的 id。普通派发会话的结果没有，\n旧 daemon 的记录也没有。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "session_id": {
               "type": "string"

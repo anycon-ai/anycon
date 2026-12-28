@@ -116,10 +116,9 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
   )
 }
 
-/** 通过：先标「在这里处理的」（条目消失后选中和焦点落到下一条），再改状态。 */
+/** 通过：发请求之前标「在这里处理的」（条目消失后选中和焦点落到下一条）；要先确认而没确认的不标。 */
 function approve(todo: ViewTodo): void {
-  holdHandled(`review:${todo.node_id}:${todo.id}`)
-  void setTodoState(todo, 'done')
+  void setTodoState(todo, 'done', { onProceed: () => holdHandled(`review:${todo.node_id}:${todo.id}`) })
 }
 
 /** 详情：结论（agent 最后一段话，消毒的 Markdown）、改动统计、三个动作，和验收页的链接。 */

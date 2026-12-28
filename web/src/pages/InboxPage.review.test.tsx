@@ -27,6 +27,10 @@ import { useUi } from '@/stores/ui'
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}, { pathname: '/inbox' }))
 
 import { InboxPage } from './InboxPage'
+import { endRuns, startRun } from '@/test/flowRuns'
+import { resetRunStop, useRunStop } from '@/features/todos/runStop'
+import { detailFocusable } from '@/features/inbox/useSelection'
+import { RunStopDialog } from '@/features/todos/ui/RunStopDialog'
 
 const A = 'a'.repeat(32)
 const info = { capabilities: { todo: true } } as unknown as NodeInfo
@@ -460,5 +464,91 @@ describe('an item delivered by a flow run', () => {
     await reconnect()
     expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Old ordinary report.')
     expect(screen.getByTestId('inbox-detail-approve')).toBeEnabled()
+  })
+})
+
+describe('Approve with a flow run that has not finished', () => {
+  afterEach(() => {
+    endRuns()
+    useRunStop.setState({ open: false, request: null })
+  })
+
+  it.each(['inbox-approve', 'inbox-detail-approve'])('%s asks first; declining keeps the row and marks nothing as handled here', async (button) => {
+    const user = userEvent.setup()
+    await load(reviewItem('a'))
+    render(<RunStopDialog />)
+    act(() => startRun(A, 'a'))
+    if (button === 'inbox-detail-approve') await user.click(within(reviewRows()[0]!).getByTestId('inbox-row-main'))
+    await user.click(await screen.findByTestId(button))
+    expect(screen.getByTestId('todo-run-stop-dialog')).toBeInTheDocument()
+    expect(daemon.log.filter((l) => l.method === 'todo.update')).toEqual([])
+    await user.click(screen.getByTestId('todo-run-stop-keep'))
+    expect(reviewRows()).toHaveLength(1)
+    expect([...useInflight.getState().handled]).toEqual([])
+    await user.click(screen.getByTestId(button))
+    await user.click(screen.getByTestId('todo-run-stop-confirm'))
+    await waitFor(() => expect(daemon.todos.get('a')!.state).toBe('done'))
+  })
+})
+
+// jsdom 没有动画：给确认框加一个退场动画名，Radix 就会等 `animationend` 再拿掉它，和浏览器里一样在框还没收掉时处理后面的事
+describe('focus after confirming, while the dialog is still animating out', () => {
+  let style: HTMLStyleElement
+  beforeEach(() => {
+    style = document.createElement('style')
+    style.textContent = '[data-testid="todo-run-stop-dialog"][data-state="closed"] { animation-name: dialog-out; }'
+    document.head.append(style)
+  })
+  afterEach(() => {
+    style.remove()
+    endRuns()
+    resetRunStop()
+    resetViewport()
+  })
+
+  const rowMain = (title: string): HTMLElement => screen.getAllByTestId('inbox-row-main').find((el) => el.textContent?.includes(title))!
+  async function confirmWhileOpen(button: string, id: string, state: string): Promise<void> {
+    const user = userEvent.setup()
+    await user.click(screen.getAllByTestId(button)[0]!)
+    await user.click(screen.getByTestId('todo-run-stop-confirm'))
+    await waitFor(() => expect(daemon.todos.get(id)!.state).toBe(state))
+    await flush()
+    const dialog = screen.getByTestId('todo-run-stop-dialog')
+    expect(dialog).toHaveAttribute('data-state', 'closed')
+    // jsdom 没有 `AnimationEvent`，`fireEvent.animationEnd` 带不上 `animationName`
+    act(() => void dialog.dispatchEvent(Object.assign(new Event('animationend'), { animationName: 'dialog-out' })))
+    await flush()
+    expect(screen.queryByTestId('todo-run-stop-dialog')).toBeNull()
+  }
+
+  it.each([
+    ['desktop', 'inbox-approve'],
+    ['desktop', 'inbox-detail-approve'],
+    ['phone', 'inbox-approve'],
+    ['phone', 'inbox-detail-approve'],
+    ['tablet', 'inbox-detail-approve'],
+  ] as const)('%s, %s: focus goes to the next item', async (viewport, button) => {
+    setViewport(viewport)
+    await load(reviewItem('a', { updated_ms: 100 }), reviewItem('b', { updated_ms: 200 }))
+    render(<RunStopDialog />)
+    act(() => startRun(A, 'a'))
+    expect(reviewRows()[0]).toHaveTextContent('review a')
+    await userEvent.setup().click(rowMain('review a'))
+    await flush()
+    await confirmWhileOpen(button, 'a', 'done')
+    if (viewport === 'tablet') expect(document.activeElement).toBe(detailFocusable())
+    else expect(document.activeElement).toBe(rowMain('review b'))
+  })
+
+  it.each(['desktop', 'phone'] as const)('%s, dismissing a “later” item: focus goes to the next one', async (viewport) => {
+    setViewport(viewport)
+    const later = (id: string, created_ms: number) => todoItem({ id, title: `later ${id}`, source: { kind: 'agent' }, unreviewed: true, created_ms })
+    await load(later('a', 100), later('b', 200))
+    render(<RunStopDialog />)
+    act(() => startRun(A, 'a'))
+    await userEvent.setup().click(rowMain('later a'))
+    await flush()
+    await confirmWhileOpen('inbox-dismiss', 'a', 'dropped')
+    expect(document.activeElement).toBe(rowMain('later b'))
   })
 })

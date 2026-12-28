@@ -5,6 +5,7 @@ import { removeStaticBootSplash } from '@/components/BootSplash'
 import { DocumentTitle } from '@/components/DocumentTitle'
 import { ThemeEffects } from '@/components/ThemeEffects'
 import { Toaster } from '@/ui/Toaster'
+import { RunStopDialog } from '@/features/todos/ui/RunStopDialog'
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   component: RootComponent,
@@ -19,6 +20,7 @@ function RootComponent() {
       <ThemeEffects />
       <DocumentTitle />
       <Outlet />
+      <RunStopDialog />
       <Toaster />
     </>
   )

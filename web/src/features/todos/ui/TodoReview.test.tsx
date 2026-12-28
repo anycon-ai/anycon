@@ -23,6 +23,9 @@ import { useReworkDrafts } from '../reworkDraft'
 import { resetTodosMemory, syncTodos } from '../service'
 import { useTodoView, useTodos } from '../store'
 import { TodoReview } from './TodoReview'
+import { endRuns, startRun } from '@/test/flowRuns'
+import { useRunStop } from '../runStop'
+import { RunStopDialog } from './RunStopDialog'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
 
@@ -849,3 +852,43 @@ describe('which delivery the page reviews', () => {
   })
 })
 
+describe('with a flow run that has not finished', () => {
+  afterEach(() => {
+    endRuns()
+    useRunStop.setState({ open: false, request: null })
+  })
+
+  it.each([
+    ['review-approve', 'done'],
+    ['review-drop', 'dropped'],
+  ])('%s asks first; declining sends nothing and asks no clean-up question', async (button, next) => {
+    const user = userEvent.setup()
+    await mount()
+    render(<RunStopDialog />)
+    act(() => startRun(N, 't1'))
+    const updates = () => daemon.log.filter((l) => l.method === 'todo.update')
+    await user.click(screen.getByTestId(button))
+    expect(screen.getByTestId('todo-run-stop-dialog')).toBeInTheDocument()
+    expect(updates()).toEqual([])
+    await user.click(screen.getByTestId('todo-run-stop-keep'))
+    expect(screen.queryByTestId('review-cleanup-dialog')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(daemon.todos.get('t1')!.state).toBe('open')
+    await user.click(screen.getByTestId(button))
+    await user.click(screen.getByTestId('todo-run-stop-confirm'))
+    await waitFor(() => expect(daemon.todos.get('t1')!.state).toBe(next))
+  })
+
+  it('worktrees that show up while the dialog is open are still offered for clean-up', async () => {
+    const user = userEvent.setup()
+    const session = useSessions.getState().list[SID]!
+    useSessions.setState({ list: { [SID]: { ...session, worktree: undefined } as never } })
+    await mount()
+    render(<RunStopDialog />)
+    act(() => startRun(N, 't1'))
+    await user.click(screen.getByTestId('review-drop'))
+    act(() => useSessions.setState({ list: { [SID]: session } }))
+    await user.click(screen.getByTestId('todo-run-stop-confirm'))
+    expect(await screen.findByTestId('review-cleanup-dialog')).toBeInTheDocument()
+  })
+})

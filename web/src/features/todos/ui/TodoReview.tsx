@@ -159,11 +159,15 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
     const w = s.list[id]?.worktree
     return w?.state === 'active' || w?.state === 'kept'
   }).join(','))
+  // 确认框开着时会话列表可能变了：确认之后读最新的一次渲染，不用点按钮那一刻的值
+  const latest = useRef({ worktreeSessions, resolving })
+  latest.current = { worktreeSessions, resolving }
   const drop = async (): Promise<void> => {
-    await setTodoState(item, 'dropped')
+    let seen = latest.current
+    if (!(await setTodoState(item, 'dropped', { onProceed: () => (seen = latest.current) }))) return
     // 问一句要不要连 worktree（和分支）一起清掉；会话和它的记录都留着
     // 会话列表还没定下来（正在找）时不知道有哪些 worktree：不问，用户可以之后在节点设置的 worktree 列表里清
-    if (worktreeSessions !== '' && !resolving) setDropCleanup(true)
+    if (seen.worktreeSessions !== '' && !seen.resolving) setDropCleanup(true)
   }
 
   const [pushing, setPushing] = useState(false)

@@ -16,7 +16,7 @@ import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { useUi } from '@/stores/ui'
-import { addTodo, classifyReplayError, forgetNodeTodos, MAX_DROPS, reloadFromDb, deleteTodo, discardOp, handleTodoChanged, hydrateTodos, loadClosed, MAX_LINK_FAILURES, refreshAfterReplay, replayOutbox, resetTodosMemory, RETRY_BASE_MS, RETRY_MAX_MS, retryOp, setClosedExpanded, syncTodos, updateTodo } from './service'
+import { addTodo, classifyReplayError, forgetNodeTodos, MAX_DROPS, reloadFromDb, deleteTodo, discardOp, handleTodoChanged, hydrateTodos, loadClosed, MAX_LINK_FAILURES, refreshAfterReplay, replayOutbox, resetTodosMemory, RETRY_BASE_MS, RETRY_MAX_MS, retryOp, setClosedExpanded, syncTodos, updateTodoUnguarded as updateTodo } from './service'
 import { useDrafts } from './drafts'
 import { useTodos, viewOf } from './store'
 

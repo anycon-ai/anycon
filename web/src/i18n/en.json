@@ -1339,6 +1339,28 @@
       "storage": {
         "failed": "Could not save this on this device (storage is full or unavailable). Nothing was changed."
       }
+    },
+    "runStop": {
+      "closeTitle": "This to-do's flow run has not finished",
+      "closeBody": "“{{title}}” has a flow run that has not finished. Closing the to-do cancels it, and a cancelled run cannot be resumed. The changes made so far stay on the run's branch.",
+      "keep": "Keep it open",
+      "confirmClose": "Cancel the run and close",
+      "deleteTitle": "This to-do's flow run has not finished",
+      "deleteBody": "“{{title}}” has a flow run that has not finished. Deleting it cancels the run and deletes its records.",
+      "confirmDelete": "Cancel the run and delete",
+      "deleteNote": "Its flow run has not finished: deleting cancels the run and deletes its records.",
+      "bulkTitle": "Some flow runs have not finished",
+      "bulkBody_one": "{{count}} of the selected to-dos has a flow run that has not finished. Closing it cancels the run, and a cancelled run cannot be resumed. The changes made so far stay on the run's branch.",
+      "bulkBody_other": "{{count}} of the selected to-dos have flow runs that have not finished. Closing them cancels the runs, and a cancelled run cannot be resumed. The changes made so far stay on each run's branch.",
+      "cancelAll": "Cancel",
+      "others": "Close only the others",
+      "confirmBulk": "Cancel the runs and close all",
+      "markedDone": "“{{title}}” marked done and its run cancelled. Undo only reopens the to-do",
+      "markedDropped": "“{{title}}” dropped and its run cancelled. Undo only reopens the to-do",
+      "markedStopped": "“{{title}}” stopped repeating and its run cancelled. Undo only reopens the to-do",
+      "queuedDone": "“{{title}}” marked done here, not sent yet. Its run is cancelled when the node receives this. Undo only reopens the to-do",
+      "queuedDropped": "“{{title}}” dropped here, not sent yet. Its run is cancelled when the node receives this. Undo only reopens the to-do",
+      "queuedStopped": "“{{title}}” set to stop repeating, not sent yet. Its run is cancelled when the node receives this. Undo only reopens the to-do"
     }
   },
   "spaces": {
@@ -1443,8 +1465,11 @@
         "offlineTarget": "{{node}} is offline, so the to-do cannot be moved there now.",
         "queued": "This to-do has changes that are not sent yet. Wait until they are synced, then try again.",
         "unreviewed": "This to-do was added automatically (for example by an agent) and you have not accepted it. Accept it first (a moved copy would be recorded as added by you).",
-        "draft": "You have unsaved edits to this to-do. Save or discard them first."
-      }
+        "draft": "You have unsaved edits to this to-do. Save or discard them first.",
+        "activeRun": "This to-do's flow run has not finished. Wait for it to finish, or cancel the run, then move it."
+      },
+      "copyRunning": "The copy on {{node}} has a flow run that has not finished, so it was not deleted. Wait for it to finish, or cancel the run.",
+      "runsNote": "Flow run records do not move with it: moving deletes the to-do on this node, and its run records with it."
     }
   },
   "toast": {

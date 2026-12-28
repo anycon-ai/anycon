@@ -9,7 +9,7 @@ import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { useUi } from '@/stores/ui'
-import { addTodo, deleteTodo, discardOp, forgetNodeTodos, handleTodoChanged, hydrateTodos, loadClosed, reloadFromDb, replayOutbox, resetTodosMemory, retryOp, syncTodos, updateTodo } from './service'
+import { addTodo, deleteTodo, discardOp, forgetNodeTodos, handleTodoChanged, hydrateTodos, loadClosed, reloadFromDb, replayOutbox, resetTodosMemory, retryOp, syncTodos, updateTodoUnguarded as updateTodo } from './service'
 import { nodeSupportsTodo, useTodos, viewOf } from './store'
 
 const NODE = 'n'.repeat(32)

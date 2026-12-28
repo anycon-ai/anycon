@@ -18,6 +18,7 @@ import { resetTodosMemory, syncTodos } from './service'
 import { useTodos, viewOf } from './store'
 import { MoveTodoDialog } from './ui/MoveTodoDialog'
 import { chooseOption, groupsOf } from '@/test/select'
+import { endRuns, enableFlow, startRun } from '@/test/flowRuns'
 
 const SRC = 's'.repeat(32)
 const SAME = 'm'.repeat(32)
@@ -1143,6 +1144,52 @@ describe('while the copy is being deleted', () => {
     expect(await resumeMove(SRC, 'it')).toMatchObject({ ok: false, stage: 'blocked', block: 'copyDeleting' })
     release()
     expect(await removing).toEqual({ stage: 'done' })
+    expect(daemons[SRC]!.todos.has('it')).toBe(true)
+  })
+})
+
+describe('flow runs', () => {
+  afterEach(() => endRuns())
+
+  it('an unfinished run blocks the move: nothing is sent, and the dialog follows the run as it ends', async () => {
+    startRun(SRC, 'it')
+    expect(moveBlock(itemOnSrc(), SAME)).toBe('activeRun')
+    expect(await moveTodo(itemOnSrc(), SAME)).toMatchObject({ ok: false, stage: 'blocked', block: 'activeRun' })
+    expect(log).toEqual([])
+    render(<MoveTodoDialog item={itemOnSrc()} open onOpenChange={vi.fn()} />)
+    expect(screen.getByTestId('move-blocked')).toHaveTextContent('Wait for it to finish, or cancel the run')
+    act(() => endRuns())
+    expect(screen.queryByTestId('move-blocked')).toBeNull()
+  })
+
+  it('finished runs: the dialog says their records do not move; no sentence without runs or without flow support', async () => {
+    const withRuns = { ...itemOnSrc(), runs: ['r0'] }
+    const first = render(<MoveTodoDialog item={withRuns} open onOpenChange={vi.fn()} />)
+    expect(screen.queryByTestId('move-runs-note')).toBeNull()
+    act(() => enableFlow(SRC))
+    expect(screen.getByTestId('move-runs-note')).toHaveTextContent('Flow run records do not move with it')
+    first.unmount()
+    render(<MoveTodoDialog item={itemOnSrc()} open onOpenChange={vi.fn()} />)
+    expect(screen.queryByTestId('move-runs-note')).toBeNull()
+  })
+
+  it('does not delete the copy on the target while a run on it is unfinished', async () => {
+    daemons[SRC]!.failNext('todo.delete', rpcError('internal'))
+    const r = await moveTodo(itemOnSrc(), SAME)
+    startRun(SAME, r.ok ? '' : entryOf()!.targetId)
+    log = []
+    expect(await removeCopy(SRC, 'it')).toEqual({ stage: 'blocked', block: 'activeRun' })
+    // 只读过原节点，没有向目标发删除
+    expect(log).toEqual(['s:todo.get'])
+    expect(daemons[SAME]!.todos.size).toBe(1)
+  })
+
+  it('a run on the source item does not block deleting the copy on the target', async () => {
+    daemons[SRC]!.failNext('todo.delete', rpcError('internal'))
+    await moveTodo(itemOnSrc(), SAME)
+    startRun(SRC, 'it')
+    expect(await removeCopy(SRC, 'it')).toEqual({ stage: 'done' })
+    expect(daemons[SAME]!.todos.size).toBe(0)
     expect(daemons[SRC]!.todos.has('it')).toBe(true)
   })
 })

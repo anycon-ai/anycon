@@ -231,7 +231,7 @@ function RemoteResult({ event, time }: { event: RemoteResultEvent; time?: string
     >
       {event.text ? (
         <div className={historyQuoteClass} data-testid="remote-result-text">
-          <Markdown text={event.text} />
+          <Markdown assistant text={event.text} />
         </div>
       ) : (
         <p className="text-xs text-fg-subtle">{t('todos.history.noText')}</p>

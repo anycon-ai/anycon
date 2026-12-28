@@ -123,7 +123,7 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
             <HistoryCard icon={FileText} tone="success" time={when(e.ts_ms)} title={t('todos.history.result', { agent: cleanHintText(agentOf.get(e.session_id)) || t('todos.history.agent'), turn: e.turn })} actions={<SessionRef nodeId={item.node_id} sessionId={e.session_id} />}>
               {e.text ? (
                 <div className={historyQuoteClass} data-testid="history-result-text">
-                  <Markdown text={e.text} />
+                  <Markdown assistant text={e.text} />
                 </div>
               ) : (
                 <p className="text-xs text-fg-subtle">{t('todos.history.noText')}</p>

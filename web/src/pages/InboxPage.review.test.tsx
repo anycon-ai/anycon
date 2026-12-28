@@ -110,10 +110,11 @@ describe('To review section', () => {
 
   it('clicking a row shows the conclusion (sanitised Markdown) and the three actions plus the review page link', async () => {
     const user = userEvent.setup()
-    rpc.handlers['todo.history'] = () => ({ events: [result('Done. <script>alert(1)</script> **bold**')], has_more: false })
+    rpc.handlers['todo.history'] = () => ({ events: [result('Done. <script>alert(1)</script> **bold**\n\n::git-stage{cwd="/w"}')], has_more: false })
     await load(reviewItem('r1'))
     await user.click(screen.getByTestId('inbox-row-main'))
     const box = await screen.findByTestId('inbox-review-result')
+    expect(within(box).getByTestId('assistant-marker')).toHaveTextContent('Git staging')
     expect(box).toHaveTextContent('Done.')
     expect(box.querySelector('script')).toBeNull()
     expect(screen.getByTestId('inbox-detail-approve')).toBeEnabled()

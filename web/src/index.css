@@ -293,10 +293,12 @@ html[data-font='lg'] {
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
-.md > :first-child {
+.md > :first-child,
+.md .md-card > :first-child {
   margin-top: 0;
 }
-.md > :last-child {
+.md > :last-child,
+.md .md-card > :last-child {
   margin-bottom: 0;
 }
 .md p,

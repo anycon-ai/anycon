@@ -5,8 +5,8 @@ import { useTranslation } from 'react-i18next'
 import remarkGfm from 'remark-gfm'
 import { ViewableImage } from '@/features/attachments/ui/ViewableImage'
 import { LOCAL_SCHEME } from '@/features/files/localPaths'
-import { AssistantMarker } from './AssistantMarker'
-import { assistantMarkers } from './assistantMarkers'
+import { AssistantContainer, AssistantMarker, CodexLink, RecommendedMark } from './AssistantMarker'
+import { assistantMarkers, mayHaveMarkers } from './assistantMarkers'
 import { CodeBlock } from './CodeBlock'
 
 const remarkPlugins = [remarkGfm]
@@ -29,6 +29,10 @@ function urlTransform(url: string, key: string, node: { tagName?: string }): str
   if (LOCAL_SCHEME.test(url)) return url
   return defaultUrlTransform(url)
 }
+
+/** Codex 的应用内链接。只在助手消息里留下，交给 `CodexLink`，从不原样成为 `href`。 */
+const CODEX_LINK = /^codex:\/\//i
+const assistantUrlTransform: typeof urlTransform = (url, key, node) => (key === 'href' && CODEX_LINK.test(url) ? url : urlTransform(url, key, node))
 
 /**
  * 这段内容在 Markdown 链接里（`[![图](a.png)](链接)`）：图片就不再包成「点了看大图」的按钮——按钮不能放进链接，点了也该照链接走。
@@ -180,21 +184,28 @@ const isLocalUrl = (local: LocalFiles, url: string): boolean => !isAbsoluteUrl(u
  * （刻意没开 `skipHtml`——那会把 `Vec<String>` 里的 `<String>` 当成标签吞掉）。
  * `streaming` 为 true 时代码块不高亮、末尾带闪烁光标。`local` 见 [`LocalFiles`]：只有渲染节点上的文件时才传，
  * 绝对地址（外部链接、远程图片、`data:`）的处理和消息里完全一样。
+ * `assistant`：文字是 agent 的回复，里面的 Codex 标记显示成卡片（`assistantMarkers.ts`）。用户写的内容和文件不传。
  */
 export const Markdown = memo(function Markdown({ text, streaming, local, assistant }: { text: string; streaming?: boolean; local?: LocalFiles; assistant?: boolean }) {
-  const markers = assistant && /\uE200|:(?:codex-|code-comment|git-|browser-complete)/.test(text)
+  const markers = assistant && mayHaveMarkers(text)
   return (
     <div className={streaming ? 'md stream-caret' : 'md'}>
       <ReactMarkdown
         remarkPlugins={markers ? [...remarkPlugins, assistantMarkers(text, !!streaming)] : remarkPlugins}
-        urlTransform={urlTransform}
+        urlTransform={assistant ? assistantUrlTransform : urlTransform}
         components={{
           mark: function MarkdownMarker({ node, children }) {
             const linked = useInMarkdownLink()
             const raw = node?.properties.dataMarker
+            if (node?.properties.dataRecommended) return <RecommendedMark />
             return linked || typeof raw !== 'string' ? children : <AssistantMarker raw={raw} local={local} />
           },
+          aside: ({ node, children }) => {
+            const raw = node?.properties.dataMarker
+            return typeof raw === 'string' ? <AssistantContainer raw={raw}>{children}</AssistantContainer> : <>{children}</>
+          },
           a: ({ node: _n, ...props }: ComponentProps<'a'> & { node?: unknown }) => {
+            if (assistant && typeof props.href === 'string' && CODEX_LINK.test(props.href)) return <CodexLink href={props.href}>{inLink(props.children)}</CodexLink>
             if (local && typeof props.href === 'string' && isLocalUrl(local, props.href)) {
               const path = local.resolve(props.href)
               if (path !== null) return local.link(path, inLink(props.children))

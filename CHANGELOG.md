@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- The web app shows Codex automation references, citations, visualizations, suggested follow-ups, review comments and Git activity in replies. Open a marker to inspect or copy its original text. These are read-only and never trigger an action on their own.
+- Questions with options, drafts (email, message, post, document), created tasks and saved templates that Codex writes in a reply are shown as cards instead of raw `:::` and `::` text. A draft has a button that copies only its text. Answer a question in the message box; its options are not buttons. A marker that Anycon does not know yet is folded, with its original text one click away.
+- File citations show the page, or the sheet and range, that they point to; review comments show their priority; draft pull requests are marked as drafts. A Codex review link (`codex://review`) opens the pull request it names.
+- The result of a to-do, in its history, on the review page, in the inbox and in results from other nodes, shows these markers the same way as the conversation.
+
 ### Changed
 
 - The session sidebar now uses the same thin scrollbar as the conversation, including in the mobile drawer.
@@ -13,10 +20,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - "Refresh" on the "A new version of the web app is ready" banner could seem to do nothing. If the old version still had an unfinished request, the browser waited for it, for up to 5 minutes in Chrome; the old version now drops the code highlighting files it is still loading. A tab opened with a hard reload never refreshed at all. The button now shows that the update is in progress, and the banner explains when the browser is still waiting. "Reload" on the "The hub does not support this version" banner now switches to the new version when one is ready. You will notice this from the update after this one, because the banner and its button belong to the version you are updating from.
 
 ## [0.6.7] - 2026-12-26
-
-### Added
-
-- The web app shows Codex automation references, citations, visualizations, suggested follow-ups, review comments and Git activity in replies. Open a marker to inspect or copy its original text. These are read-only and never trigger an action on their own.
 
 ### Fixed
 

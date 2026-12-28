@@ -92,10 +92,11 @@ afterEach(() => {
 
 describe('the conclusion comes first', () => {
   it('shows the latest result (sanitised Markdown), the changed files with line counts, and links to the session', async () => {
-    rpc.handlers['todo.history'] = () => ({ events: [result(2, 'Fixed it. <script>alert(1)</script> **bold**'), result(1, 'older')], has_more: false })
+    rpc.handlers['todo.history'] = () => ({ events: [result(2, 'Fixed it. <script>alert(1)</script> **bold**\n\n::git-stage{cwd="/w"}'), result(1, 'older')], has_more: false })
     await mount()
     expect(await screen.findByTestId('review-result')).toHaveTextContent('Fixed it.')
     expect(screen.getByTestId('review-result').querySelector('script')).toBeNull()
+    expect(within(screen.getByTestId('review-result')).getByTestId('assistant-marker')).toHaveTextContent('Git staging')
     expect(screen.getByTestId('review-result')).not.toHaveTextContent('older')
     expect(await screen.findByTestId('review-changes')).toHaveTextContent('2 files changed')
     expect(screen.getByTestId('review-changes')).toHaveTextContent('+13')

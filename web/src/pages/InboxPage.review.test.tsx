@@ -3,10 +3,10 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NodeInfo } from '@/protocol'
+import { METHODS, type NodeInfo } from '@/protocol'
 import * as db from '@/db'
-import { diffFile, nodeEntry, summary, todoItem, worktree } from '@/test/factories'
-import { FakeRpc } from '@/test/fakeRpc'
+import { builtinFlow, diffFile, flowExec, flowRun, nodeEntry, nodeInfo, summary, todoItem, worktree } from '@/test/factories'
+import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { resetViewport, setViewport } from '@/test/viewport'
@@ -295,5 +295,170 @@ describe('In progress lists the to-do items the agent is working on', () => {
   it('an item that is only “working” because a person set the state is not listed here (activity says what the agent is doing)', async () => {
     await load(todoItem({ id: 'mine', title: 'Mine', state: 'working' as never }))
     expect(screen.queryByTestId('inbox-in-progress')).toBeNull()
+  })
+})
+
+describe('an item delivered by a flow run', () => {
+  const finished = { seq: 3, ts_ms: 1000, kind: 'flow_finished', run_id: 'r1', outcome: 'done', dispatches: 2 } as never
+  const detail = {
+    run: flowRun({ status: 'done', finished_ms: 1000 }), flow: builtinFlow(), has_more: false,
+    execs: [flowExec({ seq: 1, node: 'wrap', status: 'ok', session_id: 's_wrap', outputs: { verdict: 'achieved', notes: 'Flow conclusion.' } })],
+  }
+  const item = () => reviewItem('r1', { runs: ['r1'] as never })
+
+  beforeEach(() => {
+    useNodes.setState({ byId: { [A]: nodeEntry({ id: A, name: 'alpha', info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }), conn: 'ready' }) } })
+    useSessions.getState().upsertSummaries(A, [summary({ id: 's_wrap', status: 'idle', todo_id: 'r1', worktree: worktree() })])
+    rpc.handlers['todo.history'] = () => ({ events: [finished, result('Old ordinary report.')], has_more: false })
+  })
+
+  it('Approve waits until the run’s conclusion is read, then brief, changes and rework all point at the run’s last session; the run is read once', async () => {
+    let release!: (v: unknown) => void
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => new Promise((r) => (release = r))
+    const user = userEvent.setup()
+    await load(item())
+    expect(screen.getByTestId('inbox-approve')).toBeDisabled()
+    expect(screen.getByTestId('inbox-rework')).toBeDisabled()
+    expect(screen.queryByTestId('inbox-open-changes')).toBeNull()
+    await act(async () => release(detail))
+    await flush()
+    expect(screen.getByTestId('inbox-approve')).toBeEnabled()
+    expect(screen.getByTestId('inbox-review-brief')).toHaveTextContent('Flow conclusion.')
+    expect(screen.getByTestId('inbox-open-changes')).toHaveAttribute('href', expect.stringContaining('/s/s_wrap'))
+    await user.click(screen.getByTestId('inbox-rework'))
+    expect(await screen.findByTestId('inbox-rework-target')).toHaveTextContent('The flow is not run again.')
+    expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Flow conclusion.')
+    await user.type(screen.getByTestId('inbox-rework-input'), 'one more')
+    await user.click(screen.getByTestId('inbox-rework-send'))
+    await waitFor(() => expect(rpc.calls.find((c) => c.method === 'session.send')?.params).toMatchObject({ session_id: 's_wrap' }))
+    expect(rpc.calls.filter((c) => c.method === METHODS.FLOW_RUN_GET)).toHaveLength(1)
+  })
+
+  it('a failed read keeps Approve disabled, never falls back to the older session, and can be retried', async () => {
+    let fail = true
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => {
+      if (fail) throw rpcError('internal')
+      return detail
+    }
+    const user = userEvent.setup()
+    await load(item())
+    await user.click(screen.getByTestId('inbox-row-main'))
+    expect(await screen.findByTestId('inbox-review-unknown')).toBeInTheDocument()
+    expect(screen.getByTestId('inbox-detail-approve')).toBeDisabled()
+    expect(screen.getByTestId('inbox-detail-rework')).toBeDisabled()
+    expect(screen.queryByTestId('inbox-detail-open-changes')).toBeNull()
+    expect(screen.queryByText('Old ordinary report.')).toBeNull()
+    fail = false
+    await user.click(within(screen.getByTestId('inbox-review-unknown')).getByRole('button'))
+    await waitFor(() => expect(screen.getByTestId('inbox-detail-approve')).toBeEnabled())
+  })
+
+  it('without a session to continue in, rework is disabled and says so', async () => {
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ ...detail, execs: [] })
+    const user = userEvent.setup()
+    await load(item())
+    await user.click(screen.getByTestId('inbox-row-main'))
+    expect(await screen.findByTestId('inbox-rework-why')).toHaveTextContent('no session to continue in')
+    expect(screen.getByTestId('inbox-detail-approve')).toBeEnabled()
+    expect(screen.getByTestId('inbox-detail-rework')).toBeDisabled()
+  })
+
+  const open = async (): Promise<ReturnType<typeof userEvent.setup>> => {
+    const user = userEvent.setup()
+    await load(item())
+    await user.click(screen.getByTestId('inbox-row-main'))
+    await screen.findByTestId('inbox-review-result')
+    return user
+  }
+  const session = (over: Parameters<typeof summary>[0]) => act(() => useSessions.getState().upsertSummaries(A, [summary({ id: 's_wrap', todo_id: 'r1', worktree: worktree(), ...over })]))
+  const reconnect = async (): Promise<void> => {
+    await act(async () => useNodes.getState().setConn(A, 'peer_offline'))
+    await act(async () => useNodes.getState().setConn(A, 'ready'))
+    await flush()
+  }
+
+  it('Approve is disabled while the step’s session is working, and says so', async () => {
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => detail
+    await open()
+    expect(screen.queryByTestId('inbox-review-worked-since')).toBeNull()
+    await session({ status: 'running' })
+    expect(screen.getByTestId('inbox-approve')).toBeDisabled()
+    expect(screen.getByTestId('inbox-detail-approve')).toBeDisabled()
+    expect(screen.getByTestId('inbox-rework-why')).toHaveTextContent('still working in this step’s session')
+    expect(screen.getByTestId('inbox-review-worked-since')).toBeInTheDocument()
+    // 做完之后能通过了，结论仍是流程结束时的
+    await session({ status: 'idle', updated_at_ms: 5000 })
+    expect(screen.getByTestId('inbox-detail-approve')).toBeEnabled()
+    expect(within(screen.getByTestId('inbox-review-worked-since')).getByRole('link')).toHaveAttribute('href', expect.stringContaining('/s/s_wrap'))
+  })
+
+  it.each([[false, 'Sent to that step’s session'], [true, 'Queued for that step’s session']])('rework does not say the item goes back to in progress (queued = %s)', async (queued, text) => {
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => detail
+    rpc.handlers['session.send'] = () => ({ queued })
+    const user = await open()
+    await user.click(screen.getByTestId('inbox-detail-rework'))
+    await user.type(screen.getByTestId('inbox-rework-input'), 'one more')
+    await user.click(screen.getByTestId('inbox-rework-send'))
+    await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text).join()).toContain(text))
+    expect(useUi.getState().toasts.map((x) => x.text).join()).toContain('stays ready for review')
+    expect(useInflight.getState().handled.size).toBe(0)
+  })
+
+  it('after a reconnect the cached history does not decide until it is read again', async () => {
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => detail
+    rpc.handlers['todo.history'] = () => ({ events: [result('Old ordinary report.')], has_more: false })
+    const user = userEvent.setup()
+    await load(item())
+    await user.click(screen.getByTestId('inbox-row-main'))
+    expect(await screen.findByTestId('inbox-review-result')).toHaveTextContent('Old ordinary report.')
+    let release!: (v: unknown) => void
+    rpc.handlers['todo.history'] = () => new Promise((r) => (release = r))
+    await reconnect()
+    expect(screen.queryByText('Old ordinary report.')).toBeNull()
+    expect(screen.getByTestId('inbox-detail-approve')).toBeDisabled()
+    expect(screen.getByTestId('inbox-detail-rework')).toBeDisabled()
+    await act(async () => release({ events: [finished, result('Old ordinary report.')], has_more: false }))
+    await flush()
+    expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Flow conclusion.')
+  })
+
+  it('a failed re-read after a reconnect is unknown and can be retried', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [result('Old ordinary report.')], has_more: false })
+    const user = userEvent.setup()
+    await load(item())
+    await user.click(screen.getByTestId('inbox-row-main'))
+    await screen.findByTestId('inbox-review-result')
+    rpc.handlers['todo.history'] = () => {
+      throw rpcError('internal')
+    }
+    await reconnect()
+    expect(screen.getByTestId('inbox-detail-approve')).toBeDisabled()
+    expect(screen.queryByText('Old ordinary report.')).toBeNull()
+    rpc.handlers['todo.history'] = () => ({ events: [result('Read again.')], has_more: false })
+    await user.click(within(screen.getByTestId('inbox-review-unknown')).getByRole('button'))
+    await waitFor(() => expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Read again.'))
+    expect(screen.getByTestId('inbox-detail-approve')).toBeEnabled()
+  })
+
+  it('reads again when only the connection path changes', async () => {
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => detail
+    await open()
+    const reads = () => rpc.calls.filter((c) => c.method === 'todo.history').length
+    const before = reads()
+    await act(async () => useNodes.getState().setConn(A, 'ready', true))
+    await flush()
+    expect(reads()).toBe(before + 1)
+    expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Flow conclusion.')
+  })
+
+  it('an item without runs keeps the cached conclusion during the re-read', async () => {
+    const user = userEvent.setup()
+    await load(reviewItem('r1'))
+    await user.click(screen.getByTestId('inbox-row-main'))
+    await screen.findByTestId('inbox-review-result')
+    rpc.handlers['todo.history'] = () => new Promise(() => undefined)
+    await reconnect()
+    expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Old ordinary report.')
+    expect(screen.getByTestId('inbox-detail-approve')).toBeEnabled()
   })
 })

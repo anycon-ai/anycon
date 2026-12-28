@@ -17,7 +17,8 @@ import { useSessions } from '@/stores/sessions'
 import { useUi } from '@/stores/ui'
 import { resetDrafts } from '@/stores/drafts'
 import { EMPTY_GIT, useGit } from '@/stores/git'
-import { useTodoHistory } from '../history'
+import { MAX_OLDER_PAGES } from '../delivery'
+import { handleTodoEvent, useTodoHistory } from '../history'
 import { useReworkDrafts } from '../reworkDraft'
 import { resetTodosMemory, syncTodos } from '../service'
 import { useTodoView, useTodos } from '../store'
@@ -34,6 +35,11 @@ let daemon: FakeTodoDaemon
 
 const files: DiffFile[] = [diffFile({ path: 'src/a.ts', additions: 3, deletions: 1 }), diffFile({ path: 'src/b.ts', additions: 10, deletions: 0, status: 'added' })]
 const result = (seq: number, text: string, extra: object = {}) => ({ seq, ts_ms: seq * 1000, kind: 'result', session_id: SID, turn: seq, text, truncated: false, ...extra }) as never
+const finished = (seq: number, extra: object = {}) => ({ seq, ts_ms: seq * 1000, kind: 'flow_finished', run_id: 'r1', outcome: 'done', dispatches: 2, ...extra }) as never
+/** 「经过」里最后一条是这次运行做完了。 */
+const flowDelivered = () => {
+  rpc.handlers['todo.history'] = () => ({ events: [finished(5)], has_more: false })
+}
 
 function Live({ online = true }: { online?: boolean }) {
   const item = useTodoView([N]).find((v) => v.id === 't1')
@@ -105,6 +111,7 @@ describe('the conclusion comes first', () => {
   })
 
   it('reviews the last flow session even though Todo.sessions is empty', async () => {
+    flowDelivered()
     useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
     useSessions.getState().upsertSummaries(N, [summary({ id: 'sess_wrap', todo_id: 't1', worktree: worktree() })])
     rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
@@ -690,6 +697,7 @@ describe('clean-up details', () => {
 
 describe('parallel flow review', () => {
   it.each([false, true])('reviews the last session outside parts, including a resolving merge (%s)', async merge => {
+    flowDelivered()
     useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_parallel: true } }))
     useSessions.getState().upsertSummaries(N, [summary({ id: 'sess_root', todo_id: 't1', worktree: worktree() })])
     rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
@@ -708,6 +716,7 @@ describe('parallel flow review', () => {
   })
 
   it('shows the run branch and a copyable path without diff when all sessions were in parts', async () => {
+    flowDelivered()
     useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_parallel: true } }))
     rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
       run: flowRun({ status: 'done', finished_ms: 5000, worktree: worktree({ branch: 'anycon/flow-r1', path: '/tmp/run-own' }) }),
@@ -727,6 +736,7 @@ describe('parallel flow review', () => {
 })
 
 it.each([[false, false], [false, true], [true, false], [true, true]] as const)('keeps the usual no-session explanation without a parallel worktree (part executions = %s, worktree = %s)', async (hasParts, hasWorktree) => {
+  flowDelivered()
   useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
   rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
     run: flowRun({ status: 'done', finished_ms: 5000, ...(hasWorktree && { worktree: worktree() }) }),
@@ -742,3 +752,100 @@ it.each([[false, false], [false, true], [true, false], [true, true]] as const)('
   expect(screen.queryByTestId('review-diff')).toBeNull()
   expect(rpc.calls.filter(c => c.method === 'session.diff')).toHaveLength(0)
 })
+
+describe('which delivery the page reviews', () => {
+  const flowNode = () => useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
+  const runDetail = () => {
+    useSessions.getState().upsertSummaries(N, [summary({ id: 'sess_wrap', todo_id: 't1', worktree: worktree() })])
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      run: flowRun({ status: 'done', finished_ms: 500 }), flow: builtinFlow(), has_more: false,
+      execs: [flowExec({ seq: 1, node: 'wrap', status: 'ok', session_id: 'sess_wrap', outputs: { verdict: 'remaining', notes: 'From the flow.' } })],
+    })
+  }
+
+  it('follows seq, not timestamps, and says where “Needs more work” goes', async () => {
+    flowNode()
+    runDetail()
+    // 流程的时间戳更早，`seq` 更大
+    rpc.handlers['todo.history'] = () => ({ events: [finished(2, { ts_ms: 500 }), result(1, 'From the session.', { ts_ms: 9000 })], has_more: false })
+    const user = userEvent.setup()
+    await mount({ id: 't1', runs: ['r1'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('From the flow.')
+    await user.click(screen.getByTestId('review-rework'))
+    expect(screen.getByTestId('review-rework-target')).toHaveTextContent('session of the “')
+    await user.type(screen.getByTestId('review-rework-input'), 'more')
+    await user.click(screen.getByTestId('review-rework-send'))
+    await waitFor(() => expect(rpc.calls.find((c) => c.method === 'session.send')?.params).toMatchObject({ session_id: 'sess_wrap' }))
+  })
+
+  it('an ordinary result after the run wins, without reading the run', async () => {
+    flowNode()
+    runDetail()
+    rpc.handlers['todo.history'] = () => ({ events: [result(3, 'From the session.'), finished(2)], has_more: false })
+    await mount({ id: 't1', runs: ['r1'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('From the session.')
+    expect(rpc.calls.some((c) => c.method === METHODS.FLOW_RUN_GET)).toBe(false)
+  })
+
+  it('pages back to the deciding event', async () => {
+    flowNode()
+    runDetail()
+    rpc.handlers['todo.history'] = (p) => (p as { before_seq?: number }).before_seq === undefined
+      ? { events: [finished(9, { run_id: 'r2', outcome: 'cancelled' })], has_more: true }
+      : { events: [finished(2)], has_more: false }
+    await mount({ id: 't1', runs: ['r1', 'r2'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('From the flow.')
+    expect(rpc.calls.filter((c) => c.method === METHODS.FLOW_RUN_GET).every((c) => (c.params as { id: string }).id === 'r1')).toBe(true)
+  })
+
+  it('says it could not tell which delivery this is when the history fails to load; Approve stays', async () => {
+    flowNode()
+    rpc.handlers['todo.history'] = () => {
+      throw rpcError('internal')
+    }
+    await mount({ id: 't1', runs: ['r1'] })
+    expect(await screen.findByTestId('review-delivery-unknown')).toBeInTheDocument()
+    expect(screen.queryByTestId('review-no-session')).toBeNull()
+    expect(screen.getByTestId('review-approve')).toBeEnabled()
+    expect(screen.getByTestId('review-rework')).toBeDisabled()
+  })
+
+  it('switches to the run when it finishes while the page is open', async () => {
+    flowNode()
+    runDetail()
+    rpc.handlers['todo.history'] = () => ({ events: [result(1, 'From the session.')], has_more: false })
+    await mount({ id: 't1', runs: ['r1'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('From the session.')
+    await act(async () => handleTodoEvent(N, { todo_id: 't1', event: finished(2) }))
+    await waitFor(() => expect(screen.getByTestId('review-result')).toHaveTextContent('From the flow.'))
+  })
+
+  it('stops paging back after the limit and says it could not tell', async () => {
+    flowNode()
+    let seq = 100
+    rpc.handlers['todo.history'] = () => ({ events: [finished(seq--, { outcome: 'cancelled' })], has_more: true })
+    await mount({ id: 't1', runs: ['r1'] })
+    expect(await screen.findByTestId('review-delivery-unknown')).toBeInTheDocument()
+    expect(rpc.calls.filter((c) => c.method === 'todo.history')).toHaveLength(1 + MAX_OLDER_PAGES)
+  })
+
+  it('after rework the toast does not claim progress; a working session is named and Approve stays', async () => {
+    flowNode()
+    runDetail()
+    rpc.handlers['todo.history'] = () => ({ events: [finished(2)], has_more: false })
+    const user = userEvent.setup()
+    await mount({ id: 't1', runs: ['r1'] })
+    await screen.findByTestId('review-result')
+    expect(screen.queryByTestId('review-worked-since')).toBeNull()
+    await user.click(screen.getByTestId('review-rework'))
+    await user.type(screen.getByTestId('review-rework-input'), 'more')
+    await user.click(screen.getByTestId('review-rework-send'))
+    await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text).join()).toContain('Sent to that step’s session'))
+    expect(useUi.getState().toasts.map((x) => x.text).join()).not.toContain('back to in progress')
+    await act(async () => useSessions.getState().upsertSummaries(N, [summary({ id: 'sess_wrap', todo_id: 't1', status: 'running', worktree: worktree() })]))
+    expect(screen.getByTestId('review-approve')).toBeEnabled()
+    expect(screen.getByText(/still working in this step’s session/)).toBeInTheDocument()
+    expect(screen.getByTestId('review-worked-since')).toContainElement(within(screen.getByTestId('review-worked-since')).getByTestId('history-session-link'))
+  })
+})
+

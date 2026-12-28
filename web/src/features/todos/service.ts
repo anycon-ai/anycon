@@ -25,6 +25,7 @@ import { toast, useUi } from '@/stores/ui'
 import i18n from '@/i18n'
 import { toastIfReady } from './reviewToast'
 import { useTodoHistory } from './history'
+import { dropRunDetails, resetRunDetails } from './runDetails'
 import { useStateCounts } from './state'
 import { useReworkDrafts } from './reworkDraft'
 import { nodeSupportsTodo, useTodos, viewOf } from './store'
@@ -119,6 +120,7 @@ export async function forgetNodeTodos(nodeId: string): Promise<number> {
   for (const k of [...changeTicks.keys()]) if (k.startsWith(`${nodeId}:`)) changeTicks.delete(k)
   useTodos.getState().removeNode(nodeId)
   useTodoHistory.getState().dropNode(nodeId)
+  dropRunDetails(nodeId)
   useReworkDrafts.getState().clearNode(nodeId)
   try {
     const n = await db.dropNodeTodos(nodeId)
@@ -134,6 +136,7 @@ export async function forgetNodeTodos(nodeId: string): Promise<number> {
 export function resetTodosMemory(): void {
   dbGone = false
   useTodoHistory.getState().reset()
+  resetRunDetails()
   useStateCounts.getState().reset()
   useReworkDrafts.getState().reset()
   closeTodoChannel()

@@ -1,12 +1,36 @@
 import type { ReactNode } from 'react'
-import { CalendarClock, ChartNoAxesCombined, ChevronDown, FileText, GitBranch, Globe, MessageSquare, PanelsTopLeft, Puzzle, Reply } from 'lucide-react'
+import { CalendarClock, ChartNoAxesCombined, ChevronDown, CircleHelp, FileText, GitBranch, Globe, LayoutTemplate, ListTodo, MessageSquare, PanelsTopLeft, PenLine, Puzzle, Reply } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import { safeHttpUrl } from '@/lib/url'
-import { CopyButton } from '@/ui/Misc'
+import { Chip, CopyButton } from '@/ui/Misc'
 import { cn } from '@/ui/cn'
 import type { LocalFiles } from './Markdown'
-import { parseMarker } from './assistantMarkers'
+import { parseContainer, parseMarker } from './assistantMarkers'
+
+/** 任务和自动任务的 ID 只用来辨认，留头尾。 */
+const shortId = (id: string | undefined): string | undefined => (id && id.length > 16 ? id.slice(0, 8) + '…' + id.slice(-4) : id)
+
+/** 每个标记都能看到、复制一字不差的原文。 */
+function MarkerSource({ raw, title }: { raw: string; title: string }) {
+  const { t } = useTranslation()
+  return (
+    <Popover.Root>
+      <Popover.Trigger type="button" aria-label={t('marker.sourceOf', { title })} title={t('marker.source')} className="relative shrink-0 rounded p-1 after:absolute after:-inset-1 hover:bg-bg-hover data-[state=open]:bg-bg-hover">
+        <ChevronDown aria-hidden className="size-3.5" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content aria-label={t('marker.source')} collisionPadding={12} sideOffset={6} className="anim-pop scroll-thin z-50 max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-1.5rem)] overflow-auto rounded-lg border border-border bg-surface p-3 shadow-pop">
+          <div className="mb-2 flex items-center justify-between text-xs text-fg-muted">
+            {t('marker.source')}
+            <CopyButton text={raw} />
+          </div>
+          <pre className="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{raw}</pre>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
 
 /** 标记本身只提供展示信息。没有来源地址就保留引用编号，不从任务、搜索或文件 ID 拼出网址。 */
 export function AssistantMarker({ raw, local }: { raw: string; local?: LocalFiles }) {
@@ -22,6 +46,12 @@ export function AssistantMarker({ raw, local }: { raw: string; local?: LocalFile
     return resolved !== null ? local.link(resolved, path) : local.unresolved?.(path, path) ?? path
   }
 
+  // 引用具体到文档的哪一页、表格的哪个区域或对象
+  const place = [
+    fields.page_number && t('marker.page', { page: fields.page_number }),
+    [fields.sheet, fields.range ?? fields.label ?? fields.object_id].filter(Boolean).join('!'),
+  ].filter(Boolean).join(' · ')
+
   let Icon = Puzzle
   let title = t('marker.unknown')
   let detail: ReactNode = label ?? kind
@@ -31,8 +61,18 @@ export function AssistantMarker({ raw, local }: { raw: string; local?: LocalFile
     case 'automations':
       Icon = CalendarClock
       title = kind === 'automation' ? t('marker.automation') : t('marker.automations')
-      detail = fields.id?.replace(/^Automation_(?=.{12,}$)/, '')
-      if (typeof detail === 'string' && detail.length > 16) detail = detail.slice(0, 8) + '…' + detail.slice(-4)
+      detail = shortId(fields.id?.replace(/^Automation_(?=.{12,}$)/, ''))
+      break
+    case 'created-thread':
+      Icon = ListTodo
+      title = t('marker.thread')
+      // 只有 clientThreadId 时任务还在排队建工作树，没有正式的编号。
+      detail = fields.threadId ? <span className="font-mono">{shortId(fields.threadId)}</span> : t('marker.threadQueued')
+      break
+    case 'artifact-template':
+      Icon = LayoutTemplate
+      title = t('marker.template')
+      detail = <>{fields.display_name || fields.skill_name}{fields.skill_directory && <> · {file(fields.skill_directory)}</>}</>
       break
     case 'cite':
     case 'filecite': {
@@ -47,7 +87,7 @@ export function AssistantMarker({ raw, local }: { raw: string; local?: LocalFile
     case 'codex-file-citation':
       Icon = FileText
       title = t('marker.file')
-      detail = fields.path && file(fields.path)
+      detail = fields.path && <>{file(fields.path)}{place && ' · ' + place}</>
       break
     case 'visualize':
     case 'codex-inline-vis':
@@ -64,6 +104,8 @@ export function AssistantMarker({ raw, local }: { raw: string; local?: LocalFile
     case 'code-comment':
       Icon = MessageSquare
       title = fields.title || t('marker.review')
+      // 标题里已经写了 [P1] 就不再加
+      if (/^\s*P?[0-3]\s*$/i.test(fields.priority ?? '') && !/^\s*\[P\d\]/i.test(title)) title = `[P${fields.priority?.replace(/\D/g, '')}] ${title}`
       detail = fields.file && <>{file(fields.file)}{fields.start && ':' + fields.start}{fields.end && fields.end !== fields.start && '–' + fields.end}</>
       body = fields.body
       break
@@ -78,7 +120,7 @@ export function AssistantMarker({ raw, local }: { raw: string; local?: LocalFile
     case 'git-push':
     case 'git-create-pr':
       Icon = GitBranch
-      title = t(`marker.${kind}`)
+      title = kind === 'git-create-pr' && fields.isDraft === 'true' ? t('marker.draftPr') : t(`marker.${kind}`)
       detail = <>{fields.branch || fields.cwd}{kind === 'git-create-pr' && fields.url && <> · {external(fields.url)}</>}</>
       break
   }
@@ -92,20 +134,57 @@ export function AssistantMarker({ raw, local }: { raw: string; local?: LocalFile
         {detail ? <span className={cn('ml-1.5', kind === 'automation' && 'font-mono text-xs')}>{detail}</span> : null}
         {body && <span className="mt-1 block whitespace-pre-wrap">{body}</span>}
       </span>
-      <Popover.Root>
-        <Popover.Trigger type="button" aria-label={t('marker.sourceOf', { title })} title={t('marker.source')} className="relative shrink-0 rounded p-1 after:absolute after:-inset-1 hover:bg-bg-hover data-[state=open]:bg-bg-hover">
-          <ChevronDown aria-hidden className="size-3.5" />
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content aria-label={t('marker.source')} collisionPadding={12} sideOffset={6} className="anim-pop scroll-thin z-50 max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-1.5rem)] overflow-auto rounded-lg border border-border bg-surface p-3 shadow-pop">
-            <div className="mb-2 flex items-center justify-between text-xs text-fg-muted">
-              {t('marker.source')}
-              <CopyButton text={raw} />
-            </div>
-            <pre className="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{raw}</pre>
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
+      <MarkerSource raw={raw} title={title} />
     </span>
   )
+}
+
+/** 提问里推荐的那一项。 */
+export function RecommendedMark() {
+  const { t } = useTranslation()
+  return <Chip tone="accent" className="ml-1.5 align-middle">{t('marker.recommended')}</Chip>
+}
+
+/** `:::` 容器：起止行换成卡片的标题栏，中间照常显示。提问只供阅读，在输入框里回答。 */
+export function AssistantContainer({ raw, children }: { raw: string; children: ReactNode }) {
+  const { t } = useTranslation()
+  const { kind, fields, body } = parseContainer(raw)
+  let Icon = Puzzle
+  let title = t('marker.unknown')
+  let detail: string | undefined = kind
+  if (kind === 'question_for_user') {
+    Icon = CircleHelp
+    title = t('marker.question')
+    detail = undefined
+  } else if (kind === 'writing') {
+    Icon = PenLine
+    const variant = fields.variant
+    title = variant === 'email' || variant === 'chat_message' || variant === 'social_post' || variant === 'document' ? t(`marker.writing-${variant}`) : t('marker.writing')
+    detail = fields.subject || fields.title
+  }
+  return (
+    <section aria-label={title} className="my-3 rounded-lg border border-border" data-testid="assistant-container" data-kind={kind}>
+      <div className="flex items-center gap-1.5 rounded-t-lg border-b border-border bg-bg-subtle py-1.5 pr-2 pl-3 text-sm text-fg-muted">
+        <Icon className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+          <span className="font-medium text-fg">{title}</span>
+          {detail ? <span className="ml-1.5">{detail}</span> : null}
+        </span>
+        {kind === 'writing' && body ? <CopyButton text={body} /> : null}
+        <MarkerSource raw={raw} title={title} />
+      </div>
+      <div className="md-card px-3 py-2.5">{children}</div>
+    </section>
+  )
+}
+
+/** `codex://` 链接只有 Codex 桌面版能打开。拉取请求的审查链接里带着 PR 的网址，就去那里；其余的显示成文字，可以看原文。 */
+export function CodexLink({ href, children }: { href: string; children: ReactNode }) {
+  const { t } = useTranslation()
+  const params = /^codex:\/\/review\/?\?/i.test(href) ? new URLSearchParams(href.slice(href.indexOf('?') + 1).split('#', 1)[0]) : undefined
+  const pr = safeHttpUrl(params?.get('pr') ?? '')
+  const path = params?.get('path')
+  const line = params?.get('line')
+  if (pr) return <a href={pr} target="_blank" rel="noopener noreferrer" title={path ? path + (line ? ':' + line : '') + '\n' + pr : pr}>{children}</a>
+  return <span>{children}<MarkerSource raw={href} title={t('marker.codexLink')} /></span>
 }

@@ -239,7 +239,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
                 {verdictText ? <p className="text-sm font-medium">{verdictText}</p> : null}
                 {result.text ? (
                   <div className="rounded-md border border-border p-3" data-testid="review-result">
-                    <Markdown text={result.text} />
+                    <Markdown assistant text={result.text} />
                   </div>
                 ) : (
                   <p className="text-sm text-fg-muted" data-testid="review-no-text">{t('todos.history.noText')}</p>

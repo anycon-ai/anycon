@@ -241,7 +241,7 @@ describe('Twin in to-dos', () => {
     const F = 'f'.repeat(32)
     useNodes.setState((st) => ({ byId: { ...st.byId, [B]: nodeEntry({ id: B, name: 'beta' }) }, order: [A, B] }))
     const events: TodoEvent[] = [
-      { seq: 4, ts_ms: 4, kind: 'remote_result', node_id: B, session_id: 'sb', text: 'Fixed <script>alert(1)</script> **done**' },
+      { seq: 4, ts_ms: 4, kind: 'remote_result', node_id: B, session_id: 'sb', text: 'Fixed <script>alert(1)</script> **done**\n\n::git-stage{cwd="/w"}' },
       { seq: 3, ts_ms: 3, kind: 'remote_result', node_id: F, session_id: 'sf', text: 'From afar' },
       { seq: 2, ts_ms: 2, kind: 'remote_dispatched', node_id: F, todo_id: 'rf', session_id: 'sf' },
       { seq: 1, ts_ms: 1, kind: 'remote_dispatched', node_id: B, todo_id: 'rb', session_id: 'sb' },
@@ -259,6 +259,7 @@ describe('Twin in to-dos', () => {
     expect(sent[0]).toHaveTextContent('This device is not paired with that node.')
     expect(sent[0]!.querySelector('a')).toBeNull()
     const results = screen.getAllByTestId('remote-result')
+    expect(screen.getByTestId('assistant-marker')).toHaveTextContent('Git staging')
     expect(results[0]).toHaveTextContent('Result from beta')
     expect(results[0]).toHaveTextContent('Fixed')
     expect(results[0]!.querySelector('script')).toBeNull()

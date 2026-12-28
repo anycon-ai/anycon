@@ -58,11 +58,12 @@ afterEach(() => {
 
 describe('the history (经过) in the detail', () => {
   it('is loaded when the item has been handed over, newest first, each dispatch and result linking to its session with its live status', async () => {
-    rpc.handlers['todo.history'] = () => ({ events: [stateEv(4), result(3, 's1', 'All **done**'), dispatched(2, 's1'), dispatched(1, 'gone')], has_more: false })
+    rpc.handlers['todo.history'] = () => ({ events: [stateEv(4), result(3, 's1', 'All **done**\n\n::git-stage{cwd="/w"}'), dispatched(2, 's1'), dispatched(1, 'gone')], has_more: false })
     await mount({ id: 't1', title: 'Fix it', sessions: ['gone', 's1'] as never, activity: 'review' as never })
     const rows = await screen.findAllByTestId('history-row')
     expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['state', 'result', 'dispatched', 'dispatched'])
     expect(within(rows[1]!).getByTestId('history-result-text')).toHaveTextContent('All done')
+    expect(within(rows[1]!).getByTestId('assistant-marker')).toHaveTextContent('Git staging')
     expect(within(rows[2]!).getByTestId('history-session-link')).toHaveAttribute('data-status', 'idle')
     expect(within(rows[3]!).getByTestId('history-session-gone')).toBeInTheDocument()
     expect(within(screen.getByTestId('history-sessions')).getAllByRole('listitem')).toHaveLength(2)

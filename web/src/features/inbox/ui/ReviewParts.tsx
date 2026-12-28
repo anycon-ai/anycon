@@ -168,7 +168,7 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
         <h4 className="text-sm font-semibold">{t('todos.reviewPage.conclusion')}</h4>
         {b.text ? (
           <div className="rounded-md border border-border p-3" data-testid="inbox-review-result">
-            <Markdown text={b.text} />
+            <Markdown assistant text={b.text} />
           </div>
         ) : (
           <p className="text-sm text-fg-muted">{t('todos.reviewPage.noResult')}</p>

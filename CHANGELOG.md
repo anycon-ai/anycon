@@ -13,10 +13,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Closing or deleting a to-do that has an unfinished flow run now asks first, from every place that can do it (swipe, the `E` key, bulk actions, menus, the review page, the inbox). Closing cancels the run, and a cancelled run cannot be resumed. A to-do with an unfinished run can no longer be moved to another node until the run ends or is cancelled.
 - The session sidebar now uses the same thin scrollbar as the conversation, including in the mobile drawer.
 
 ### Fixed
 
+- The inbox's ready-for-review section now shows the result of a finished flow run. It used to look only at ordinary sessions, so a to-do finished by a flow showed no conclusion or an older one, and "Needs more work…" and "Open the changes" pointed at the wrong session. The inbox and the review page now pick the delivery the same way, by the order of events in the to-do's history rather than by timestamps.
+- "Needs more work…" on a flow result says which step's session receives the message and that the flow is not run again.
 - "Refresh" on the "A new version of the web app is ready" banner could seem to do nothing. If the old version still had an unfinished request, the browser waited for it, for up to 5 minutes in Chrome; the old version now drops the code highlighting files it is still loading. A tab opened with a hard reload never refreshed at all. The button now shows that the update is in progress, and the banner explains when the browser is still waiting. "Reload" on the "The hub does not support this version" banner now switches to the new version when one is ready. You will notice this from the update after this one, because the banner and its button belong to the version you are updating from.
 
 ## [0.6.7] - 2026-12-26

@@ -15,9 +15,11 @@ export interface Toast {
 
 interface UiState {
   toasts: Toast[]
-  /** 新版 service worker 已就绪，等用户点刷新（横幅优先级 5）。 */
+  /** 新版 service worker 已就绪，等用户点刷新（横幅里排最后）。 */
   updateReady: boolean
   applyUpdate: (() => void) | null
+  /** 点了刷新之后到哪一步：还没点、正在换、换得慢（浏览器在等旧版本收尾，`app/swUpdate.ts`）。 */
+  updatePhase: 'ready' | 'applying' | 'slow'
   rightDrawerOpen: boolean
   /** 手机（< 768px）上的左侧抽屉：顶栏的菜单按钮打开，里面是和桌面一样的左栏。 */
   leftDrawerOpen: boolean
@@ -39,6 +41,7 @@ interface UiState {
   /** 提示条的计时暂停 / 继续：指针停在提示条上、焦点在里面、页面不可见时暂停（`Toaster` 调）。 */
   setToastsPaused: (paused: boolean) => void
   setUpdateReady: (apply: (() => void) | null) => void
+  setUpdatePhase: (phase: UiState['updatePhase']) => void
   setRightDrawer: (v: boolean) => void
 }
 
@@ -78,6 +81,7 @@ export const useUi = create<UiState>()((set, get) => ({
   toasts: [],
   updateReady: false,
   applyUpdate: null,
+  updatePhase: 'ready',
   rightDrawerOpen: false,
   leftDrawerOpen: false,
   setLeftDrawer: (leftDrawerOpen) => set({ leftDrawerOpen }),
@@ -124,6 +128,7 @@ export const useUi = create<UiState>()((set, get) => ({
     }
   },
   setUpdateReady: (apply) => set({ updateReady: apply !== null, applyUpdate: apply }),
+  setUpdatePhase: (updatePhase) => set({ updatePhase }),
   setRightDrawer: (rightDrawerOpen) => set({ rightDrawerOpen }),
 }))
 

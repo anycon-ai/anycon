@@ -159,6 +159,7 @@
     "notifications": "Notifications are not enabled in this browser.",
     "notificationsEnable": "Turn on",
     "update": "A new version of the web app is ready.",
+    "updateSlow": "The old version still has an unfinished request, and the browser is waiting for it. This page reloads by itself, within a few minutes at most.",
     "refresh": "Refresh",
     "storage": "This browser could not save data locally (storage full or blocked). Unsent messages and cached sessions may be lost when you close this tab.",
     "storageManage": "Manage storage",

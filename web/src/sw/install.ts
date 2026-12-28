@@ -3,6 +3,8 @@
 import { pushTranslator } from './i18n'
 import { handleNotificationClick, type ClickDeps } from './click'
 import { readDeviceId, readPushDirectory, readSwLanguage } from './directory'
+import { MAKE_WAY } from './makeWay'
+import { SKIP_WAITING } from './messages'
 import { handlePush, type PushDeps } from './push'
 import { handleSubscriptionChange, type ResubscribeDeps } from './resubscribe'
 import { handleShare, isShareRequest } from './share'
@@ -12,14 +14,13 @@ import type { SwScope } from './types'
 /** 导航回退不碰的路径：hub 的 API、认证、WebSocket、健康检查（和旧的 generateSW 配置一致）。 */
 export const NAVIGATION_DENYLIST: readonly RegExp[] = [/^\/api\//, /^\/auth\//, /^\/v1\//, /^\/healthz/, /^\/readyz/]
 
-/** 页面（workbox-window 的 `messageSkipWaiting`）要求新版本接管时发的消息。 */
-export const SKIP_WAITING = 'SKIP_WAITING'
-
 export interface Handlers {
   /** 分享目标的 POST 回 303 用的响应（测试里换成假的）。 */
   redirect(url: string): unknown
   storeShared: typeof storeShared
   now(): number
+  /** 页面要换新版本了：中断这个（旧的）service worker 还没回来的请求（`makeWay.ts`）。 */
+  makeWay(): void
   push: PushDeps
   click: ClickDeps
   resubscribe: ResubscribeDeps
@@ -30,12 +31,13 @@ function fail(what: string): (e: unknown) => void {
 }
 
 /** 真实的依赖：IndexedDB、`fetch`、scope 上的 API。 */
-export function realHandlers(scope: SwScope): Handlers {
+export function realHandlers(scope: SwScope, makeWay: () => void): Handlers {
   const origin = scope.location.origin
   return {
     redirect: (url) => Response.redirect(url, 303),
     storeShared,
     now: () => Date.now(),
+    makeWay,
     push: {
       directory: readPushDirectory,
       language: readSwLanguage,
@@ -72,11 +74,13 @@ export function realHandlers(scope: SwScope): Handlers {
   }
 }
 
-export function installHandlers(scope: SwScope, handlers: Handlers = realHandlers(scope)): void {
+export function installHandlers(scope: SwScope, handlers: Handlers): void {
   // 新版本装好后一直 waiting，直到页面点了「刷新」才发这条消息（spec/web.md § 8）。**不要**在 install 里 skipWaiting / clients.claim。
   scope.addEventListener('message', (event) => {
     const data = event.data
-    if (typeof data === 'object' && data !== null && (data as Record<string, unknown>).type === SKIP_WAITING) event.waitUntil(scope.skipWaiting())
+    const type = typeof data === 'object' && data !== null ? (data as Record<string, unknown>).type : undefined
+    if (type === SKIP_WAITING) event.waitUntil(scope.skipWaiting())
+    else if (type === MAKE_WAY) handlers.makeWay()
   })
 
   // 分享目标：同源 POST /capture 在页面之前拦下，内容存进 service worker 自己的库，回 303 到 `/capture`（没有 query）。

@@ -54,6 +54,7 @@ export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; node
   const hubDownLong = useDownLong(useHub((s) => s.downSince))
   const updateReady = useUi((s) => s.updateReady)
   const applyUpdate = useUi((s) => s.applyUpdate)
+  const updatePhase = useUi((s) => s.updatePhase)
   const storageError = useUi((s) => s.storageError)
   // 订阅这两个 store 让未发送数量变化时重新渲染
   useDrafts((s) => s.byKey)
@@ -103,9 +104,10 @@ export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; node
       )
       break
     case 'hub_version':
-      text = t('banner.version')
+      text = updatePhase === 'slow' ? t('banner.updateSlow') : t('banner.version')
+      // 新版本已经就绪时直接换过去：只重新加载的话，旧的 service worker 给的还是旧网页
       action = (
-        <Button size="sm" variant="outline" onClick={() => location.reload()}>
+        <Button size="sm" variant="outline" loading={updatePhase !== 'ready'} onClick={() => (applyUpdate ? applyUpdate() : location.reload())}>
           {t('banner.reload')}
         </Button>
       )
@@ -178,9 +180,9 @@ export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; node
       )
       break
     case 'update':
-      text = t('banner.update')
+      text = updatePhase === 'slow' ? t('banner.updateSlow') : t('banner.update')
       action = (
-        <Button size="sm" variant="outline" onClick={() => applyUpdate?.()}>
+        <Button size="sm" variant="outline" loading={updatePhase !== 'ready'} onClick={() => applyUpdate?.()} data-testid="banner-update-refresh">
           {t('banner.refresh')}
         </Button>
       )

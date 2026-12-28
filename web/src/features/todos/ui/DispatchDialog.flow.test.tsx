@@ -4,12 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { METHODS } from '@/protocol'
 import { RpcCallError } from '@/transport/rpcClient'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
-import { builtinFlow, flowRun, gitProject, mockAgent, nodeEntry, nodeInfo, project, todoItem } from '@/test/factories'
+import { builtinFlow, flowRun, gitProject, mockAgent, nodeEntry, nodeInfo, project, todoItem, workspaceBranches } from '@/test/factories'
 import { useNodes } from '@/stores/nodes'
 import { setRpc } from '@/transport/instance'
 import { handleNotification } from '@/features/sync/notifications'
 import { resetFlowRuns } from '@/features/flows/service'
 import { DispatchDialog } from './DispatchDialog'
+import { linkError } from '@/test/fakeTodoDaemon'
 import { chooseOption, groupsOf, optionsOf, waitForOption } from '@/test/select'
 
 vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}))
@@ -396,4 +397,76 @@ it('renders one linked alert when an already selected flow becomes invalid', asy
   expect(screen.getByText(/Edit this flow before using it/)).toHaveAttribute('role', 'alert')
   expect(screen.getByRole('link', { name: 'My flow' })).toHaveAttribute('href', '/flows/nnnnnnnn/mine')
   expect(screen.queryByRole('button', { name: 'Start flow' })).toBeNull()
+})
+
+it('starts a flow from the node’s default base unless another one is picked', async () => {
+  rpc.handlers['workspace.branches'] = () => workspaceBranches()
+  const starts = () => rpc.calls.filter((c) => c.method === METHODS.FLOW_START).map((c) => c.params as Record<string, unknown>)
+  rpc.handlers[METHODS.FLOW_START] = () => { throw rpcError('internal') }
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'builtin:plan-build-review')
+  await screen.findByRole('button', { name: 'Start flow' })
+  await waitFor(() => expect(screen.getByTestId('dispatch-base-note')).toHaveAttribute('data-kind', 'remote'))
+  fireEvent.click(screen.getByRole('checkbox', { name: /Beta can push.*Reviewer/ }))
+  const start = screen.getByRole('button', { name: 'Start flow' })
+  await waitFor(() => expect(start).toBeEnabled())
+  fireEvent.click(start)
+  await waitFor(() => expect(starts()).toHaveLength(1))
+  expect(starts()[0]).not.toHaveProperty('base')
+  await chooseOption(userEvent, screen.getByTestId('dispatch-base'), 'dev')
+  await waitFor(() => expect(start).toBeEnabled())
+  fireEvent.click(start)
+  await waitFor(() => expect(starts()).toHaveLength(2))
+  expect(starts()[1]).toMatchObject({ base: 'dev' })
+  expect(screen.getByTestId('dispatch-base')).toHaveAttribute('data-value', 'dev')
+})
+
+async function openFlowWithBase() {
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'builtin:plan-build-review')
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Beta can push.*Reviewer/ }))
+  const start = screen.getByRole('button', { name: 'Start flow' })
+  await waitFor(() => expect(start).toBeEnabled())
+  return start
+}
+
+const flowStarts = () => rpc.calls.filter((c) => c.method === METHODS.FLOW_START).map((c) => c.params as { run_id: string; base?: string })
+
+it('says on the flow path that uncommitted changes stay behind', async () => {
+  rpc.handlers['workspace.branches'] = () => workspaceBranches()
+  useNodes.getState().patch(N, { projects: [gitProject('proj', { dirty: true })] })
+  await openFlowWithBase()
+  expect(screen.getByTestId('dispatch-base-dirty')).toHaveTextContent('Uncommitted changes in the project directory are not carried over.')
+})
+
+it('retries a lost flow start with the same run id, and takes a new one when the base changes', async () => {
+  rpc.handlers['workspace.branches'] = () => workspaceBranches()
+  rpc.handlers[METHODS.FLOW_START] = () => { throw linkError('timeout') }
+  const start = await openFlowWithBase()
+  await chooseOption(userEvent, screen.getByTestId('dispatch-base'), 'dev')
+  fireEvent.click(start)
+  await waitFor(() => expect(flowStarts()).toHaveLength(1))
+  await waitFor(() => expect(start).toBeEnabled())
+  fireEvent.click(start)
+  await waitFor(() => expect(flowStarts()).toHaveLength(2))
+  expect(flowStarts()[1]!.run_id).toBe(flowStarts()[0]!.run_id)
+  await waitFor(() => expect(start).toBeEnabled())
+  await chooseOption(userEvent, screen.getByTestId('dispatch-base'), 'main')
+  fireEvent.click(start)
+  await waitFor(() => expect(flowStarts()).toHaveLength(3))
+  expect(flowStarts()[2]).toMatchObject({ base: 'main' })
+  expect(flowStarts()[2]!.run_id).not.toBe(flowStarts()[0]!.run_id)
+})
+
+it('says the base does not exist and reads the branch list again when a flow start is refused for it', async () => {
+  rpc.handlers['workspace.branches'] = () => workspaceBranches()
+  rpc.handlers[METHODS.FLOW_START] = () => { throw rpcError('invalid', undefined, 'bad_base') }
+  const start = await openFlowWithBase()
+  await chooseOption(userEvent, screen.getByTestId('dispatch-base'), 'dev')
+  const reads = () => rpc.calls.filter((c) => c.method === 'workspace.branches').length
+  const before = reads()
+  fireEvent.click(start)
+  expect(await screen.findByText('That base does not exist in the repository.')).toHaveAttribute('role', 'alert')
+  await waitFor(() => expect(reads()).toBe(before + 1))
+  expect(screen.getByTestId('dispatch-base')).toHaveAttribute('data-value', 'dev')
 })

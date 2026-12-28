@@ -7,6 +7,9 @@ import { mirrorAgentProblem, sessionAgentChoices } from '@/features/mirror/agent
 import { DangerousDefaultHint, SettingsControls } from '@/components/SettingsControls'
 import { selectionKey, toSessionSettings } from '@/features/settings/resolve'
 import { useNewSessionSelection } from '@/features/settings/useNewSessionSelection'
+import { StartPoint } from '@/features/worktree/StartPoint'
+import { useBranches } from '@/features/worktree/useBranches'
+import { refreshProjects } from '@/features/sync/notifications'
 import { FlowStartForm } from '@/features/flows/FlowStartForm'
 import { FlowPicker } from '@/features/flows/FlowPicker'
 import { useLibraries } from '@/features/flows/library/store'
@@ -30,13 +33,22 @@ import { cleanOneLine } from '../validate'
 import { PromptSegments } from './StateBits'
 import { Select, SelectOption } from '@/ui/Select'
 
+/** 回执丢了的那次派发用的参数，重新打开对话框时恢复。 */
+interface Attempt {
+  agentId: string
+  project: string
+  noPush: boolean
+  mode: 'worktree' | 'local'
+  base: string | null
+}
+
 /** 缺了哪个条件就不能派发：给按钮旁边的说明用。 */
 export type DispatchBlock = 'offline' | 'noAgent' | 'mirrorUnavailable' | 'noProject' | 'gitPending' | 'noPushUnsupported' | 'rulesLoading'
 
 /**
  * 「让 agent 处理」（spec/web.md § 4.12，docs/spec/daemon.md § 22.6）：agent / 模型 / 权限模式（和新建会话页同一套控件和缺省值）、
  * 项目（这一项没有时必选，派发成功后由 daemon 写回）、工作位置（能开 worktree 的项目缺省新 worktree；不能的写明「直接在项目目录里改，
- * 没有隔离」）、「不 push、不开 PR」（缺省勾上；所选 agent 做不到时说明，取消勾选才能派发）、能展开看 daemon 将要发出的完整第一条消息。
+ * 没有隔离」）、新 worktree 的起点（普通派发和流程共用一个选择）、「不 push、不开 PR」（缺省勾上；所选 agent 做不到时说明，取消勾选才能派发）、能展开看 daemon 将要发出的完整第一条消息。
  * 派发要节点在线（不进待发队列）。带着同一个 `message_id` 重试不会开第二个会话。
  */
 export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; open: boolean; onOpenChange: (o: boolean) => void }) {
@@ -70,10 +82,37 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     if (open) setProject(item.project ?? '')
   }, [open, item.id, item.project])
   const projectMeta = entry?.projects.find((p) => p.name === project)
+  // 打开时向节点重读一次项目数据：起点下面的话要看当前分支和有没有没提交的改动，而缓存不会随仓库里的改动自己更新。
+  // 每次打开只读一次；失败时沿用缓存，什么都不挡
+  const projectsRefreshed = useRef(false)
+  useEffect(() => {
+    if (!open) {
+      projectsRefreshed.current = false
+      return
+    }
+    if (offline || projectsRefreshed.current) return
+    projectsRefreshed.current = true
+    void refreshProjects(nodeId)
+  }, [open, offline, nodeId])
   const gitPending = project !== '' && projectMeta?.git_pending === true
   const worktreeReady = !!entry?.info?.capabilities.worktree && projectMeta?.git?.worktree_ready === true
   const [pickedMode, setPickedMode] = useState<'worktree' | 'local'>('worktree')
   const mode: 'worktree' | 'local' = worktreeReady ? pickedMode : 'local'
+
+  const [busy, setBusy] = useState(false)
+
+  // 起点：`null` = 节点的默认基准（请求里不带 `base`）。选择记着是给哪个项目选的，换了项目就作废
+  const [baseChoice, setBaseChoice] = useState<{ project: string; base: string } | null>(null)
+  const base = baseChoice?.project === project ? baseChoice.base : null
+  const chooseBase = (next: string | null): void => setBaseChoice(next === null ? null : { project, base: next })
+  // 流程总是开新 worktree，条件和传给 `FlowStartForm` 的一致
+  const flowWorktreeReady = worktreeReady && !gitPending && projectMeta?.missing !== true
+  const startShown = useFlow ? flowWorktreeReady : worktreeReady && !gitPending && mode === 'worktree'
+  // 节点说起点不存在之后加一，让分支列表重读：删掉的分支不再列在可选项里
+  const [branchReload, setBranchReload] = useState(0)
+  const reloadBranches = (): void => setBranchReload((n) => n + 1)
+  const branches = useBranches(nodeId, project, open && !offline && startShown, `${projectMeta?.git?.branch ?? ''}\u0000${branchReload}`, true)
+  const startField = startShown ? <StartPoint branches={branches} base={base} onChange={chooseBase} dirty={projectMeta?.git?.dirty === true} disabled={busy} /> : null
 
   const declared = declaresNoPush(agent)
   const [noPush, setNoPush] = useState(true)
@@ -128,12 +167,11 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   // 只有「回执丢了」（链路断了 / 超时，不知道这次派发有没有成功）之后的重试才沿用上一次的 id（同一个 id 不会开第二个会话）。
   // 节点回了错误、派发成功、或者这一项在这期间多了会话（说明上一次其实成功了），下一次发送都换新的：
   // 之后同样参数的一次有意的重新派发不能悄悄返回第一次的会话。
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const idRef = useRef<{ sig: string; id: string; sessions: number; attempt: { agentId: string; project: string; noPush: boolean; mode: 'worktree' | 'local' } } | null>(null)
+  const idRef = useRef<{ sig: string; id: string; sessions: number; attempt: Attempt } | null>(null)
   const [pendingNote, setPendingNote] = useState(false)
   const sessionCount = item.sessions?.length ?? 0
-  const messageIdFor = (sig: string, attempt: { agentId: string; project: string; noPush: boolean; mode: 'worktree' | 'local' }): string => {
+  const messageIdFor = (sig: string, attempt: Attempt): string => {
     const prev = idRef.current
     const reuse = prev && prev.sig === sig && prev.sessions === sessionCount
     const id = reuse ? prev.id : uuid()
@@ -155,11 +193,13 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
       setAgentId(pending.attempt.agentId)
       setProject(pending.attempt.project)
       setPickedMode(pending.attempt.mode)
+      setBaseChoice(pending.attempt.base === null ? null : { project: pending.attempt.project, base: pending.attempt.base })
       setPendingNote(true)
     } else {
       idRef.current = null
       setNoPush(true)
       setPickedMode('worktree')
+      setBaseChoice(null)
       setPendingNote(false)
     }
     // 只在打开的那一刻做；之后会话数怎么变都不重置用户正在改的参数
@@ -170,12 +210,13 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     if (!agent || !selection || block || busy) return
     setBusy(true)
     setError(null)
-    const workspace: SessionWorkspace | undefined = worktreeReady ? (mode === 'worktree' ? { mode: 'worktree' } : { mode: 'local' }) : undefined
+    const sentBase = worktreeReady && mode === 'worktree' ? base : null
+    const workspace: SessionWorkspace | undefined = worktreeReady ? (mode === 'worktree' ? { mode: 'worktree', ...(sentBase === null ? {} : { base: sentBase }) } : { mode: 'local' }) : undefined
     // 「不 push」只由下面的勾选框决定（daemon 会覆盖同名选项）：不让它混进设置和「上次用的」里
     const options = Object.fromEntries(Object.entries(selection.options).filter(([k]) => k !== 'no_push'))
     const settings = toSessionSettings({ ...selection, options })
     try {
-      const res = await dispatchTodo(nodeId, { id: item.id, agent: agent.id, project, ...(workspace ? { workspace } : {}), settings, noPush, messageId: messageIdFor(`${agent.id}\u0000${project}\u0000${noPush}\u0000${worktreeReady ? mode : 'default'}`, { agentId: agent.id, project, noPush, mode }) })
+      const res = await dispatchTodo(nodeId, { id: item.id, agent: agent.id, project, ...(workspace ? { workspace } : {}), settings, noPush, messageId: messageIdFor(`${agent.id}\u0000${project}\u0000${noPush}\u0000${worktreeReady ? mode : 'default'}\u0000${sentBase ?? ''}`, { agentId: agent.id, project, noPush, mode, base: sentBase }) })
       idRef.current = null
       setPendingNote(false)
       setLastUsed(selectionKey(nodeId, agent.id), { model: selection.model, thinking: selection.thinking, mode: selection.mode, options })
@@ -188,6 +229,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
         idRef.current = null
         setPendingNote(false)
       }
+      if (e instanceof RpcCallError && e.reason === 'bad_base') reloadBranches()
       setError(describeDispatchError(e, t, worktreeReady && mode === 'worktree'))
     } finally {
       setBusy(false)
@@ -201,7 +243,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     <>
       <label className="block space-y-1 font-medium">
         {t('todos.project')}
-        <Select value={project} disabled={busy} onValueChange={setProject} data-testid="dispatch-project">
+        <Select value={project} disabled={busy} onValueChange={(next) => { setProject(next); setBaseChoice(null) }} data-testid="dispatch-project">
           <SelectOption value="">{item.project ? '—' : t('dispatch.pickProject')}</SelectOption>
           {item.project && !projects.some((p) => p.name === item.project) ? <SelectOption value={item.project}>{cleanOneLine(item.project)}</SelectOption> : null}
           {projects.map((p) => (
@@ -274,9 +316,10 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     return dialog(
       <>
         {projectField}
+        {startField}
         {rulesField(true)}
         {routing && !selected ? <p role="alert">{t('flows.notFound')}</p> : routing && selected?.errors?.length ? null :
-        <FlowStartForm key={JSON.stringify([nodeId, flowId, selected?.updated_ms])} flowId={flowId} item={item} project={project} worktreeReady={worktreeReady && !gitPending && projectMeta?.missing !== true} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />}
+        <FlowStartForm key={JSON.stringify([nodeId, flowId, selected?.updated_ms])} flowId={flowId} item={item} project={project} worktreeReady={flowWorktreeReady} base={base} onBadBase={reloadBranches} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />}
       </>,
     )
   }
@@ -324,6 +367,8 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
             ) : null}
           </fieldset>
         ) : null}
+
+        {startField}
 
         <div className="space-y-1">
           <label className="flex items-start gap-2 font-medium">

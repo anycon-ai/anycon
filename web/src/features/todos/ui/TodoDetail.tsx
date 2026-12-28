@@ -16,13 +16,14 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { Dialog } from '@/ui/Overlay'
 import { Chip } from '@/ui/Misc'
 import { ClampedBlock } from '@/ui/ClampedBlock'
-import { setTodoState } from '../actions'
+import { retryTodoOp, setTodoState } from '../actions'
+import { useHasActiveRun } from '../runStop'
 import { changedElsewhere, dirtyFields, draftKey, useDrafts, type EditField, type EditValues } from '../drafts'
-import { deleteTodo, discardOp, retryOp, updateTodo } from '../service'
+import { deleteTodo, discardOp, updateTodo, type EditableFields } from '../service'
 import { describeRepeatNowError, runRepeatNow, useOpenCopy } from '../repeatNow'
 import { useTodos } from '../store'
 import { isAgentSource, isHumanSource, isOtherSource } from '../source'
-import { isClosed, UI_STATES, type UpdateFields, type ViewTodo } from '../types'
+import { isClosed, UI_STATES, type ViewTodo } from '../types'
 import { cleanHintText } from '@/lib/hint'
 import { unreachableText } from '@/lib/unreachable'
 import { bodyError, cleanOneLine, TWIN_BODY_BYTES, utf8Bytes, type FieldError } from '../validate'
@@ -93,6 +94,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   const intervalSupported = useNodeSupportsInterval(item.node_id)
   const openCopy = useOpenCopy(item.node_id, item.id)
   const stateSupported = useNodeSupportsState(item.node_id)
+  const hasRun = useHasActiveRun(item)
 
   // 交给 Twin 的项：备注比分拣读的长度长时说一声（不拦保存，派出去的 agent 拿到的是全文）
   const draftBodyBytes = draft && item.handler === 'twin' ? utf8Bytes(draft.values.body) : 0
@@ -122,7 +124,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   const save = async (): Promise<void> => {
     if (!draft || saving || conflicts.length > 0) return
     // 只发用户改过的字段（草稿对开始编辑时那一项的差）；期望时间只有改了输入才发（输入只到分钟，没碰就不能把秒和毫秒抹掉）
-    const fields: UpdateFields = {}
+    const fields: EditableFields = {}
     if (dirty.includes('title')) fields.title = draft.values.title
     if (dirty.includes('body')) fields.body = draft.values.body
     if (dirty.includes('project')) {
@@ -353,7 +355,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
           <Button variant="primary" disabled={!online} aria-describedby={offlineDesc} onClick={() => void updateTodo(item.node_id, item.id, { reviewed: true })} data-testid="todo-accept">
             {t('inbox.accept')}
           </Button>
-          <Button disabled={!online} aria-describedby={offlineDesc} onClick={() => void updateTodo(item.node_id, item.id, { state: 'dropped' })} data-testid="todo-dismiss">
+          <Button disabled={!online} aria-describedby={offlineDesc} onClick={() => void setTodoState(item, 'dropped', { quiet: true })} data-testid="todo-dismiss">
             {t('inbox.dismiss')}
           </Button>
           <Button disabled={!online} aria-describedby={offlineDesc} onClick={() => setDispatching(true)} data-testid="todo-dispatch">
@@ -481,7 +483,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
         <div key={r.seq} className="space-y-2 rounded-md border border-danger/40 bg-danger-subtle p-3 text-sm" role="alert" data-testid="todo-failed-op">
           <p>{r.error ? outboxErrorText(t, r.error) : t('todos.errors.rejected')}</p>
           <div className="flex gap-2">
-            <Button size="sm" onClick={() => void retryOp(r)} data-testid="todo-retry">
+            <Button size="sm" onClick={() => void retryTodoOp(item, r)} data-testid="todo-retry">
               {t('todos.retry')}
             </Button>
             <Button size="sm" variant="outline-danger" onClick={() => void discardOp(r)} data-testid="todo-discard">
@@ -517,7 +519,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title={t(item.repeat ? 'todos.repeat.deleteTitle' : 'todos.deleteTitle')}
-        description={t(item.repeat ? 'todos.repeat.deleteBody' : 'todos.deleteBody', { title: cleanOneLine(item.title, 80) })}
+        description={[t(item.repeat ? 'todos.repeat.deleteBody' : 'todos.deleteBody', { title: cleanOneLine(item.title, 80) }), hasRun ? t('todos.runStop.deleteNote') : ''].filter(Boolean).join(' ')}
         closeLabel={t('common.close')}
         testId="todo-delete-dialog"
       >

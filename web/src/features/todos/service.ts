@@ -25,6 +25,7 @@ import { toast, useUi } from '@/stores/ui'
 import i18n from '@/i18n'
 import { toastIfReady } from './reviewToast'
 import { useTodoHistory } from './history'
+import { dropRunDetails, resetRunDetails } from './runDetails'
 import { useStateCounts } from './state'
 import { useReworkDrafts } from './reworkDraft'
 import { nodeSupportsTodo, useTodos, viewOf } from './store'
@@ -119,6 +120,7 @@ export async function forgetNodeTodos(nodeId: string): Promise<number> {
   for (const k of [...changeTicks.keys()]) if (k.startsWith(`${nodeId}:`)) changeTicks.delete(k)
   useTodos.getState().removeNode(nodeId)
   useTodoHistory.getState().dropNode(nodeId)
+  dropRunDetails(nodeId)
   useReworkDrafts.getState().clearNode(nodeId)
   try {
     const n = await db.dropNodeTodos(nodeId)
@@ -134,6 +136,7 @@ export async function forgetNodeTodos(nodeId: string): Promise<number> {
 export function resetTodosMemory(): void {
   dbGone = false
   useTodoHistory.getState().reset()
+  resetRunDetails()
   useStateCounts.getState().reset()
   useReworkDrafts.getState().reset()
   closeTodoChannel()
@@ -428,8 +431,16 @@ export async function addTodo(nodeId: string, draft: DraftTodo): Promise<ActionR
   return failed ? { ok: false, error: failed } : { ok: true, id }
 }
 
-/** 改一项里的几个字段（只带改了的）。校验同新建。 */
-export async function updateTodo(nodeId: string, id: string, fields: UpdateFields): Promise<ActionResult> {
+/** 不含 `state` 的改动。`state?: never` 让带着 `state` 的变量（不只是字面量）也过不了类型检查。 */
+export type EditableFields = Omit<UpdateFields, 'state'> & { state?: never }
+
+/** 改一项里的几个字段（只带改了的）。校验同新建。改状态用 `actions.ts` 的 `setTodoState` / `setTodoStates`：关闭可能要先确认。 */
+export function updateTodo(nodeId: string, id: string, fields: EditableFields): Promise<ActionResult> {
+  return updateTodoUnguarded(nodeId, id, fields)
+}
+
+/** `updateTodo` 的实现，连 `state` 也收，不做任何确认：界面代码里只有 `actions.ts` 调它。 */
+export async function updateTodoUnguarded(nodeId: string, id: string, fields: UpdateFields): Promise<ActionResult> {
   if (fields.title !== undefined) fields = { ...fields, title: tabsToSpaces(fields.title) }
   if (typeof fields.project === 'string') fields = { ...fields, project: tabsToSpaces(fields.project) }
   const error = (fields.title !== undefined ? titleError(fields.title) : null) ?? (fields.body !== undefined ? bodyError(fields.body) : null) ?? projectError(fields.project) ?? dueError(fields.due_ms) ?? repeatFieldError(fields.repeat)

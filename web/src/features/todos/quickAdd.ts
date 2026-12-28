@@ -5,7 +5,8 @@ import { pickDefaultNode, rememberTodoNode } from './defaultNode'
 import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { useCapture } from './capture'
-import { addTodo, deleteTodo } from './service'
+import { deleteAddedTodo } from './actions'
+import { addTodo } from './service'
 import { nodeSupportsTodo } from './store'
 import { fieldErrorText } from './ui/errors'
 import { parseCapture } from './validate'
@@ -31,6 +32,6 @@ export async function quickAdd(text: string): Promise<boolean> {
     return false
   }
   rememberTodoNode(nodeId)
-  toast.info(i18n.t('todos.added', { title: title.length > 60 ? `${[...title].slice(0, 60).join('')}…` : title }), { label: i18n.t('todos.undo'), run: () => void deleteTodo(nodeId, r.id) })
+  toast.info(i18n.t('todos.added', { title: title.length > 60 ? `${[...title].slice(0, 60).join('')}…` : title }), { label: i18n.t('todos.undo'), run: () => void deleteAddedTodo(nodeId, r.id) })
   return true
 }

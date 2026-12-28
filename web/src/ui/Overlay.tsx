@@ -39,7 +39,7 @@ function keepOpenWhileComposing(e: KeyboardEvent): void {
  * 居中对话框。`bare`：不要内边距、可见标题和右上角的关闭按钮，内容自己排（命令面板把关闭按钮放进输入行，用 `DialogClose`）；
  * 标题仍然给读屏。
  */
-export function Dialog({ open, onOpenChange, title, description, children, hideTitle, closeLabel = 'Close', testId, size = 'md', placement = 'center', className, bare }: Common & { className?: string; bare?: boolean }) {
+export function Dialog({ open, onOpenChange, title, description, children, hideTitle, closeLabel = 'Close', testId, size = 'md', placement = 'center', className, bare, onCloseAutoFocus }: Common & { className?: string; bare?: boolean; /** 关掉时的焦点归还：调用方自己放焦点时 `preventDefault()`。 */ onCloseAutoFocus?: (e: Event) => void }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
@@ -48,6 +48,7 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
           data-testid={testId}
           {...(description ? {} : { 'aria-describedby': undefined })}
           onEscapeKeyDown={keepOpenWhileComposing}
+          onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             'anim-dialog fixed left-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-surface shadow-pop focus:outline-none',
             !bare && 'p-5',

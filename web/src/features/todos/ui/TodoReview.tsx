@@ -1,5 +1,3 @@
-import { BUILTIN_FLOW } from '@/features/flows/labels'
-import { useFlowRun } from '@/features/flows/useFlowRun'
 import { TwinReviewReason } from '@/features/twin/TodoParts'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
@@ -7,6 +5,7 @@ import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { DiffFile } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
+import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { sendMessage } from '@/features/session/actions'
 import { loadDiffPatch } from '@/features/worktree/diff'
 import { describeGitError } from '@/features/worktree/errors'
@@ -21,12 +20,14 @@ import { Chip, CopyButton, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { setTodoState } from '../actions'
 import { activityOf } from '../activity'
-import { latestResult, loadHistory, useHistoryEntry } from '../history'
-import { commitPushAndOpenPr, countDenials, diffAgainstFor, hasNoPush, isSessionActive, loadChangeSummary, useLinkedSession, type ChangeSummary, type DenialCount } from '../review'
+import { execStepLabel, useDelivery } from '../delivery'
+import { useHistoryEntry } from '../history'
+import { commitPushAndOpenPr, countDenials, diffAgainstFor, hasNoPush, isSessionActive, loadChangeSummary, type ChangeSummary, type DenialCount } from '../review'
 import { useReworkDraft } from '../reworkDraft'
 import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
 import { CleanupDialog } from './CleanupDialog'
+import { FlowFinished, ReviewChecks } from './FlowDeliveryParts'
 import { SessionRef } from './TodoHistory'
 
 const DiffView = lazy(() => import('@/features/session/ui/DiffView').then((m) => ({ default: m.DiffView })))
@@ -40,40 +41,25 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const { t, i18n } = useTranslation()
   const nodeId = item.node_id
   const order = useNodes((s) => s.order)
-  const regular = useLinkedSession(nodeId, item.sessions)
   const history = useHistoryEntry(nodeId, item.id)
-  const ordinaryResult = latestResult(history.events)
-  const runId = item.runs?.at(-1)
-  const flow = useFlowRun(nodeId, runId)
-  const supportsFlow = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow === true)
-  // 流程派发不记在 Todo.sessions；验收只用运行自身 worktree 里的会话，分支里的 worktree 合并后已移除（web.md § 17.7）。
-  const run = flow.run
-  const completedRun = run?.status === 'done' && (run.finished_ms ?? run.started_ms) >= (ordinaryResult?.ts_ms ?? 0) ? run : undefined
-  const finalExec = completedRun ? flow.detail?.execs.findLast((exec) => exec.lane == null && exec.session_id) : undefined
-  const linkedFlow = useLinkedSession(nodeId, finalExec?.session_id ? [finalExec.session_id] : undefined)
-  const flowPending = supportsFlow && !!runId && !flow.detail
-  const loadingFlow = flowPending && online && !flow.error
-  const { session, resolving: sessionResolving } = completedRun ? linkedFlow : flowPending ? { session: undefined, resolving: false } : regular
-  const flowNotes = finalExec?.outputs?.notes
-  const verdict = finalExec?.outputs?.verdict
-  const verdictText = completedRun?.flow_id === BUILTIN_FLOW && (verdict === 'achieved' || verdict === 'remaining') ? t(`flows.builtin.verdict.${verdict}`) : undefined
-  const result = completedRun && flow.detail ? {
-    ts_ms: finalExec?.finished_ms ?? completedRun.finished_ms ?? completedRun.started_ms,
-    text: typeof flowNotes === 'string' ? flowNotes : finalExec?.report?.text,
-    truncated: typeof flowNotes !== 'string' && finalExec?.report?.truncated,
-  } : flowPending ? undefined : ordinaryResult
-  const resolving = loadingFlow || sessionResolving
+  const delivery = useDelivery(item, online)
+  const { session, resolving, detail, finalExec, conclusion } = delivery
+  const flowRun = detail?.run
+  const verdictText = conclusion?.verdict ? t(`flows.builtin.verdict.${conclusion.verdict}`) : undefined
+  // 定不下来是哪次交付、或运行还没读到：不知道会话是哪一个，不写「会话不存在」
+  const undecided = delivery.status === 'pending' || delivery.status === 'unknown' || delivery.status === 'error'
+  const stepTarget = delivery.status === 'flow' && detail && finalExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, finalExec) }) : undefined
+  const flowNoSession = delivery.status === 'flow' && !session && !resolving
+  // 流程交付分开写：跑完了、结论、检查
+  const flowDetail = delivery.status === 'flow' ? detail : undefined
+  const builtin = flowDetail?.run.flow_id === BUILTIN_FLOW
   const activity = activityOf(item)
   const closed = item.state === 'done' || item.state === 'dropped'
 
-  // ---- 结论 ----
-  useEffect(() => {
-    if (online) void loadHistory(nodeId, item.id)
-  }, [online, nodeId, item.id])
-
   // ---- 改动统计 ----
-  const [changes, setChanges] = useState<{ phase: 'loading' | 'ready' | 'error'; summary?: ChangeSummary; error?: unknown }>({ phase: 'loading' })
   const sessionId = session?.id
+  const [changesRead, setChanges] = useState<{ sessionId?: string; phase: 'loading' | 'ready' | 'error'; summary?: ChangeSummary; error?: unknown }>({ phase: 'loading' })
+  const changes: typeof changesRead = changesRead.sessionId === sessionId ? changesRead : { phase: 'loading' }
   const lastSeq = session?.last_seq
   const worktree = session?.worktree
   // 改动、diff、拒绝次数只在这几个时刻重新读：会话换了、这一轮结束 / 状态变了、worktree 状态变了，或用户点「刷新」。
@@ -83,10 +69,11 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   useEffect(() => {
     if (!session || !online) return
     let live = true
-    setChanges((c) => ({ ...c, phase: c.summary ? 'ready' : 'loading' }))
+    const id = session.id
+    setChanges((c) => (c.sessionId === id ? { ...c, phase: c.summary ? 'ready' : 'loading' } : { sessionId: id, phase: 'loading' }))
     loadChangeSummary(nodeId, session).then(
-      (summary) => live && setChanges({ phase: 'ready', summary }),
-      (error) => live && setChanges({ phase: 'error', error }),
+      (summary) => live && setChanges({ sessionId: id, phase: 'ready', summary }),
+      (error) => live && setChanges({ sessionId: id, phase: 'error', error }),
     )
     return () => {
       live = false
@@ -96,11 +83,12 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   }, [online, nodeId, sessionId, status, refreshTick, worktree?.state])
 
   // ---- 审查器拒绝过几次：只数本地缓存的事件，没有就链接到会话 ----
-  const [denials, setDenials] = useState<DenialCount | null | undefined>(undefined)
+  const [denialsRead, setDenials] = useState<{ sessionId: string; count: DenialCount | null }>()
+  const denials = denialsRead && denialsRead.sessionId === sessionId ? denialsRead.count : undefined
   useEffect(() => {
     if (!sessionId) return
     let live = true
-    void countDenials(sessionId, lastSeq ?? 0).then((n) => live && setDenials(n))
+    void countDenials(sessionId, lastSeq ?? 0).then((n) => live && setDenials({ sessionId, count: n }))
     return () => {
       live = false
     }
@@ -118,18 +106,19 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   useEffect(() => {
     if (!session || !file || !online) return
     const path = file.path
-    setPatches((p) => ({ ...p, [path]: 'loading' }))
+    const key = `${session.id}:${path}`
+    setPatches((p) => ({ ...p, [key]: 'loading' }))
     let live = true
     loadDiffPatch(nodeId, session.id, against, path).then(
-      (f) => live && setPatches((p) => ({ ...p, [path]: f })),
-      () => live && setPatches((p) => ({ ...p, [path]: 'error' })),
+      (f) => live && setPatches((p) => ({ ...p, [key]: f })),
+      () => live && setPatches((p) => ({ ...p, [key]: 'error' })),
     )
     return () => {
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [online, nodeId, sessionId, status, refreshTick, file?.path, against])
-  const patch = file ? patches[file.path] : undefined
+  const patch = file ? patches[`${sessionId}:${file.path}`] : undefined
   const touch = useRef<number | null>(null)
   const go = (d: 1 | -1): void => setFileIdx(Math.min(files.length - 1, Math.max(0, idx + d)))
 
@@ -143,10 +132,11 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const working = !!session && isSessionActive(session)
   const canRework = !!session && !archived && online && !closed && !working && !resolving
   // 通过 / 不要了只改这一项的 `state`（离线也进待发队列），不依赖那个会话；只有要用到会话的动作（再改改、diff、清理）才等它
-  const reworkWhy = closed ? null : !online ? t('todos.reviewPage.reworkOffline') : resolving ? t('todos.reviewPage.resolving') : archived ? t('session.archivedHint') : working ? t('todos.reviewPage.reworkActive') : null
+  const reworkWhy = closed ? null : !online ? t('todos.reviewPage.reworkOffline') : resolving ? t('todos.reviewPage.resolving') : flowNoSession ? t('todos.reviewPage.flowNoSession') : archived ? t('session.archivedHint') : working ? t(delivery.stepActive ? 'todos.reviewPage.stepActive' : 'todos.reviewPage.reworkActive') : null
   const rework = async (): Promise<void> => {
     if (!canRework || text.trim() === '' || sending || !session) return
     setSending(true)
+    const isRun = delivery.status === 'flow'
     try {
       const r = await sendMessage(nodeId, session.id, text.trim())
       // `failed`：节点拒绝了，留着输入框和文字。`unsent`：链路断了，消息已经在会话的「未发送」队列里，重连时会用同一个 id 自动重发
@@ -157,7 +147,9 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
         clearText()
         setReworking(false)
       } else {
-        toast.info(r.state === 'queued' ? t('todos.reviewPage.reworkQueued') : t('todos.reviewPage.reworkSent'))
+        const sentKey = isRun ? 'todos.reviewPage.reworkSentStep' : 'todos.reviewPage.reworkSent'
+        const queuedKey = isRun ? 'todos.reviewPage.reworkQueuedStep' : 'todos.reviewPage.reworkQueued'
+        toast.info(t(r.state === 'queued' ? queuedKey : sentKey))
         clearText()
         setReworking(false)
       }
@@ -172,11 +164,15 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
     const w = s.list[id]?.worktree
     return w?.state === 'active' || w?.state === 'kept'
   }).join(','))
+  // 确认框开着时会话列表可能变了：确认之后读最新的一次渲染，不用点按钮那一刻的值
+  const latest = useRef({ worktreeSessions, resolving })
+  latest.current = { worktreeSessions, resolving }
   const drop = async (): Promise<void> => {
-    await setTodoState(item, 'dropped')
+    let seen = latest.current
+    if (!(await setTodoState(item, 'dropped', { onProceed: () => (seen = latest.current) }))) return
     // 问一句要不要连 worktree（和分支）一起清掉；会话和它的记录都留着
     // 会话列表还没定下来（正在找）时不知道有哪些 worktree：不问，用户可以之后在节点设置的 worktree 列表里清
-    if (worktreeSessions !== '' && !resolving) setDropCleanup(true)
+    if (seen.worktreeSessions !== '' && !seen.resolving) setDropCleanup(true)
   }
 
   const [pushing, setPushing] = useState(false)
@@ -223,36 +219,50 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
             {activity && activity !== 'review' ? <p className="text-sm text-fg-muted" data-testid="review-not-ready">{t('todos.reviewPage.notReady')}</p> : null}
           </header>
 
+          {flowDetail ? <FlowFinished run={flowDetail.run} /> : null}
+
           <section className="space-y-2" aria-labelledby="review-conclusion" data-testid="review-conclusion">
             <h3 id="review-conclusion" className="text-sm font-semibold">
-              {t('todos.reviewPage.conclusion')}
+              {t(!flowDetail ? 'todos.reviewPage.conclusion' : builtin ? 'todos.reviewPage.flowReview.verdictHeading' : 'todos.reviewPage.flowReview.lastStepHeading')}
             </h3>
-            {flow.error ? (
+            {flowDetail && !builtin && finalExec ? <p className="text-xs text-fg-muted" data-testid="review-conclusion-step">{t('todos.reviewPage.flowReview.fromStep', { step: execStepLabel(t, flowDetail, finalExec) })}</p> : null}
+            {delivery.status === 'error' ? (
               <p className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert">
                 {t('flows.runLoadFailed')}
-                <Button size="sm" disabled={!online} onClick={flow.retry}>{t('todos.retry')}</Button>
+                <Button size="sm" disabled={!online} onClick={delivery.retry}>{t('todos.retry')}</Button>
+              </p>
+            ) : delivery.status === 'unknown' ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert" data-testid="review-delivery-unknown">
+                {t('todos.reviewPage.deliveryUnknown')}
+                {delivery.canRetry ? <Button size="sm" disabled={!online} onClick={delivery.retry}>{t('todos.retry')}</Button> : null}
               </p>
             ) : null}
-            {result ? (
+            {conclusion ? (
               <div className="space-y-1">
-                <p className="text-xs text-fg-subtle">{formatDateTime(result.ts_ms, i18n.language)}</p>
+                <p className="text-xs text-fg-subtle">{formatDateTime(conclusion.ts_ms, i18n.language)}</p>
                 {verdictText ? <p className="text-sm font-medium">{verdictText}</p> : null}
-                {result.text ? (
+                {conclusion.text ? (
                   <div className="rounded-md border border-border p-3" data-testid="review-result">
-                    <Markdown assistant text={result.text} />
+                    <Markdown assistant text={conclusion.text} />
                   </div>
                 ) : (
                   <p className="text-sm text-fg-muted" data-testid="review-no-text">{t('todos.history.noText')}</p>
                 )}
-                {result.truncated ? <p className="text-xs text-fg-subtle">{t('todos.history.truncated')}</p> : null}
+                {conclusion.truncated ? <p className="text-xs text-fg-subtle">{t('todos.history.truncated')}</p> : null}
               </div>
-            ) : flowPending && !online ? (
+            ) : delivery.status === 'pending' && !online ? (
               <p className="text-sm text-fg-muted">{t('flows.runOffline')}</p>
-            ) : loadingFlow || (!flowPending && (history.loading || !history.loaded)) ? (
+            ) : delivery.status === 'pending' || (delivery.status === 'ordinary' && (history.loading || !history.loaded)) ? (
               <Spinner className="size-5" />
-            ) : (
+            ) : delivery.status === 'ordinary' ? (
               <p className="text-sm text-fg-muted" data-testid="review-no-result">{t('todos.reviewPage.noResult')}</p>
-            )}
+            ) : null}
+            {delivery.workedSince && session ? (
+              <p className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted" data-testid="review-worked-since">
+                {t('todos.reviewPage.workedSince')}
+                <SessionRef nodeId={nodeId} sessionId={session.id} label={t('todos.reviewPage.openSession')} />
+              </p>
+            ) : null}
             <TwinReviewReason item={item} />
             {session ? (
               <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="review-summary">
@@ -290,20 +300,22 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
                   {t('todos.reviewPage.refresh')}
                 </button>
               </div>
-            ) : completedRun?.worktree && flow.detail?.execs.some(exec => exec.lane != null && exec.session_id) && !finalExec ? (
+            ) : flowRun?.worktree && detail?.execs.some(exec => exec.lane != null && exec.session_id) && !finalExec ? (
               <div className="space-y-2 text-sm text-fg-muted [overflow-wrap:anywhere]" data-testid="review-flow-branch">
-                <p>{t('flows.reviewBranch', { branch: completedRun.worktree.branch })}</p>
+                <p>{t('flows.reviewBranch', { branch: flowRun.worktree.branch })}</p>
                 <div className="flex items-center gap-2">
-                  <code className="whitespace-pre-wrap [unicode-bidi:plaintext]">{completedRun.worktree.path}</code>
-                  <CopyButton text={completedRun.worktree.path} label={t('flows.copyReviewPath')} />
+                  <code className="whitespace-pre-wrap [unicode-bidi:plaintext]">{flowRun.worktree.path}</code>
+                  <CopyButton text={flowRun.worktree.path} label={t('flows.copyReviewPath')} />
                 </div>
               </div>
             ) : resolving ? (
               <p className="text-sm text-fg-muted" role="status" data-testid="review-resolving">{t('todos.reviewPage.resolving')}</p>
-            ) : (
+            ) : undecided ? null : (
               <p className="text-sm text-fg-muted" data-testid="review-no-session">{t('todos.reviewPage.noSession')}</p>
             )}
           </section>
+
+          {flowDetail ? <ReviewChecks nodeId={nodeId} detail={flowDetail} session={session} resolving={resolving} online={online} refreshTick={refreshTick} /> : null}
 
           {session && !resolving && changes.phase === 'ready' && files.length > 0 ? (
             <section className="space-y-2" aria-labelledby="review-files" data-testid="review-files">
@@ -377,6 +389,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
           {reworking ? (
             <div className="space-y-2" data-testid="review-rework-box">
               <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('todos.reviewPage.reworkPlaceholder')} aria-label={t('todos.reviewPage.reworkPlaceholder')} data-testid="review-rework-input" />
+              {stepTarget ? <p className="text-xs text-fg-muted" data-testid="review-rework-target">{stepTarget}</p> : null}
               <div className="flex justify-end gap-2">
                 <Button
                   onClick={() => {

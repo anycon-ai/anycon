@@ -10,13 +10,19 @@ All notable changes to this project are documented here. The format follows [Kee
 - Questions with options, drafts (email, message, post, document), created tasks and saved templates that Codex writes in a reply are shown as cards instead of raw `:::` and `::` text. A draft has a button that copies only its text. Answer a question in the message box; its options are not buttons. A marker that Anycon does not know yet is folded, with its original text one click away.
 - File citations show the page, or the sheet and range, that they point to; review comments show their priority; draft pull requests are marked as drafts. A Codex review link (`codex://review`) opens the pull request it names.
 - The result of a to-do, in its history, on the review page, in the inbox and in results from other nodes, shows these markers the same way as the conversation.
+- Handing a to-do to an agent in a new worktree, and starting a flow from a to-do, now let you pick where the worktree starts ("Start from"). A line under it says what that starting point includes: a remote branch is used as the node last fetched it, without commits that exist only on the local branch; a local branch is used as it is now, with commits that have not been pushed. Uncommitted changes in the project directory are never carried over, and the dialog says so when there are any. Leaving the choice alone keeps the node's default.
+- The flow start form says when a role that is meant to differ from another one ends up with the same agent, or with the same kind of agent on another node. It does not stop you from starting.
 
 ### Changed
 
+- The review page for a to-do finished by a flow now shows three things separately: that the flow ran to the end (which is not a judgement of the result), the conclusion of the last agent step, and the result of each check step with the commit it ran on. A check is marked as covering the current version only when the branch is still on that commit and the worktree has no uncommitted changes; otherwise the page says the code changed after the check, or that it could not confirm. The inbox shows a one-line summary of the check results.
+- Closing or deleting a to-do that has an unfinished flow run now asks first, from every place that can do it (swipe, the `E` key, bulk actions, menus, the review page, the inbox). Closing cancels the run, and a cancelled run cannot be resumed. A to-do with an unfinished run can no longer be moved to another node until the run ends or is cancelled.
 - The session sidebar now uses the same thin scrollbar as the conversation, including in the mobile drawer.
 
 ### Fixed
 
+- The inbox's ready-for-review section now shows the result of a finished flow run. It used to look only at ordinary sessions, so a to-do finished by a flow showed no conclusion or an older one, and "Needs more work…" and "Open the changes" pointed at the wrong session. The inbox and the review page now pick the delivery the same way, by the order of events in the to-do's history rather than by timestamps.
+- "Needs more work…" on a flow result says which step's session receives the message and that the flow is not run again.
 - "Refresh" on the "A new version of the web app is ready" banner could seem to do nothing. If the old version still had an unfinished request, the browser waited for it, for up to 5 minutes in Chrome; the old version now drops the code highlighting files it is still loading. A tab opened with a hard reload never refreshed at all. The button now shows that the update is in progress, and the banner explains when the browser is still waiting. "Reload" on the "The hub does not support this version" banner now switches to the new version when one is ready. You will notice this from the update after this one, because the banner and its button belong to the version you are updating from.
 
 ## [0.6.7] - 2026-12-26

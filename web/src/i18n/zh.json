@@ -230,6 +230,8 @@
     "roleAgent": "{{role}}的 agent",
     "roleModel": "{{role}}的模型",
     "confirmPush": "我知道 {{agent}} 担任「{{role}}」时可以推送和开 PR。",
+    "sameAgent": "「{{role}}」和「{{other}}」用的是同一个 agent，「{{role}}」不是独立的一方。",
+    "sameAgentKind": "「{{role}}」和「{{other}}」用的是不同节点上的同一种 agent。",
     "worktreeRequired": "请选择能创建 worktree 的项目。",
     "start": "开始流程",
     "starting": "正在开始流程…",
@@ -805,6 +807,17 @@
     "ok": "知道了"
   },
   "dispatch": {
+    "start": {
+      "label": "起点",
+      "remote": "agent 从节点上次 fetch 到的 {{ref}} 开始（开始前不会再 fetch）。本地分支 {{current}} 上没有 push 的提交不包含在内。",
+      "remoteOnly": "agent 从节点上次 fetch 到的 {{ref}} 开始（开始前不会再 fetch）。",
+      "local": "agent 从本地分支 {{ref}} 现在的状态开始，包括还没有 push 的提交。",
+      "detached": "项目目录现在不在任何分支上（detached HEAD），agent 从当前提交 {{ref}} 开始。",
+      "other": "agent 从 {{ref}} 开始。",
+      "loading": "正在读取分支列表。现在发出去，由节点用缺省的起点。",
+      "failed": "没读到分支列表，由节点用缺省的起点。",
+      "dirty": "项目目录里没提交的改动不会带过去。"
+    },
     "rules": {
       "title": "交给 agent 的规则",
       "loading": "正在读取规则…",
@@ -954,6 +967,13 @@
       "reworkSent": "已发给 agent，这一项回到处理中。",
       "reworkQueued": "已排队：agent 正忙，做完手头的就会收到。",
       "reworkFailed": "没能发出这条消息。",
+      "stepTarget": "这条消息发给「{{step}}」这一步的会话，不会重新运行流程。",
+      "flowNoSession": "这次流程运行没有可以继续对话的会话。",
+      "deliveryUnknown": "还没读到这次交付的结论。",
+      "reworkSentStep": "已发给这一步的会话。这一项仍在待验收，这里显示的结论不会因此更新。",
+      "reworkQueuedStep": "已排队：这一步的会话正忙，做完手头的就会收到。这一项仍在待验收，这里显示的结论不会因此更新。",
+      "stepActive": "agent 还在这一步的会话里干活，等这一轮做完再让它改。",
+      "workedSince": "这是流程结束时的结论，这个会话之后又有过活动。",
       "approved": "已通过。",
       "pushAction": "提交、推送并开 PR",
       "pushConfirmTitle": "让 agent 推送吗？",
@@ -985,7 +1005,59 @@
       "cleanupRemove": "删除 worktree",
       "cleanupRemoveHint": "归档会话并删除 worktree，连同 git 忽略的文件（构建产物、缓存）。要丢弃未提交的改动、或同时删分支，要在下面明确勾选。",
       "cleanupRemoveWait": "还在读这个 worktree 的 git 状态；读到之前不能删除。",
-      "cleanupForce": "丢弃 {{count}} 个未提交文件里的改动"
+      "cleanupForce": "丢弃 {{count}} 个未提交文件里的改动",
+      "flowReview": {
+        "flow": "流程",
+        "finishedAt": "{{time}} 跑完",
+        "dispatches_one": "派发了 {{count}} 次",
+        "dispatches_other": "派发了 {{count}} 次",
+        "ranToEnd": "这表示所有步骤都走完了，不表示结果已经判定为合格。",
+        "verdictHeading": "审查结论",
+        "lastStepHeading": "最后一个 agent 步骤的结论",
+        "fromStep": "来自「{{step}}」这一步",
+        "checks": "检查",
+        "noCheckSteps": "这个流程没有检查步骤。",
+        "result": {
+          "pass": "通过",
+          "fail": "没通过"
+        },
+        "state": {
+          "covers": "覆盖当前版本",
+          "changed": "检查之后代码又变过",
+          "unconfirmed": "未确认",
+          "notRun": "没有运行"
+        },
+        "commitChanged": "分支现在停在另一个提交上",
+        "uncommitted": "有未提交的改动",
+        "why": {
+          "reading": "正在读 worktree 的状态",
+          "offline": "连不上节点",
+          "noSession": "没有可以读 worktree 状态的会话",
+          "working": "有 agent 还在这次运行的 worktree 里干活",
+          "resolving": "还在找会话",
+          "unreadable": "读不到 worktree 现在的状态",
+          "lane": "在并行部分自己的分支上跑的，不代表合并后的结果",
+          "noResult": "这次执行没有记下结果",
+          "noSha": "没有记下检查时的提交"
+        },
+        "failedBefore_one": "之前有 {{count}} 次没通过",
+        "failedBefore_other": "之前有 {{count}} 次没通过",
+        "othersFailed_one": "另有 {{count}} 个条目的最后一次检查没通过",
+        "othersFailed_other": "另有 {{count}} 个条目的最后一次检查没通过",
+        "readAt": "worktree 状态读于 {{time}}",
+        "output": "命令输出",
+        "summary_one": "检查 {{count}} 项：{{parts}}（这里没有核对是否覆盖当前版本）",
+        "summary_other": "检查 {{count}} 项：{{parts}}（这里没有核对是否覆盖当前版本）",
+        "summarySeparator": "，",
+        "summaryPass_one": "{{count}} 项通过",
+        "summaryPass_other": "{{count}} 项通过",
+        "summaryFail_one": "{{count}} 项没通过",
+        "summaryFail_other": "{{count}} 项没通过",
+        "summaryNoResult_one": "{{count}} 项没有结果",
+        "summaryNoResult_other": "{{count}} 项没有结果",
+        "summaryNotRun_one": "{{count}} 项没有运行",
+        "summaryNotRun_other": "{{count}} 项没有运行"
+      }
     },
     "handler": { "me": "我", "agent": "agent", "twin": "Twin" },
     "handlerAll": "全部处理人",
@@ -1313,6 +1385,27 @@
       "storage": {
         "failed": "没能存在这台设备上（存储已满或不可用），什么都没有改动。"
       }
+    },
+    "runStop": {
+      "closeTitle": "这一项的流程还没跑完",
+      "closeBody": "「{{title}}」有一次还没结束的流程运行。关闭这一项会取消它，取消了的运行不能恢复；已经做的改动留在运行分支上。",
+      "keep": "先不关闭",
+      "confirmClose": "取消运行并关闭",
+      "deleteTitle": "这一项的流程还没跑完",
+      "deleteBody": "「{{title}}」有一次还没结束的流程运行。删除会取消它，运行记录一起删掉。",
+      "confirmDelete": "取消运行并删除",
+      "deleteNote": "它的流程运行还没结束：删除会取消这次运行，运行记录一起删掉。",
+      "bulkTitle": "有的项流程还没跑完",
+      "bulkBody_other": "选中的项里有 {{count}} 项带着还没结束的流程运行。关闭它们会取消运行，取消了的运行不能恢复；已经做的改动留在运行分支上。",
+      "cancelAll": "整个取消",
+      "others": "只关闭其他项",
+      "confirmBulk": "取消运行并全部关闭",
+      "markedDone": "「{{title}}」已完成，流程运行已取消。撤销只重新打开这一项",
+      "markedDropped": "「{{title}}」不做了，流程运行已取消。撤销只重新打开这一项",
+      "markedStopped": "「{{title}}」已停止重复，流程运行已取消。撤销只重新打开这一项",
+      "queuedDone": "「{{title}}」在这里记为完成，还没发出去；节点收到后流程运行才会取消。撤销只重新打开这一项",
+      "queuedDropped": "「{{title}}」在这里记为不做了，还没发出去；节点收到后流程运行才会取消。撤销只重新打开这一项",
+      "queuedStopped": "「{{title}}」在这里记为停止重复，还没发出去；节点收到后流程运行才会取消。撤销只重新打开这一项"
     }
   },
   "spaces": {
@@ -1415,8 +1508,11 @@
         "offlineTarget": "{{node}} 不在线，现在不能移到那里。",
         "queued": "这一项有还没发出去的改动。等同步完再试。",
         "unreviewed": "这一项是自动记的（比如 agent 加的）、你还没收下。先收下（移过去的那份会记成你自己记的）。",
-        "draft": "这一项有没保存的编辑。先保存或丢掉。"
-      }
+        "draft": "这一项有没保存的编辑。先保存或丢掉。",
+        "activeRun": "这一项的流程运行还没结束。等它跑完，或者先取消运行，再移动。"
+      },
+      "copyRunning": "「{{node}}」上的那一份有还没结束的流程运行，没有删它。等它跑完，或者先取消运行。",
+      "runsNote": "流程运行记录不会跟过去：移动会删掉原节点上的这一项，运行记录一起删掉。"
     }
   },
   "toast": {

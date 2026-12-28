@@ -7,6 +7,7 @@ import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Dialog } from '@/ui/Overlay'
 import { abandonMove, canDeleteCopy, copyText, crossesSpace, isRunning, isTouched, moveBlock, moveKey, moveText, moveTodo, removeCopy, useMoves, wasAgentAdded } from '../move'
+import { useHasActiveRun } from '../runStop'
 import { isAgentSource } from '../source'
 import type { ViewTodo } from '../types'
 import { Select, SelectGroup, SelectOption } from '@/ui/Select'
@@ -28,6 +29,9 @@ export function MoveTodoDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const [snap, setSnap] = useState({ item, open })
   if (open !== snap.open) setSnap({ item: open ? item : snap.item, open })
   const base = entry?.base ?? snap.item
+  // `moveBlock` 查运行列表：订阅它，运行开始 / 结束时对话框跟着变
+  const hasRun = useHasActiveRun(item)
+  const leavesRecords = !hasRun && byId[item.node_id]?.info?.capabilities.flow === true && (base.runs?.length ?? 0) > 0
   const [pick, setPick] = useState('')
   const [confirming, setConfirming] = useState(false)
   const touched = isTouched(entry)
@@ -124,6 +128,7 @@ export function MoveTodoDialog({ item, open, onOpenChange }: { item: ViewTodo; o
               </Select>
             </label>
             <p className="text-fg-muted">{t('spaces.move.projectNote')}</p>
+            {leavesRecords ? <p className="text-fg-muted" data-testid="move-runs-note">{t('spaces.move.runsNote')}</p> : null}
             {wasAgentAdded(base) ? <p className="text-fg-muted">{t(isAgentSource(base.source) ? 'spaces.move.agentNote' : 'spaces.move.agentNoteOther')}</p> : null}
             {target && own && !failure && !touched ? (
               <p role="alert" className="text-danger" data-testid="move-blocked">

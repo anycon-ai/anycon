@@ -15,7 +15,8 @@ import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Input, Textarea } from '@/ui/Field'
 import { useCapture } from '../capture'
-import { addTodo, deleteTodo } from '../service'
+import { deleteAddedTodo } from '../actions'
+import { addTodo } from '../service'
 import { useSupportingNodes } from '../store'
 import { bodyError, newTodoId, parseCapture, type FieldError } from '../validate'
 import { fieldErrorText } from './errors'
@@ -110,7 +111,7 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
     setError(null)
     setPendingId(newTodoId())
     rememberTodoNode(nodeId)
-    toast.info(t('todos.added', { title: title.length > 60 ? `${[...title].slice(0, 60).join('')}…` : title }), { label: t('todos.undo'), run: () => void deleteTodo(nodeId, r.id) })
+    toast.info(t('todos.added', { title: title.length > 60 ? `${[...title].slice(0, 60).join('')}…` : title }), { label: t('todos.undo'), run: () => void deleteAddedTodo(nodeId, r.id) })
     area.current?.focus()
   }
 

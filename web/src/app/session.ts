@@ -5,6 +5,7 @@ import { revokeDeviceOnNode } from '@/features/devices/revoke'
 import { dropLocalPushState, dropPushOnSignOut } from '@/features/push/cleanup'
 import { forgetSystemNotifyPrefs } from '@/features/push/prefsCache'
 import { useDrafts } from '@/features/todos/drafts'
+import { resetRunStop } from '@/features/todos/runStop'
 import { resetFlowRuns } from '@/features/flows/service'
 import { resetTwin } from '@/features/twin/service'
 import { resetRulesMemory } from '@/features/rules/service'
@@ -35,6 +36,7 @@ export async function resetClientState(): Promise<void> {
   forgetSystemNotifyPrefs() // 偏好是账号的：换个账号登录不能沿用上一个账号缓存的开关
   useNodes.setState({ byId: {}, order: [], loaded: false })
   useSessions.setState({ list: {}, pending: {}, open: {} })
+  resetRunStop()
   resetTodosMemory()
   resetTwin()
   resetFlowRuns()

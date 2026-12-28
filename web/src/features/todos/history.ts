@@ -3,6 +3,7 @@
 // 按 `seq` 从新到旧存放，同一个 `seq` 只留一份（翻页和通知可能重叠）。
 import { create } from 'zustand'
 import type { TodoEvent, TodoEventNotice, TodoHistoryResult } from '@/protocol'
+import { useNodes } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 
 export interface HistoryEntry {
@@ -14,9 +15,15 @@ export interface HistoryEntry {
   /** 第一页读到过。 */
   loaded: boolean
   failed: boolean
+  /** 第一页之外往前翻到过几页。 */
+  olderPages: number
+  /** 节点最近一次就绪之后第一页读成功过。连接断开或重建后清掉：断线期间的事件没有通知，缓存不能再当作最新的。 */
+  fresh: boolean
+  /** 节点连接每变化一次加一：变化之前发出的读取，回来时不能算读成功过。 */
+  connEpoch: number
 }
 
-const EMPTY: HistoryEntry = { events: [], hasMore: false, loading: false, loaded: false, failed: false }
+const EMPTY: HistoryEntry = { events: [], hasMore: false, loading: false, loaded: false, failed: false, olderPages: 0, fresh: false, connEpoch: 0 }
 
 export const historyKey = (nodeId: string, todoId: string): string => `${nodeId}:${todoId}`
 
@@ -33,6 +40,8 @@ interface HistoryState {
   patch: (key: string, f: (e: HistoryEntry) => Partial<HistoryEntry>) => void
   /** 通知来的新事件：只追加到已经在看的（有记录的）项上；没在看的项之后打开时整页重新读。 */
   append: (key: string, event: TodoEvent) => void
+  /** 这个节点的连接变了：它的缓存都不再算读过最新的。 */
+  staleNode: (nodeId: string) => void
   dropNode: (nodeId: string) => void
   reset: () => void
 }
@@ -50,6 +59,12 @@ export const useTodoHistory = create<HistoryState>()((set) => ({
       if (!cur) return s
       return { byKey: { ...s.byKey, [key]: { ...cur, events: mergeEvents(cur.events, [event]) } } }
     }),
+  staleNode: (nodeId) =>
+    set((s) => {
+      const prefix = `${nodeId}:`
+      const byKey = Object.fromEntries(Object.entries(s.byKey).map(([k, v]) => [k, k.startsWith(prefix) ? { ...v, fresh: false, connEpoch: v.connEpoch + 1 } : v]))
+      return { byKey }
+    }),
   dropNode: (nodeId) =>
     set((s) => {
       const prefix = `${nodeId}:`
@@ -58,6 +73,15 @@ export const useTodoHistory = create<HistoryState>()((set) => ({
     }),
   reset: () => set({ byKey: {} }),
 }))
+
+// 节点掉线、重新接通、换直连 / 中转：都是一条新的连接
+useNodes.subscribe((s, prev) => {
+  if (s.byId === prev.byId) return
+  for (const [id, node] of Object.entries(s.byId)) {
+    const before = prev.byId[id]
+    if (before && (before.conn !== node.conn || before.direct !== node.direct)) useTodoHistory.getState().staleNode(id)
+  }
+})
 
 export function useHistoryEntry(nodeId: string, todoId: string): HistoryEntry {
   return useTodoHistory((s) => s.byKey[historyKey(nodeId, todoId)]) ?? EMPTY
@@ -74,9 +98,10 @@ export async function loadHistory(nodeId: string, todoId: string): Promise<void>
   const st = useTodoHistory.getState()
   if (st.byKey[key]?.loading) return
   st.patch(key, () => ({ loading: true, failed: false }))
+  const epoch = useTodoHistory.getState().byKey[key]!.connEpoch
   try {
     const res = await rpc().request<TodoHistoryResult>(nodeId, 'todo.history', { id: todoId, limit: PAGE })
-    useTodoHistory.getState().patch(key, (e) => ({ events: mergeEvents(e.events, res.events), hasMore: e.loaded ? e.hasMore && res.has_more : res.has_more, loading: false, loaded: true, failed: false }))
+    useTodoHistory.getState().patch(key, (e) => ({ events: mergeEvents(e.events, res.events), hasMore: e.loaded ? e.hasMore && res.has_more : res.has_more, loading: false, loaded: true, failed: false, fresh: e.connEpoch === epoch }))
   } catch (e) {
     console.warn('anycon: could not load the history of a to-do', e)
     useTodoHistory.getState().patch(key, () => ({ loading: false, failed: true }))
@@ -92,7 +117,7 @@ export async function loadMoreHistory(nodeId: string, todoId: string): Promise<v
   useTodoHistory.getState().patch(key, () => ({ loading: true, failed: false }))
   try {
     const res = await rpc().request<TodoHistoryResult>(nodeId, 'todo.history', { id: todoId, before_seq: before, limit: PAGE })
-    useTodoHistory.getState().patch(key, (e) => ({ events: mergeEvents(e.events, res.events), hasMore: res.has_more, loading: false }))
+    useTodoHistory.getState().patch(key, (e) => ({ events: mergeEvents(e.events, res.events), hasMore: res.has_more, loading: false, olderPages: e.olderPages + 1 }))
   } catch (e) {
     console.warn('anycon: could not load more history of a to-do', e)
     useTodoHistory.getState().patch(key, () => ({ loading: false, failed: true }))

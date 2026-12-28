@@ -234,6 +234,8 @@
     "roleAgent": "{{role}} agent",
     "roleModel": "{{role}} model",
     "confirmPush": "I understand that {{agent}} can push and open pull requests as {{role}}.",
+    "sameAgent": "“{{role}}” and “{{other}}” use the same agent, so “{{role}}” is not an independent party.",
+    "sameAgentKind": "“{{role}}” and “{{other}}” use the same kind of agent on different nodes.",
     "worktreeRequired": "Choose a project that can create a worktree.",
     "start": "Start flow",
     "starting": "Starting flow…",
@@ -817,6 +819,17 @@
     "ok": "Got it"
   },
   "dispatch": {
+    "start": {
+      "label": "Start from",
+      "remote": "The agent starts from {{ref}} as the node last fetched it (it does not fetch first). Commits on the local branch {{current}} that have not been pushed are not included.",
+      "remoteOnly": "The agent starts from {{ref}} as the node last fetched it (it does not fetch first).",
+      "local": "The agent starts from the local branch {{ref}} as it is now, including commits that have not been pushed.",
+      "detached": "The project directory is not on a branch (detached HEAD). The agent starts from its current commit {{ref}}.",
+      "other": "The agent starts from {{ref}}.",
+      "loading": "Reading the branch list. If you send now, the node uses its default starting point.",
+      "failed": "Could not read the branch list. The node uses its default starting point.",
+      "dirty": "Uncommitted changes in the project directory are not carried over."
+    },
     "rules": {
       "title": "Rules given to the agent",
       "loading": "Reading the rules…",
@@ -969,6 +982,13 @@
       "reworkSent": "Sent to the agent. The item goes back to in progress.",
       "reworkQueued": "Queued: the agent is busy and will get it next.",
       "reworkFailed": "Could not send the message.",
+      "stepTarget": "This message goes to the session of the “{{step}}” step. The flow is not run again.",
+      "flowNoSession": "This flow run has no session to continue in.",
+      "deliveryUnknown": "The conclusion of this delivery could not be read yet.",
+      "reworkSentStep": "Sent to that step’s session. The item stays ready for review, and this does not update the conclusion shown here.",
+      "reworkQueuedStep": "Queued for that step’s session: the agent is busy and will get it next. The item stays ready for review, and this does not update the conclusion shown here.",
+      "stepActive": "The agent is still working in this step’s session. You can ask for more changes when it finishes.",
+      "workedSince": "This conclusion is from when the flow finished. The session has had activity since then.",
       "approved": "Approved.",
       "pushAction": "Commit, push and open a pull request",
       "pushConfirmTitle": "Let the agent push?",
@@ -1000,7 +1020,59 @@
       "cleanupRemove": "Remove the worktree",
       "cleanupRemoveHint": "Archives the session and removes the worktree, including files git ignores (build output, caches). Tick the boxes below to also discard uncommitted changes or delete the branch.",
       "cleanupRemoveWait": "Waiting for the worktree’s git status; it cannot be removed until it is known.",
-      "cleanupForce": "Discard the changes in {{count}} uncommitted file(s)"
+      "cleanupForce": "Discard the changes in {{count}} uncommitted file(s)",
+      "flowReview": {
+        "flow": "Flow",
+        "finishedAt": "finished {{time}}",
+        "dispatches_one": "{{count}} dispatch",
+        "dispatches_other": "{{count}} dispatches",
+        "ranToEnd": "This means every step ran, not that the result was judged good.",
+        "verdictHeading": "Reviewer’s conclusion",
+        "lastStepHeading": "Conclusion of the last agent step",
+        "fromStep": "From the step “{{step}}”",
+        "checks": "Checks",
+        "noCheckSteps": "This flow has no check steps.",
+        "result": {
+          "pass": "Passed",
+          "fail": "Did not pass"
+        },
+        "state": {
+          "covers": "Covers the current version",
+          "changed": "The code changed after this check",
+          "unconfirmed": "Not confirmed",
+          "notRun": "Did not run"
+        },
+        "commitChanged": "the branch is now on a different commit",
+        "uncommitted": "there are uncommitted changes",
+        "why": {
+          "reading": "reading the worktree status",
+          "offline": "the node is not reachable",
+          "noSession": "no session to read the worktree status through",
+          "working": "an agent is still working in this run’s worktree",
+          "resolving": "still looking for the session",
+          "unreadable": "the current worktree status could not be read",
+          "lane": "it ran on a parallel part’s own branch, not on the merged result",
+          "noResult": "no result was recorded for this execution",
+          "noSha": "the commit it ran on was not recorded"
+        },
+        "failedBefore_one": "Did not pass {{count}} time before",
+        "failedBefore_other": "Did not pass {{count}} times before",
+        "othersFailed_one": "Another item’s last check did not pass",
+        "othersFailed_other": "The last check of {{count}} other items did not pass",
+        "readAt": "Worktree status read at {{time}}",
+        "output": "Command output",
+        "summary_one": "{{count}} check: {{parts}} (not compared with the current version here)",
+        "summary_other": "{{count}} checks: {{parts}} (not compared with the current version here)",
+        "summarySeparator": ", ",
+        "summaryPass_one": "{{count}} passed",
+        "summaryPass_other": "{{count}} passed",
+        "summaryFail_one": "{{count}} did not pass",
+        "summaryFail_other": "{{count}} did not pass",
+        "summaryNoResult_one": "{{count}} without a result",
+        "summaryNoResult_other": "{{count}} without a result",
+        "summaryNotRun_one": "{{count}} did not run",
+        "summaryNotRun_other": "{{count}} did not run"
+      }
     },
     "handler": { "me": "Me", "agent": "Agent", "twin": "Twin" },
     "handlerAll": "All handlers",
@@ -1332,6 +1404,28 @@
       "storage": {
         "failed": "Could not save this on this device (storage is full or unavailable). Nothing was changed."
       }
+    },
+    "runStop": {
+      "closeTitle": "This to-do's flow run has not finished",
+      "closeBody": "“{{title}}” has a flow run that has not finished. Closing the to-do cancels it, and a cancelled run cannot be resumed. The changes made so far stay on the run's branch.",
+      "keep": "Keep it open",
+      "confirmClose": "Cancel the run and close",
+      "deleteTitle": "This to-do's flow run has not finished",
+      "deleteBody": "“{{title}}” has a flow run that has not finished. Deleting it cancels the run and deletes its records.",
+      "confirmDelete": "Cancel the run and delete",
+      "deleteNote": "Its flow run has not finished: deleting cancels the run and deletes its records.",
+      "bulkTitle": "Some flow runs have not finished",
+      "bulkBody_one": "{{count}} of the selected to-dos has a flow run that has not finished. Closing it cancels the run, and a cancelled run cannot be resumed. The changes made so far stay on the run's branch.",
+      "bulkBody_other": "{{count}} of the selected to-dos have flow runs that have not finished. Closing them cancels the runs, and a cancelled run cannot be resumed. The changes made so far stay on each run's branch.",
+      "cancelAll": "Cancel",
+      "others": "Close only the others",
+      "confirmBulk": "Cancel the runs and close all",
+      "markedDone": "“{{title}}” marked done and its run cancelled. Undo only reopens the to-do",
+      "markedDropped": "“{{title}}” dropped and its run cancelled. Undo only reopens the to-do",
+      "markedStopped": "“{{title}}” stopped repeating and its run cancelled. Undo only reopens the to-do",
+      "queuedDone": "“{{title}}” marked done here, not sent yet. Its run is cancelled when the node receives this. Undo only reopens the to-do",
+      "queuedDropped": "“{{title}}” dropped here, not sent yet. Its run is cancelled when the node receives this. Undo only reopens the to-do",
+      "queuedStopped": "“{{title}}” set to stop repeating, not sent yet. Its run is cancelled when the node receives this. Undo only reopens the to-do"
     }
   },
   "spaces": {
@@ -1436,8 +1530,11 @@
         "offlineTarget": "{{node}} is offline, so the to-do cannot be moved there now.",
         "queued": "This to-do has changes that are not sent yet. Wait until they are synced, then try again.",
         "unreviewed": "This to-do was added automatically (for example by an agent) and you have not accepted it. Accept it first (a moved copy would be recorded as added by you).",
-        "draft": "You have unsaved edits to this to-do. Save or discard them first."
-      }
+        "draft": "You have unsaved edits to this to-do. Save or discard them first.",
+        "activeRun": "This to-do's flow run has not finished. Wait for it to finish, or cancel the run, then move it."
+      },
+      "copyRunning": "The copy on {{node}} has a flow run that has not finished, so it was not deleted. Wait for it to finish, or cancel the run.",
+      "runsNote": "Flow run records do not move with it: moving deletes the to-do on this node, and its run records with it."
     }
   },
   "toast": {

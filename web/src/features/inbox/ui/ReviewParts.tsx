@@ -8,9 +8,10 @@ import { create } from 'zustand'
 import { Markdown } from '@/components/Markdown'
 import { sendMessage } from '@/features/session/actions'
 import { setTodoState } from '@/features/todos/actions'
-import { latestResult, loadHistory, useHistoryEntry } from '@/features/todos/history'
-import { isSessionActive, loadChangeSummary, useLinkedSession, type ChangeSummary } from '@/features/todos/review'
+import { execStepLabel, useDelivery, type DeliveryState } from '@/features/todos/delivery'
+import { isSessionActive, loadChangeSummary, type ChangeSummary } from '@/features/todos/review'
 import { useReworkDraft } from '@/features/todos/reworkDraft'
+import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
 import type { ViewTodo } from '@/features/todos/types'
 import { cleanOneLine } from '@/features/todos/validate'
 import { shortNodeId } from '@/lib/ids'
@@ -18,6 +19,7 @@ import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Textarea } from '@/ui/Field'
+import { Spinner } from '@/ui/Misc'
 import { holdHandled, unmarkHandled } from '@/features/session/inflight'
 import type { ReviewInboxItem } from '../derive'
 
@@ -37,43 +39,41 @@ function summaryFor(nodeId: string, session: { id: string; last_seq: number; wor
   return p
 }
 
-export interface ReviewBrief {
-  /** 最近一轮的结果（agent 的最后一段话），还没读到 / 没有是 `undefined`。 */
-  text?: string
+export interface ReviewBrief extends DeliveryState {
   summary?: ChangeSummary | null
 }
 
-/** 一个待验收条目的摘要：结果文字（读「经过」）和改动统计（读最近一个关联会话的文件列表）。节点不在线时不去读。 */
+/** 一个待验收条目的摘要：这次交付的结论和改动统计（读交付会话的文件列表）。节点不在线时不去读。 */
 export function useReviewBrief(todo: ViewTodo): ReviewBrief {
   const nodeId = todo.node_id
   const online = useNodes((s) => s.byId[nodeId]?.conn === 'ready')
-  const history = useHistoryEntry(nodeId, todo.id)
-  const { session } = useLinkedSession(nodeId, todo.sessions)
+  const delivery = useDelivery(todo, online)
+  const { session } = delivery
   const sessionId = session?.id
   const lastSeq = session?.last_seq
-  useEffect(() => {
-    if (online) void loadHistory(nodeId, todo.id)
-  }, [online, nodeId, todo.id])
-  const [summary, setSummary] = useState<ChangeSummary | null | undefined>(undefined)
+  const [read, setRead] = useState<{ sessionId: string; summary: ChangeSummary | null }>()
   useEffect(() => {
     if (!online || !session) return
     let live = true
-    void summaryFor(nodeId, session).then((s) => live && setSummary(s))
+    void summaryFor(nodeId, session).then((summary) => live && setRead({ sessionId: session.id, summary }))
     return () => {
       live = false
     }
     // 会话对象每次都是新的：用 id 和 last_seq 当依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [online, nodeId, sessionId, lastSeq])
-  const r = latestResult(history.events)
-  return { ...(r ? { text: r.text } : {}), summary }
+  // 交付换了会话时不显示上一个会话的数
+  return { ...delivery, summary: read && read.sessionId === sessionId ? read.summary : undefined }
 }
+
+/** 有运行的项要等交付定下来（流程交付还要读到结论）才能在这里直接通过，那一步的会话在干活时也不行；没有运行的项只要节点在线。 */
+const canApprove = (todo: ViewTodo, b: DeliveryState): boolean => !todo.runs?.length || b.status === 'ordinary' || (b.status === 'flow' && !b.stepActive)
 
 /** 行上的一行字：结果的第一行 + 改了几个文件和行数。都读不到时什么都不画。 */
 export function ReviewBriefLine({ todo }: { todo: ViewTodo }) {
   const { t } = useTranslation()
   const b = useReviewBrief(todo)
-  const first = b.text?.split('\n').find((l) => l.trim() !== '')
+  const first = b.conclusion?.text?.split('\n').find((l) => l.trim() !== '')
   const counts = b.summary ? (b.summary.files.length === 0 ? t('todos.reviewPage.noChanges') : `${t('todos.reviewPage.changes', { count: b.summary.files.length })} +${b.summary.additions} −${b.summary.deletions}`) : undefined
   if (!first && !counts) return null
   return (
@@ -87,11 +87,12 @@ export function ReviewBriefLine({ todo }: { todo: ViewTodo }) {
 export function ReviewRowActions({ item, online, selected, onSelect, small }: { item: ReviewInboxItem; online: boolean; /** 这一条已经选中（手机上已经展开）：再点「再改改…」只开输入框，不能因为 `select` 是开关而把它收起来。 */ selected: boolean; onSelect: (key: string) => void; small: string }) {
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
-  const { session, resolving } = useLinkedSession(item.nodeId, item.todo.sessions)
+  const delivery = useDelivery(item.todo, online)
+  const { session, resolving } = delivery
   const busy = !!session && isSessionActive(session)
   return (
     <div className="flex flex-wrap gap-2 px-3 pb-2.5 pl-10">
-      <Button size="sm" variant="primary" className={small} disabled={!online} onClick={() => approve(item.todo)} data-testid="inbox-approve">
+      <Button size="sm" variant="primary" className={small} disabled={!online || !canApprove(item.todo, delivery)} onClick={() => approve(item.todo)} data-testid="inbox-approve">
         {t('todos.reviewPage.approve')}
       </Button>
       <Button
@@ -116,10 +117,9 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
   )
 }
 
-/** 通过：先标「在这里处理的」（条目消失后选中和焦点落到下一条），再改状态。 */
+/** 通过：发请求之前标「在这里处理的」（条目消失后选中和焦点落到下一条）；要先确认而没确认的不标。 */
 function approve(todo: ViewTodo): void {
-  holdHandled(`review:${todo.node_id}:${todo.id}`)
-  void setTodoState(todo, 'done')
+  void setTodoState(todo, 'done', { onProceed: () => holdHandled(`review:${todo.node_id}:${todo.id}`) })
 }
 
 /** 详情：结论（agent 最后一段话，消毒的 Markdown）、改动统计、三个动作，和验收页的链接。 */
@@ -127,7 +127,9 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
   const b = useReviewBrief(item.todo)
-  const { session, resolving } = useLinkedSession(item.nodeId, item.todo.sessions)
+  const { session, resolving, detail, finalExec, conclusion } = b
+  const stepTarget = b.status === 'flow' && detail && finalExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, finalExec) }) : undefined
+  const flowNoSession = online && b.status === 'flow' && !session && !resolving
   const busy = !!session && isSessionActive(session)
   const canRework = online && !!session && session.archived !== true && !busy && !resolving
   const reworkKey = useReviewUi((s) => s.reworkKey)
@@ -139,8 +141,9 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   const send = async (): Promise<void> => {
     if (!canRework || !session || text.trim() === '' || sending) return
     setSending(true)
-    // 发出去之后这一项会离开「待验收」：先标「在这里处理的」，选中和焦点落到这一段的下一条，不留「已经不在等你了」的占位
-    holdHandled(item.key)
+    const isRun = b.status === 'flow'
+    // 发出去之后这一项会离开「待验收」：先标「在这里处理的」，选中和焦点落到这一段的下一条，不留「已经不在等你了」的占位。流程交付发完仍在待验收，不标
+    if (!isRun) holdHandled(item.key)
     try {
       const r = await sendMessage(item.nodeId, session.id, text.trim())
       // 没发出去（被拒绝、或链路断了记成「未发送」）：留着输入框和文字，说清楚，不当成已发送
@@ -154,7 +157,9 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
         clearText()
         useReviewUi.getState().open(null)
       } else {
-        toast.info(r.state === 'queued' ? t('todos.reviewPage.reworkQueued') : t('todos.reviewPage.reworkSent'))
+        const sentKey = isRun ? 'todos.reviewPage.reworkSentStep' : 'todos.reviewPage.reworkSent'
+        const queuedKey = isRun ? 'todos.reviewPage.reworkQueuedStep' : 'todos.reviewPage.reworkQueued'
+        toast.info(t(r.state === 'queued' ? queuedKey : sentKey))
         clearText()
         useReviewUi.getState().open(null)
       }
@@ -166,12 +171,34 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
     <div className="space-y-3" data-testid="inbox-review-detail">
       <section className="space-y-1">
         <h4 className="text-sm font-semibold">{t('todos.reviewPage.conclusion')}</h4>
-        {b.text ? (
-          <div className="rounded-md border border-border p-3" data-testid="inbox-review-result">
-            <Markdown assistant text={b.text} />
-          </div>
+        {b.status === 'unknown' || b.status === 'error' ? (
+          <p className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert" data-testid="inbox-review-unknown">
+            {t('todos.reviewPage.deliveryUnknown')}
+            {b.canRetry ? <Button size="sm" disabled={!online} onClick={b.retry}>{t('todos.retry')}</Button> : null}
+          </p>
+        ) : b.status === 'pending' ? (
+          online ? <Spinner className="size-5" /> : <p className="text-sm text-fg-muted">{t('flows.runOffline')}</p>
         ) : (
-          <p className="text-sm text-fg-muted">{t('todos.reviewPage.noResult')}</p>
+          <>
+            {conclusion?.verdict ? <p className="text-sm font-medium">{t(`flows.builtin.verdict.${conclusion.verdict}`)}</p> : null}
+            {conclusion?.text ? (
+              <div className="rounded-md border border-border p-3" data-testid="inbox-review-result">
+                <Markdown assistant text={conclusion.text} />
+              </div>
+            ) : (
+              <p className="text-sm text-fg-muted">{t('todos.reviewPage.noResult')}</p>
+            )}
+            {b.status === 'flow' && conclusion?.truncated ? <p className="text-xs text-fg-subtle">{t('todos.history.truncated')}</p> : null}
+            {b.status === 'flow' && detail ? <CheckSummaryLine detail={detail} /> : null}
+            {b.workedSince && session ? (
+              <p className="text-xs text-fg-muted" data-testid="inbox-review-worked-since">
+                {t('todos.reviewPage.workedSince')}{' '}
+                <Link to="/n/$node/s/$session" params={{ node, session: session.id }} className="inline-flex items-center font-medium text-accent-text hover:underline max-md:min-h-11">
+                  {t('todos.reviewPage.openSession')}
+                </Link>
+              </p>
+            ) : null}
+          </>
         )}
         {b.summary ? (
           <p className="text-sm" data-testid="inbox-review-counts">
@@ -186,7 +213,7 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
         ) : null}
       </section>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" disabled={!online} onClick={() => approve(item.todo)} data-testid="inbox-detail-approve">
+        <Button variant="primary" disabled={!online || !canApprove(item.todo, b)} onClick={() => approve(item.todo)} data-testid="inbox-detail-approve">
           {t('todos.reviewPage.approve')}
         </Button>
         <Button disabled={!online || !session || session.archived === true || busy || resolving} onClick={() => useReviewUi.getState().open(open && text.trim() === '' ? null : item.key)} aria-expanded={open} data-testid="inbox-detail-rework">
@@ -202,14 +229,15 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
           {t('inbox.openReviewPage')}
         </Link>
       </div>
-      {!online || resolving || busy || session?.archived === true ? (
+      {!online || resolving || flowNoSession || busy || session?.archived === true ? (
         <p className="text-xs text-fg-muted" role="status" data-testid="inbox-rework-why">
-          {!online ? t('todos.reviewPage.reworkOffline') : resolving ? t('todos.reviewPage.resolving') : session?.archived === true ? t('session.archivedHint') : t('todos.reviewPage.reworkActive')}
+          {!online ? t('todos.reviewPage.reworkOffline') : resolving ? t('todos.reviewPage.resolving') : flowNoSession ? t('todos.reviewPage.flowNoSession') : session?.archived === true ? t('session.archivedHint') : b.stepActive ? t('todos.reviewPage.stepActive') : t('todos.reviewPage.reworkActive')}
         </p>
       ) : null}
       {open ? (
         <div className="space-y-2" data-testid="inbox-rework-box">
           <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('todos.reviewPage.reworkPlaceholder')} aria-label={t('todos.reviewPage.reworkPlaceholder')} data-testid="inbox-rework-input" />
+          {stepTarget ? <p className="text-xs text-fg-muted" data-testid="inbox-rework-target">{stepTarget}</p> : null}
           <div className="flex justify-end gap-2">
             <Button
               onClick={() => {

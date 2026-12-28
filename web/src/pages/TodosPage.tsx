@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next'
 import { TwinStatusBar } from '@/features/twin/Parts'
 import { useTwinAvailable } from '@/features/twin/store'
 import { PageHeader } from '@/components/PageHeader'
-import { setTodoState } from '@/features/todos/actions'
+import { setTodoState, setTodoStates } from '@/features/todos/actions'
+import { useHasActiveRun } from '@/features/todos/runStop'
 import { useCapture } from '@/features/todos/capture'
 import { flatOrder, groupTodos, NO_FILTERS, projectsOf, type HandlerFilter, type SourceFilter, type TodoFilters } from '@/features/todos/list'
 import { deleteTodo, loadClosed, setClosedExpanded } from '@/features/todos/service'
@@ -61,6 +62,7 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
   const [repeatOpen, setRepeatOpen] = useState(true)
   const [deleting, setDeleting] = useState<ViewTodo | null>(null)
   const [moving, setMoving] = useState<ViewTodo | null>(null)
+  const deletingRuns = useHasActiveRun(deleting)
   // 有别的支持清单的节点（不论选没选中）：才有「移到另一个节点…」
   const canMove = (item: ViewTodo): boolean => order.some((id) => id !== item.node_id && nodes[id]?.info?.capabilities.todo === true)
 
@@ -137,9 +139,17 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
         // 完成之后光标落到下一行（最后一行就落到上一行），连着按 E 一项项处理
         const doneKeys = new Set(done.map(key))
         const after = flat.slice(at + 1).find((x) => !doneKeys.has(key(x))) ?? flat.slice(0, at).reverse().find((x) => !doneKeys.has(key(x)))
-        for (const x of done) void setTodoState(x, 'done', { undo: true })
-        setChecked(new Set())
-        setCursor(after ? key(after) : null)
+        // 有流程在跑时要先确认：确认了才动选中和光标。只完成了一部分时，跳过的项保持勾选；
+        // 光标那一行被完成了才挪，挪到跳过的项上（优先它下面的）
+        setTodoStates(done, 'done', {
+          undo: true,
+          onProceed: (changed) => {
+            const skipped = done.filter((x) => !changed.includes(x))
+            setChecked(new Set(skipped.map(key)))
+            if (skipped.length === 0) setCursor(after ? key(after) : null)
+            else if (changed.includes(cur)) setCursor(key(flat.slice(at + 1).find((x) => skipped.includes(x)) ?? skipped[0]!))
+          },
+        })
       } else if (k === 'x' && cur) {
         e.preventDefault()
         setMulti(true)
@@ -275,8 +285,9 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
               size="sm"
               disabled={checked.size === 0}
               onClick={() => {
-                for (const x of flat.filter((v) => checked.has(key(v)))) void setTodoState(x, s)
-                setChecked(new Set())
+                const picked = flat.filter((v) => checked.has(key(v)))
+                // 跳过的项（流程还在跑）保持勾选
+                setTodoStates(picked, s, { onProceed: (changed) => setChecked(new Set(picked.filter((x) => !changed.includes(x)).map(key))) })
               }}
               data-testid={`todos-bulk-${s}`}
             >
@@ -375,7 +386,7 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
         ) : null}
       </div>
       {moving ? <MoveTodoDialog item={moving} open onOpenChange={(o) => !o && setMoving(null)} /> : null}
-      <Dialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title={t('todos.deleteTitle')} description={deleting ? t('todos.deleteBody', { title: cleanOneLine(deleting.title, 80) }) : ''} closeLabel={t('common.close')} testId="todo-delete-dialog">
+      <Dialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title={t('todos.deleteTitle')} description={deleting ? [t('todos.deleteBody', { title: cleanOneLine(deleting.title, 80) }), deletingRuns ? t('todos.runStop.deleteNote') : ''].filter(Boolean).join(' ') : ''} closeLabel={t('common.close')} testId="todo-delete-dialog">
         <div className="flex justify-end gap-2">
           <Button onClick={() => setDeleting(null)}>{t('common.cancel')}</Button>
           <Button

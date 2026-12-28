@@ -11,6 +11,7 @@ import { useNodes } from '@/stores/nodes'
 import { setRpc } from '@/transport/instance'
 import { errorBody, installFakeApi } from '@/test/fakeApi'
 import { forgetSystemNotifyPrefs, pushEnabledFor } from '@/features/push/prefsCache'
+import { askRunStop, useRunStop } from '@/features/todos/runStop'
 import { resetClientState, signOut, signOutAndRemoveDevice, wipeLocalData } from './session'
 
 // 退出并移除本设备只用 client 的 snapshot 和 stop；真的 AnyconClient 不需要
@@ -208,5 +209,14 @@ describe('signOutAndRemoveDevice', () => {
     }
     await expect(signOutAndRemoveDevice()).rejects.toMatchObject({ step: 'nodes', failedNodes: ['n1', 'n2'] })
     expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('resetClientState with the run-stop question open', () => {
+  it('answers it as cancelled and drops the request (it carries an item title)', async () => {
+    const answer = askRunStop({ kind: 'close', title: 'private title' })
+    await resetClientState()
+    expect(await answer).toBe('cancel')
+    expect(useRunStop.getState()).toMatchObject({ open: false, request: null })
   })
 })

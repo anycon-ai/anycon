@@ -27,6 +27,10 @@ vi.mock('@/api/queries', async (orig) => ({ ...(await orig<object>()), useDevice
 
 import { TodosPage } from './TodosPage'
 import { chooseOption } from '@/test/select'
+import { endRuns, startRun } from '@/test/flowRuns'
+import { RunStopDialog } from '@/features/todos/ui/RunStopDialog'
+import { useRunStop } from '@/features/todos/runStop'
+import { setTodoStates } from '@/features/todos/actions'
 
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
@@ -696,5 +700,208 @@ describe('spaces', () => {
     render(<TodosPage />)
     await userEvent.click(within(row('wa')).getByTestId('todo-menu'))
     expect(await screen.findByTestId('todo-act-move')).toHaveTextContent('Move to another node…')
+  })
+})
+
+describe('closing an item whose flow run has not finished asks first', () => {
+  afterEach(() => {
+    endRuns()
+    useRunStop.setState({ open: false, request: null })
+  })
+
+  async function loadRunning(items: Array<Parameters<typeof todoItem>[0]>, running: string[], selected?: string): Promise<void> {
+    daemon.seed(...items.map(todoItem))
+    await syncTodos(A)
+    for (const id of running) startRun(A, id)
+    render(
+      <>
+        <TodosPage {...(selected ? { selected: { node: A, todo: selected } } : {})} />
+        <RunStopDialog />
+      </>,
+    )
+    await flush()
+  }
+  const dialog = () => screen.queryByTestId('todo-run-stop-dialog')
+  const sent = () => daemon.log.filter((l) => l.method === 'todo.update' || l.method === 'todo.delete')
+  const state = (id: string) => daemon.todos.get(id)!.state
+  const press = async (testId: string): Promise<void> => {
+    fireEvent.click(screen.getByTestId(testId))
+    await flush()
+  }
+  const swipe = (id: string): void => {
+    const el = within(row(id)).getByTestId('todo-main').parentElement!
+    fireEvent.pointerDown(el, { pointerId: 1, pointerType: 'touch', clientX: 300, clientY: 100 })
+    fireEvent.pointerMove(el, { pointerId: 1, pointerType: 'touch', clientX: 200, clientY: 102 })
+    fireEvent.pointerUp(el, { pointerId: 1, pointerType: 'touch', clientX: 200, clientY: 102 })
+  }
+
+  it('swipe: nothing is sent until confirmed; keeping it leaves it open; the undo toast says the run was cancelled', async () => {
+    setViewport('phone')
+    await loadRunning([{ id: 'a', title: 'swipe me' }], ['a'])
+    swipe('a')
+    await flush()
+    expect(dialog()).toHaveTextContent('a cancelled run cannot be resumed')
+    expect(sent()).toEqual([])
+    await press('todo-run-stop-keep')
+    expect(dialog()).toBeNull()
+    expect(sent()).toEqual([])
+    expect(state('a')).toBe('open')
+    swipe('a')
+    await flush()
+    await press('todo-run-stop-confirm')
+    expect(state('a')).toBe('done')
+    const toast = useUi.getState().toasts.find((t) => t.action)!
+    expect(toast.text).toBe('“swipe me” marked done and its run cancelled. Undo only reopens the to-do')
+    await act(async () => toast.action!.run())
+    await flush()
+    expect(state('a')).toBe('open')
+  })
+
+  it('E: asks, keeps the cursor when declined, moves it on when confirmed, and focus returns to the row', async () => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first', updated_ms: 30 }, { id: 'b', title: 'second', updated_ms: 20 }], ['a'])
+    await user.keyboard('j')
+    const focus = within(row('a')).getByTestId('todo-main')
+    await user.keyboard('e')
+    expect(dialog()).not.toBeNull()
+    // 框开着时再按 E 不起第二次
+    await user.keyboard('e')
+    expect(sent()).toEqual([])
+    await user.keyboard('{Escape}')
+    await flush()
+    expect(dialog()).toBeNull()
+    expect(state('a')).toBe('open')
+    expect(row('a')).toHaveAttribute('data-selected', 'true')
+    expect(document.activeElement).toBe(focus)
+    await user.keyboard('e')
+    await press('todo-run-stop-confirm')
+    expect(state('a')).toBe('done')
+    expect(row('b')).toHaveAttribute('data-selected', 'true')
+  })
+
+  it.each([
+    ['todo-act-done', 'done'],
+    ['todo-act-drop', 'dropped'],
+  ])('row menu %s asks first', async (action, next) => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'menu me' }], ['a'])
+    await user.click(within(row('a')).getByTestId('todo-menu'))
+    await user.click(await screen.findByTestId(action))
+    expect(dialog()).not.toBeNull()
+    expect(sent()).toEqual([])
+    await press('todo-run-stop-confirm')
+    expect(state('a')).toBe(next)
+  })
+
+  it.each(['todo-done', 'todo-state'])('the state control in the detail (%s) asks first', async (control) => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'detail' }], ['a'], 'a')
+    if (control === 'todo-state') await chooseOption(user, screen.getByTestId(control), 'dropped')
+    else await user.click(screen.getByTestId(control))
+    await flush()
+    expect(dialog()).not.toBeNull()
+    expect(sent()).toEqual([])
+    await press('todo-run-stop-keep')
+    expect(state('a')).toBe('open')
+    expect(sent()).toEqual([])
+  })
+
+  it.each([
+    ['todo-run-stop-keep', ['open', 'open', 'open']],
+    ['todo-run-stop-others', ['open', 'done', 'done']],
+    ['todo-run-stop-confirm', ['done', 'done', 'done']],
+  ])('bulk: one dialog with the number of running items; %s', async (choice, states) => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first', updated_ms: 30 }, { id: 'b', title: 'second', updated_ms: 20 }, { id: 'c', title: 'third', updated_ms: 10 }], ['a'])
+    await user.keyboard('jxjxjx')
+    await user.click(screen.getByTestId('todos-bulk-done'))
+    expect(dialog()).toHaveTextContent('1 of the selected to-dos has a flow run')
+    expect(sent()).toEqual([])
+    await press(choice)
+    expect(['a', 'b', 'c'].map(state)).toEqual(states)
+    // 整个取消时选中的项还勾着；只关闭其他项时跳过的那一项还勾着
+    expect(screen.getByTestId('todos-bulk')).toHaveTextContent({ 'todo-run-stop-keep': '3', 'todo-run-stop-others': '1', 'todo-run-stop-confirm': '0' }[choice]!)
+  })
+
+  it('bulk where every selected item is running offers no "only the others"; reopening or marking in progress asks nothing', async () => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first', updated_ms: 30 }, { id: 'b', title: 'second', updated_ms: 20 }], ['a', 'b'])
+    await user.keyboard('jxjx')
+    await user.keyboard('e')
+    expect(dialog()).toHaveTextContent('2 of the selected to-dos have flow runs')
+    expect(screen.queryByTestId('todo-run-stop-others')).toBeNull()
+    await press('todo-run-stop-keep')
+    await user.click(screen.getByTestId('todos-bulk-working'))
+    await flush()
+    expect(dialog()).toBeNull()
+    expect(['a', 'b'].map(state)).toEqual(['working', 'working'])
+  })
+
+  it.each([
+    ['the cursor row is closed: the cursor moves to the skipped one', 'b', 'a'],
+    ['the cursor row is skipped: it stays', 'a', 'a'],
+  ])('E on a multi-selection, only the others, %s', async (_, cursorOn, cursorAfter) => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first', updated_ms: 30 }, { id: 'b', title: 'second', updated_ms: 20 }, { id: 'c', title: 'third', updated_ms: 10 }], ['a'])
+    await user.keyboard('jxjx')
+    if (cursorOn === 'a') await user.keyboard('k')
+    await user.keyboard('e')
+    await press('todo-run-stop-others')
+    expect(['a', 'b', 'c'].map(state)).toEqual(['open', 'done', 'open'])
+    expect(row(cursorAfter)).toHaveAttribute('data-selected', 'true')
+    // 跳过的那一项还勾着：再按一次 E 就是对它
+    expect(screen.getByTestId('todos-bulk')).toHaveTextContent('1')
+    await user.keyboard('e')
+    expect(dialog()).toHaveTextContent('“first”')
+  })
+
+  it('bulk: items already in the target state are not counted as others', async () => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first' }], ['a'])
+    const running = { ...todoItem({ id: 'a', title: 'first' }), node_id: A }
+    const done = { ...todoItem({ id: 'z', title: 'closed already', state: 'done' }), node_id: A }
+    act(() => setTodoStates([running, done], 'done'))
+    expect(dialog()).not.toBeNull()
+    expect(screen.queryByTestId('todo-run-stop-others')).toBeNull()
+    await user.click(screen.getByTestId('todo-run-stop-keep'))
+    expect(sent()).toEqual([])
+  })
+
+  it('a run that ends while the dialog is open: closing still goes through, with the ordinary undo text', async () => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first' }], ['a'])
+    await user.keyboard('je')
+    act(() => endRuns())
+    await press('todo-run-stop-confirm')
+    expect(state('a')).toBe('done')
+    expect(useUi.getState().toasts.find((t) => t.action)!.text).toBe('“first” marked done')
+  })
+
+  it('a node without flows behaves as before', async () => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first' }], ['a'])
+    act(() => useNodes.getState().patch(A, { info: info(true) }))
+    await user.keyboard('je')
+    await flush()
+    expect(dialog()).toBeNull()
+    expect(state('a')).toBe('done')
+  })
+
+  it.each([
+    ['row menu', undefined],
+    ['detail', 'a'],
+  ])('deleting from the %s says the run is cancelled and its records deleted, only when one is running', async (_, selected) => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first' }], [], selected)
+    const openDelete = async (): Promise<void> => {
+      if (selected) return user.click(screen.getByTestId('todo-delete'))
+      await user.click(within(row('a')).getByTestId('todo-menu'))
+      await user.click(await screen.findByTestId('todo-act-delete'))
+    }
+    await openDelete()
+    expect(screen.getByTestId('todo-delete-dialog')).not.toHaveTextContent('flow run')
+    act(() => startRun(A, 'a'))
+    expect(screen.getByTestId('todo-delete-dialog')).toHaveTextContent('deleting cancels the run and deletes its records')
+    expect(sent()).toEqual([])
   })
 })

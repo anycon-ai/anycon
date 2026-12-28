@@ -22,7 +22,7 @@ import { InvalidFlow } from './FlowPicker'
 import { roleLabel } from './labels'
 import { startFlow } from './service'
 import { flowError } from './errors'
-import { defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
+import { agentKind, defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
 import { useMirrorLinks } from './remoteChecks'
 import { rows } from './model/outline'
 import { Select, SelectOption } from '@/ui/Select'
@@ -46,11 +46,15 @@ function agentFor(name: string, roles: Flow['roles'], choices: Record<string, Ro
   return defaultRoleAgent(agents)
 }
 
-export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setBusy, onClose }: {
+export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBadBase, busy, setBusy, onClose }: {
   flowId: string
   item: ViewTodo
   project: string
   worktreeReady: boolean
+  /** 选的起点；`null` / 不给 = 节点的默认基准。 */
+  base?: string | null
+  /** 节点说起点不存在（`bad_base`）：分支列表在外面，让它重读。 */
+  onBadBase?: () => void
   busy: boolean
   setBusy: (busy: boolean) => void
   onClose: () => void
@@ -132,6 +136,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
       todo_id: item.id,
       flow_id: flowId,
       project,
+      ...(base ? { base } : {}),
       roles: Object.fromEntries(roles.map(({ name, agent, model, noPush }): [string, FlowRole] => [
         name, { agent: agent?.id, ...(model.trim() ? { model: model.trim() } : {}), no_push: noPush },
       ])),
@@ -154,6 +159,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
       if (cause instanceof RpcCallError && cause.field?.startsWith('checks.')) bumpMirrorLinks(item.node_id)
       if (cause instanceof RpcCallError && cause.field === 'judge' && cause.reason === 'not_configured') setRejectedJudge(entry?.info)
       else setError(flowError(cause, t))
+      if (cause instanceof RpcCallError && cause.reason === 'bad_base') onBadBase?.()
     } finally {
       setBusy(false)
     }
@@ -189,6 +195,9 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
         const models = agent?.models ?? []
         const custom = !!agent?.allow_custom_model
         const modelLabel = t('flows.roleModel', { role: label })
+        // 要和另一个角色不同、实际却是同一个（或同一种）agent：写明，不拦（ADR-82 第 4 条）
+        const other = role.differ_from ? roles.find((r) => r.name === role.differ_from) : undefined
+        const overlap = !agent || !other?.agent ? null : other.agent.id === agent.id ? 'sameAgent' : agentKind(other.agent) === agentKind(agent) ? 'sameAgentKind' : null
         return (
           <fieldset key={name} disabled={busy} className="space-y-2 rounded-md border border-border px-3 pb-3">
             <legend className="px-1 font-medium">{label}</legend>
@@ -216,6 +225,11 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
               </label>
               {custom ? <datalist id={`flow-models-${name}`}>{models.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label)}</option>)}</datalist> : null}
             </div>
+            {overlap && other ? (
+              <p className="text-warning" role="note" data-testid={`flow-same-agent-${name}`} data-overlap={overlap}>
+                {t(`flows.${overlap}`, { role: label, other: roleLabel(t, flow?.id, other.name, other.role.label) })}
+              </p>
+            ) : null}
             {agent && noPush && <p className="text-fg-muted">{t('dispatch.noPush')}</p>}
             {agent?.host ? (
               <div className="space-y-1 text-fg-muted" data-testid={`flow-mirror-${name}`}>

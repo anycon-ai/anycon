@@ -25,6 +25,7 @@ import { useNodes } from '@/stores/nodes'
 import { dirtyFields, draftKey, useDrafts } from './drafts'
 import { applyConfirmedDelete, applyConfirmedTodo } from './service'
 import { nodeSupportsTodo, useTodos } from './store'
+import { hasActiveRun } from './runStop'
 import type { ViewTodo } from './types'
 import { isHumanSource } from './source'
 import { newTodoId } from './validate'
@@ -37,13 +38,14 @@ import { toast, useUi } from '@/stores/ui'
 import { outboxErrorText } from './ui/errors'
 
 /** `notConnected`：没连上，但不能说节点离线（这个浏览器连不上 hub、还在连接）。 */
-export type MoveBlock = 'offlineSource' | 'offlineTarget' | 'notConnected' | 'syncingSource' | 'syncingTarget' | 'queued' | 'unreviewed' | 'draft' | 'unsupported' | 'copyDeleting'
+export type MoveBlock = 'offlineSource' | 'offlineTarget' | 'notConnected' | 'syncingSource' | 'syncingTarget' | 'queued' | 'unreviewed' | 'draft' | 'unsupported' | 'copyDeleting' | 'activeRun'
 
 /**
  * 现在能不能移：能返回 null，不能返回原因（界面据此说明为什么）。`target` 还没选时只查和这一项自己有关的。
  * 两个节点都要在线**并且**这次连接已经同步完（重连之后、同步完之前缓存可能是旧的，待发队列也还没重放）。
+ * `ignoreRun`：不看原节点那一项的流程运行（只删目标上那一份时用：不动原节点那一项和它的运行）。
  */
-export function moveBlock(item: Pick<ViewTodo, 'node_id' | 'id' | 'unsynced' | 'unreviewed' | 'source'>, target?: string): MoveBlock | null {
+export function moveBlock(item: Pick<ViewTodo, 'node_id' | 'id' | 'unsynced' | 'unreviewed' | 'source'>, target?: string, opts: { ignoreRun?: boolean } = {}): MoveBlock | null {
   const st = useTodos.getState()
   const nodes = useNodes.getState().byId
   // 没收下的 agent 项移过去会被目标节点记成用户自己加的，丢了「agent 加的」这个标记：先收下
@@ -54,6 +56,8 @@ export function moveBlock(item: Pick<ViewTodo, 'node_id' | 'id' | 'unsynced' | '
   const source = unreachableReason(nodes[item.node_id]?.conn)
   if (source) return source === 'node' ? 'offlineSource' : 'notConnected'
   if (nodes[item.node_id]?.synced !== true) return 'syncingSource'
+  // 移动最后要删原节点那一项，删除会取消运行、连记录一起删：没结束的运行要先跑完或者由人取消
+  if (!opts.ignoreRun && hasActiveRun(item)) return 'activeRun'
   if (target !== undefined) {
     if (!nodeSupportsTodo(target)) return 'unsupported'
     const there = unreachableReason(nodes[target]?.conn)
@@ -220,9 +224,9 @@ async function readOn(node: string, id: string): Promise<Todo | 'gone' | 'unread
 }
 
 /** 前置条件：两个节点在线并已同步、没有排着的改动和没存的草稿。每一步之前、删之前再查一次。 */
-function gate(key: string): MoveFailure | null {
+function gate(key: string, opts?: { ignoreRun?: boolean }): MoveFailure | null {
   const e = get(key)
-  const block = moveBlock(e.base, e.targetNode)
+  const block = moveBlock(e.base, e.targetNode, opts)
   return block ? { stage: 'blocked', block } : null
 }
 
@@ -450,15 +454,17 @@ export async function removeCopy(node: string, id: string): Promise<CopyDeleteOu
       return o
     }
     try {
-      const g = gate(key)
+      const g = gate(key, { ignoreRun: true })
       if (g && g.stage === 'blocked') {
-        // 动手前的条件和移动一样（草稿、待发改动、两个节点在线并已同步）；不满足就说为什么
+        // 动手前的条件和移动一样（草稿、待发改动、两个节点在线并已同步），只是不看原节点那一项的运行；不满足就说为什么
         return refuse({ stage: 'blocked', block: g.block })
       }
       patch(key, { stage: 'checking', copyOutcome: null })
       const source = await readOn(e0.sourceNode, e0.sourceId)
       if (source === 'gone') await applyConfirmedDelete(e0.sourceNode, e0.sourceId)
       if (source === 'gone' || source === 'unreadable') return refuse({ stage: 'sourceGone' })
+      // 目标上的那一份也可能已经开始跑流程了（开始运行不一定改 `updated_ms`，带条件的删除挡不住）
+      if (hasActiveRun({ node_id: e0.targetNode, id: e0.targetId })) return refuse({ stage: 'blocked', block: 'activeRun' })
       patch(key, { stage: 'removingCopy' })
       try {
         await rpc().request(e0.targetNode, 'todo.delete', { id: e0.targetId, if_updated_ms: e0.copyUpdatedMs! })
@@ -522,7 +528,8 @@ export function copyText(o: CopyDeleteOutcome, node: string): string {
   const t = i18n.t.bind(i18n)
   switch (o.stage) {
     case 'blocked':
-      return t(`spaces.move.blocked.${o.block === 'unsupported' ? 'offlineTarget' : o.block}`, { node })
+      // 挡住删除的运行在目标上的那一份，不是「移动」那一句
+      return o.block === 'activeRun' ? t('spaces.move.copyRunning', { node }) : t(`spaces.move.blocked.${o.block === 'unsupported' ? 'offlineTarget' : o.block}`, { node })
     case 'sourceGone':
       return t('spaces.move.copySourceGone', { node })
     case 'copyChanged':

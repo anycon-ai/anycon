@@ -1,4 +1,4 @@
-import type { AgentInfo, DiffFile, EnrollInfo, Event, Flow, FlowExec, FlowRun, NodeInfo, Project, PullRequestInfo, SessionEvent, SessionGitStatus, SessionSummary, SessionWorktree, Todo, WorktreeInfo } from '@/protocol'
+import type { AgentInfo, DiffFile, EnrollInfo, Event, Flow, FlowExec, FlowRun, NodeInfo, Project, PullRequestInfo, SessionEvent, SessionGitStatus, SessionSummary, SessionWorktree, Todo, WorktreeInfo , WorkspaceBranchesResult } from '@/protocol'
 import type { NodeEntry } from '@/stores/nodes'
 
 let seq = 0
@@ -196,6 +196,11 @@ export function nodeInfo(over: Partial<NodeInfo> = {}): NodeInfo {
 /** 一个 git 项目（`worktree_ready` 缺省 true）。 */
 export function gitProject(name: string, over: Partial<NonNullable<Project['git']>> = {}): Project {
   return project({ name, git: { branch: 'main', dirty: false, worktree_ready: true, ...over } })
+}
+
+/** `workspace.branches`：本地 `main` 跟踪 `origin/main`，所以默认基准是上游。 */
+export function workspaceBranches(over: Partial<WorkspaceBranchesResult> = {}): WorkspaceBranchesResult {
+  return { current: 'main', default_base: 'origin/main', local: ['main', 'dev'], remote: ['origin/main'], ...over }
 }
 
 export function worktree(over: Partial<SessionWorktree> = {}): SessionWorktree {

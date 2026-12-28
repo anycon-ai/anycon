@@ -11,6 +11,7 @@ import { setTodoState } from '@/features/todos/actions'
 import { execStepLabel, useDelivery, type DeliveryState } from '@/features/todos/delivery'
 import { isSessionActive, loadChangeSummary, type ChangeSummary } from '@/features/todos/review'
 import { useReworkDraft } from '@/features/todos/reworkDraft'
+import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
 import type { ViewTodo } from '@/features/todos/types'
 import { cleanOneLine } from '@/features/todos/validate'
 import { shortNodeId } from '@/lib/ids'
@@ -188,6 +189,7 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
               <p className="text-sm text-fg-muted">{t('todos.reviewPage.noResult')}</p>
             )}
             {b.status === 'flow' && conclusion?.truncated ? <p className="text-xs text-fg-subtle">{t('todos.history.truncated')}</p> : null}
+            {b.status === 'flow' && detail ? <CheckSummaryLine detail={detail} /> : null}
             {b.workedSince && session ? (
               <p className="text-xs text-fg-muted" data-testid="inbox-review-worked-since">
                 {t('todos.reviewPage.workedSince')}{' '}

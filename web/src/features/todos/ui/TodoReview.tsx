@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { DiffFile } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
+import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { sendMessage } from '@/features/session/actions'
 import { loadDiffPatch } from '@/features/worktree/diff'
 import { describeGitError } from '@/features/worktree/errors'
@@ -26,6 +27,7 @@ import { useReworkDraft } from '../reworkDraft'
 import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
 import { CleanupDialog } from './CleanupDialog'
+import { FlowFinished, ReviewChecks } from './FlowDeliveryParts'
 import { SessionRef } from './TodoHistory'
 
 const DiffView = lazy(() => import('@/features/session/ui/DiffView').then((m) => ({ default: m.DiffView })))
@@ -48,6 +50,9 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const undecided = delivery.status === 'pending' || delivery.status === 'unknown' || delivery.status === 'error'
   const stepTarget = delivery.status === 'flow' && detail && finalExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, finalExec) }) : undefined
   const flowNoSession = delivery.status === 'flow' && !session && !resolving
+  // 流程交付分开写：跑完了、结论、检查
+  const flowDetail = delivery.status === 'flow' ? detail : undefined
+  const builtin = flowDetail?.run.flow_id === BUILTIN_FLOW
   const activity = activityOf(item)
   const closed = item.state === 'done' || item.state === 'dropped'
 
@@ -214,10 +219,13 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
             {activity && activity !== 'review' ? <p className="text-sm text-fg-muted" data-testid="review-not-ready">{t('todos.reviewPage.notReady')}</p> : null}
           </header>
 
+          {flowDetail ? <FlowFinished run={flowDetail.run} /> : null}
+
           <section className="space-y-2" aria-labelledby="review-conclusion" data-testid="review-conclusion">
             <h3 id="review-conclusion" className="text-sm font-semibold">
-              {t('todos.reviewPage.conclusion')}
+              {t(!flowDetail ? 'todos.reviewPage.conclusion' : builtin ? 'todos.reviewPage.flowReview.verdictHeading' : 'todos.reviewPage.flowReview.lastStepHeading')}
             </h3>
+            {flowDetail && !builtin && finalExec ? <p className="text-xs text-fg-muted" data-testid="review-conclusion-step">{t('todos.reviewPage.flowReview.fromStep', { step: execStepLabel(t, flowDetail, finalExec) })}</p> : null}
             {delivery.status === 'error' ? (
               <p className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert">
                 {t('flows.runLoadFailed')}
@@ -306,6 +314,8 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
               <p className="text-sm text-fg-muted" data-testid="review-no-session">{t('todos.reviewPage.noSession')}</p>
             )}
           </section>
+
+          {flowDetail ? <ReviewChecks nodeId={nodeId} detail={flowDetail} session={session} resolving={resolving} online={online} refreshTick={refreshTick} /> : null}
 
           {session && !resolving && changes.phase === 'ready' && files.length > 0 ? (
             <section className="space-y-2" aria-labelledby="review-files" data-testid="review-files">

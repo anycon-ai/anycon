@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- The review page for a to-do finished by a flow now shows three things separately: that the flow ran to the end (which is not a judgement of the result), the conclusion of the last agent step, and the result of each check step with the commit it ran on. A check is marked as covering the current version only when the branch is still on that commit and the worktree has no uncommitted changes; otherwise the page says the code changed after the check, or that it could not confirm. The inbox shows a one-line summary of the check results.
 - Closing or deleting a to-do that has an unfinished flow run now asks first, from every place that can do it (swipe, the `E` key, bulk actions, menus, the review page, the inbox). Closing cancels the run, and a cancelled run cannot be resumed. A to-do with an unfinished run can no longer be moved to another node until the run ends or is cancelled.
 - The session sidebar now uses the same thin scrollbar as the conversation, including in the mobile drawer.
 

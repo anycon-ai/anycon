@@ -3,7 +3,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { METHODS, type DiffFile, type SessionDiffParams } from '@/protocol'
+import { METHODS, type DiffFile, type Flow, type FlowExec, type SessionDiffParams } from '@/protocol'
 import * as db from '@/db'
 import { builtinFlow, diffFile, ev, flowExec, flowRun, gitStatus, nodeEntry, nodeInfo, patchFor, resetSeq, summary, todoItem, worktree } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
@@ -890,5 +890,130 @@ describe('with a flow run that has not finished', () => {
     act(() => useSessions.setState({ list: { [SID]: session } }))
     await user.click(screen.getByTestId('todo-run-stop-confirm'))
     expect(await screen.findByTestId('review-cleanup-dialog')).toBeInTheDocument()
+  })
+})
+
+describe('a flow delivery says what finished, what was concluded and what was checked separately', () => {
+  const HEAD = 'b'.repeat(40)
+  const passed = (over: Partial<FlowExec> = {}) => flowExec({ node: 'unit', status: 'ok', input_sha: HEAD, outputs: { result: 'pass', output: 'ok' }, ...over })
+  const custom = builtinFlow({
+    id: 'custom',
+    name: 'Ship it',
+    body: [
+      { kind: 'check', id: 'unit', name: 'test' },
+      { kind: 'check', id: 'lint', name: 'lint' },
+      { kind: 'agent', id: 'summary', title: 'Summarise', role: 'planner', prompt: 'Summarise' },
+    ],
+  })
+  const final = flowExec({ seq: 9, node: 'summary', status: 'ok', session_id: SID, outputs: { verdict: 'achieved', notes: 'Summary.' } })
+  const deliver = (flow: Flow, execs: FlowExec[]) => {
+    flowDelivered()
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run: flowRun({ status: 'done', finished_ms: 5000, dispatches: 3, flow_id: flow.id!, flow_name: flow.name }), flow, execs, has_more: false })
+  }
+  const open = () => mount({ id: 't1', sessions: [], runs: ['r1'] })
+  const states = () => screen.getAllByTestId('review-check').map((n) => n.getAttribute('data-state'))
+  const gitReads = () => rpc.calls.filter((c) => c.method === 'session.git_status').length
+
+  it('built-in template: the verdict, and a line saying there are no check steps', async () => {
+    deliver(builtinFlow(), [flowExec({ node: 'wrap', status: 'ok', session_id: SID, outputs: { verdict: 'achieved', notes: 'Done.' } })])
+    await open()
+    expect(screen.getByTestId('review-flow-finished')).toHaveTextContent('Plan, build, review')
+    expect(screen.getByTestId('review-flow-finished')).toHaveTextContent('3 dispatches')
+    expect(screen.getByTestId('review-flow-finished')).toHaveTextContent('not that the result was judged good')
+    expect(screen.getByTestId('review-conclusion')).toHaveTextContent('Goal achieved')
+    expect(screen.getByTestId('review-checks')).toHaveTextContent('This flow has no check steps.')
+    expect(screen.queryByTestId('review-conclusion-step')).toBeNull()
+    expect(gitReads()).toBe(0)
+  })
+
+  it('custom flow: names the step, infers no verdict, and tells a covering check from a stale one', async () => {
+    deliver(custom, [
+      passed({ seq: 1, outputs: { result: 'fail', output: '' } }),
+      passed({ seq: 2 }),
+      passed({ seq: 3, node: 'lint', input_sha: 'c'.repeat(40) }),
+      final,
+    ])
+    await open()
+    expect(screen.getByTestId('review-conclusion-step')).toHaveTextContent('Summarise')
+    expect(screen.queryByText('Goal achieved')).toBeNull()
+    expect(states()).toEqual(['covers', 'changed'])
+    const [unit, lint] = screen.getAllByTestId('review-check')
+    expect(unit).toHaveTextContent('Passed')
+    expect(unit).toHaveTextContent('Did not pass 1 time before')
+    expect(within(unit!).getByTitle(HEAD)).toHaveTextContent('bbbbbbb')
+    expect(lint).toHaveTextContent('the branch is now on a different commit')
+  })
+
+  it('reads the worktree again on Refresh; uncommitted changes make the check stale, a failed read unconfirmed', async () => {
+    const user = userEvent.setup()
+    deliver(custom, [passed(), final])
+    await open()
+    expect(states()).toEqual(['covers', 'notRun'])
+    const before = gitReads()
+    rpc.handlers['session.git_status'] = () => gitStatus({ uncommitted: 1 })
+    await user.click(screen.getByTestId('review-refresh'))
+    await waitFor(() => expect(states()).toEqual(['changed', 'notRun']))
+    expect(screen.getAllByTestId('review-check')[0]).toHaveTextContent('there are uncommitted changes')
+    expect(gitReads()).toBe(before + 1)
+    rpc.handlers['session.git_status'] = () => {
+      throw rpcError('invalid', 'worktree_missing')
+    }
+    await user.click(screen.getByTestId('review-refresh'))
+    await waitFor(() => expect(states()).toEqual(['unconfirmed', 'notRun']))
+  })
+
+  it('a remote check says where it ran', async () => {
+    deliver(custom, [passed({ remote_node: 'r'.repeat(32) }), final])
+    await open()
+    expect(screen.getAllByTestId('review-check')[0]).toHaveTextContent('On rrrrrrrrrrrr')
+  })
+
+  it('a check in a choice branch that never ran says so', async () => {
+    deliver(builtinFlow({ id: 'custom', body: [{ kind: 'choice', id: 'ch', branches: [{ when: { all: [] }, body: [{ kind: 'check', id: 'unit', name: 'test' }] }] }] }), [flowExec({ node: 'ch', status: 'ok' }), final])
+    await open()
+    expect(states()).toEqual(['notRun'])
+    expect(screen.getByTestId('review-check')).toHaveTextContent('Did not run')
+  })
+
+  it('a serial map row also says that another item did not pass', async () => {
+    const at = (index: number) => [{ node: 'm', index }]
+    deliver(builtinFlow({ id: 'custom', body: [{ kind: 'map', id: 'm', max: 2, over: { step: 'p', field: 'x' }, body: [{ kind: 'check', id: 'unit', name: 'test' }] }] }), [
+      passed({ seq: 1, at: at(1), outputs: { result: 'fail', output: '' } }),
+      passed({ seq: 2, at: at(2) }),
+      final,
+    ])
+    await open()
+    expect(screen.getByTestId('review-check')).toHaveTextContent('Another item’s last check did not pass')
+    expect(screen.getByTestId('review-check')).not.toHaveTextContent('time before')
+  })
+
+  it('lane checks appear together with the run-branch fallback', async () => {
+    const lanes = builtinFlow({ id: 'custom', body: [{ kind: 'parallel', id: 'p', branches: [{ body: [{ kind: 'check', id: 'unit', name: 'test' }] }, { body: [] }] }] })
+    const execs = [passed({ lane: 1, session_id: SID })]
+    deliver(lanes, execs)
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run: flowRun({ status: 'done', finished_ms: 5000, flow_id: 'custom', worktree: worktree() }), flow: lanes, execs, has_more: false })
+    await open()
+    expect(screen.getByTestId('review-flow-branch')).toBeInTheDocument()
+    expect(states()).toEqual(['unconfirmed'])
+    expect(screen.getByTestId('review-check')).toHaveTextContent('not on the merged result')
+  })
+
+  it('the command output is plain text behind a disclosure', async () => {
+    deliver(custom, [passed({ outputs: { result: 'pass', output: '<b>bold</b> **stars**\n[exit code 0]' } }), final])
+    await open()
+    const details = screen.getAllByTestId('review-check')[0]!.querySelector('details')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('pre')!.textContent).toBe('<b>bold</b> **stars**\n[exit code 0]')
+    expect(details.querySelector('b, strong')).toBeNull()
+    expect(details.querySelector('pre')).toHaveAttribute('tabindex', '0')
+    expect(details.querySelector('pre')).toHaveAttribute('role', 'region')
+  })
+
+  it('an ordinary delivery keeps the page as it was', async () => {
+    await mount()
+    for (const id of ['review-flow-finished', 'review-checks', 'review-conclusion-step']) expect(screen.queryByTestId(id)).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Result' })).toBeInTheDocument()
+    expect(gitReads()).toBe(0)
   })
 })

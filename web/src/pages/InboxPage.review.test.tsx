@@ -332,10 +332,27 @@ describe('an item delivered by a flow run', () => {
     await user.click(screen.getByTestId('inbox-rework'))
     expect(await screen.findByTestId('inbox-rework-target')).toHaveTextContent('The flow is not run again.')
     expect(screen.getByTestId('inbox-review-result')).toHaveTextContent('Flow conclusion.')
+    expect(screen.queryByTestId('inbox-review-checks')).toBeNull()
     await user.type(screen.getByTestId('inbox-rework-input'), 'one more')
     await user.click(screen.getByTestId('inbox-rework-send'))
     await waitFor(() => expect(rpc.calls.find((c) => c.method === 'session.send')?.params).toMatchObject({ session_id: 's_wrap' }))
     expect(rpc.calls.filter((c) => c.method === METHODS.FLOW_RUN_GET)).toHaveLength(1)
+  })
+
+  it('the detail sums up the check results without claiming they cover the current version, and adds no buttons', async () => {
+    const check = (seq: number, node: string, result: string) => flowExec({ seq, node, status: 'ok', input_sha: 'b'.repeat(40), outputs: { result, output: '' } })
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      ...detail,
+      flow: builtinFlow({ body: [{ kind: 'check', id: 'unit', name: 'test' }, { kind: 'check', id: 'lint', name: 'lint' }, { kind: 'check', id: 'e2e', name: 'e2e' }] }),
+      execs: [check(1, 'unit', 'pass'), check(2, 'lint', 'fail'), ...detail.execs],
+    })
+    const user = userEvent.setup()
+    await load(item())
+    await user.click(screen.getByTestId('inbox-row-main'))
+    const line = await screen.findByTestId('inbox-review-checks')
+    expect(line).toHaveTextContent('3 checks: 1 passed, 1 did not pass, 1 did not run (not compared with the current version here)')
+    expect(within(line).queryByRole('button')).toBeNull()
+    expect(rpc.calls.filter((c) => c.method === 'session.git_status')).toHaveLength(0)
   })
 
   it('a failed read keeps Approve disabled, never falls back to the older session, and can be retried', async () => {

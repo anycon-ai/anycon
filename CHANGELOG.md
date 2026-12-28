@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The session sidebar now uses the same thin scrollbar as the conversation, including in the mobile drawer.
 
+### Fixed
+
+- "Refresh" on the "A new version of the web app is ready" banner could seem to do nothing. If the old version still had an unfinished request, the browser waited for it, for up to 5 minutes in Chrome; the old version now drops the code highlighting files it is still loading. A tab opened with a hard reload never refreshed at all. The button now shows that the update is in progress, and the banner explains when the browser is still waiting. "Reload" on the "The hub does not support this version" banner now switches to the new version when one is ready. You will notice this from the update after this one, because the banner and its button belong to the version you are updating from.
+
 ## [0.6.7] - 2026-12-26
 
 ### Added

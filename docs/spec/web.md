@@ -121,7 +121,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 4. 这个浏览器没能在本地保存数据（黄）：任何一次 IndexedDB 写入失败（空间满、被禁用）都会亮，带「管理存储」→ `/settings/data` 和「关闭」。关闭只收起横幅，之后再有写入失败会再出来；在 `/settings/data` 清空缓存后也收起
 5. 有 N 条未发送消息（黄，带「现在重发」）
 6. 该浏览器尚未启用通知（蓝，带「去开启」→ `/settings/notifications`，可关闭，只提示一次）。同时满足才显示：浏览器能收推送（§ 4.9 的能力检测）、hub 配了推送（`/api/config.push_available`）、这个浏览器配对过节点、本浏览器没有推送订阅、浏览器没有拒绝过通知、`/settings/notifications` 以外的页面（在那一页上不催）、用户没关过。点「去开启」也算提示过了；关闭（或点了「去开启」）记在 localStorage 的偏好 `notifyBannerDismissed` 里，之后不再显示。没有注册 service worker（开发服务器）时也不显示
-7. 新版本 Web UI 已就绪，刷新生效（蓝）
+7. 新版本 Web UI 已就绪，带「刷新」（蓝）。点了以后按钮转圈，换好后页面自动重新加载；3 秒还没换好就把文字换成「旧版本还有请求没结束，浏览器在等它……」（§ 8）。第 1 条里「协议版本不兼容」的「重新加载」在新版本已就绪时做同样的事：只重新加载的话，旧的 service worker 给的还是旧网页
 
 ## 4. 页面
 
@@ -966,7 +966,8 @@ Noise 的 wasm 在主线程同步执行：通常消息很小，开 Worker 得不
 - `vite-plugin-pwa` 用 `injectManifest`：service worker 是自己写的 `src/sw.ts`（只做 workbox 接线，逻辑在 `src/sw/` 的纯函数里，可单测）（workbox 预缓存 + `push` / `notificationclick` / `pushsubscriptionchange`），`display: standalone`。manifest 的启动底色和主题色用经典蓝深色，加载页面后两条 `theme-color` 和 `color-scheme` 跟随实际生效的外观
 - 首次访问后静态资源缓存，离线能打开壳子并看缓存的会话。例外是 shiki 的语法 / 主题文件（构建时放在 `assets/shiki/`，约占全部静态资源的三分之一，大多数会话用不到）：不进预缓存，第一次用到时由 service worker 缓存（缓存优先，最多 80 个文件，按最久未用淘汰）。离线时没缓存过的语言显示为不高亮的纯文本
 - 启动画面：从打开页面到出现界面之间不留白屏。`index.html` 里有一块不依赖 JS 和主 CSS 的静态画面（主标呼吸 + 一条细进度条，减少动态效果时只留进度条的明暗变化）。Vite 把配色 token 内联在外置 `/theme.js` 前，脚本在首帧前从浏览器偏好套用深浅和配色，React 接手后继续使用同一份颜色。启动画面打开 150ms 后才淡入，缓存命中、很快能画出界面时不闪。它一直盖到路由第一次提交（JS 执行完、`/_app` 等到 `/api/me`）；之后 AppGate 启动传输层、首页判断该去哪里的等待期间渲染同样的画面，动画相位按页面时间对齐，看起来是同一个画面
-- 更新策略：新 service worker 就绪后不自动刷新，显示横幅（§ 3.4 第 6 条），避免在用户正看流式输出时刷掉
+- 更新策略：新 service worker 就绪后不自动刷新，显示横幅（§ 3.4 第 7 条），避免在用户正看流式输出时刷掉
+- 用户点「刷新」之后（`app/swUpdate.ts`）：先给正在用的旧 service worker 发 `anycon:make-way`，再给等待中的新版本发 `SKIP_WAITING`。浏览器要等旧 service worker 手上的事件都结束才换（Chrome 最多等 5 分钟），会真的等网络的只有 shiki 那条路由，旧版本收到消息就中断这些还没回来的请求。页面在 `controllerchange` 或新版本变成 `activated` 时重新加载：强制刷新打开的页面不受 service worker 控制，收不到前一个。没有等待中的版本（别的标签页已经换过）就直接重新加载
 - manifest `shortcuts`（主屏图标长按）：「记一项」→ `/capture`，「待处理」→ `/inbox`。名称是英文（manifest 没有按界面语言切换的办法）
 - manifest `share_target`：`action: /capture`、`method: POST`、`enctype: multipart/form-data`，字段 `title` / `text` / `url`。service worker 的 `fetch` 监听**只**处理同源的 `POST /capture`：读出这三个字段（各最多 32 KiB，只收字符串，文件忽略）、写进自己的小库 `anycon-share`、回 303 到 `/capture`，内容不进 URL。`/capture` 页面取出后立刻删掉（1 小时内有效，过期的不显示），把标题、文字、链接拼成输入框里的草稿；**不自动记**。读失败、存失败都照样跳转，日志里不写内容。service worker 没接管时那一次 POST 到 hub，见 § 4.12.1
 - iOS：`apple-mobile-web-app-capable`、启动图、`viewport-fit=cover`

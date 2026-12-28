@@ -9,6 +9,7 @@ import { ApiError } from './api/client'
 import { fetchConfig, keys } from './api/queries'
 import { installKeyboardInset } from './lib/keyboardInset'
 import { listenForSwMessages } from './app/swMessages'
+import { takeUpdate } from './app/swUpdate'
 import { navigateTo, setNavigator } from './lib/navigate'
 import { createAppRouter, installUnauthorizedHandler } from './router'
 import { useUi } from './stores/ui'
@@ -36,9 +37,18 @@ listenForSwMessages(navigateTo)
 installKeyboardInset()
 
 // PWA：新 service worker 就绪后不自动刷新，让用户在横幅上决定（spec/web.md § 8）。
-const updateSW = registerSW({
+let registration: ServiceWorkerRegistration | undefined
+registerSW({
+  onRegisteredSW(_url, r) {
+    registration = r
+  },
   onNeedRefresh() {
-    useUi.getState().setUpdateReady(() => void updateSW(true))
+    useUi.getState().setUpdateReady(() => {
+      const { updatePhase, setUpdatePhase } = useUi.getState()
+      if (updatePhase !== 'ready') return
+      setUpdatePhase('applying')
+      takeUpdate({ registration, container: navigator.serviceWorker, reload: () => location.reload(), onSlow: () => setUpdatePhase('slow') })
+    })
   },
 })
 

@@ -1,7 +1,9 @@
 // service worker 的接线：事件是否登记、异步工作是否被 waitUntil 包住、「新版本就绪才刷新」的约定没有被破坏。
 import { describe, expect, it, vi } from 'vitest'
 import { NAVIGATE_MESSAGE } from './click'
-import { installHandlers, NAVIGATION_DENYLIST, SKIP_WAITING, type Handlers } from './install'
+import { installHandlers, NAVIGATION_DENYLIST, type Handlers } from './install'
+import { MAKE_WAY } from './makeWay'
+import { SKIP_WAITING } from './messages'
 import { pushTranslator } from './i18n'
 import type { MessageEventLike, NotificationEventLike, PushEventLike, SubscriptionChangeEventLike, SwEventMap, SwScope, WindowClientLike } from './types'
 
@@ -35,6 +37,7 @@ function handlers(over: Partial<Handlers> = {}) {
     redirect: (url) => ({ status: 303, location: url }),
     storeShared: async (f) => void stored.push(f),
     now: () => 1000,
+    makeWay: vi.fn(),
     push: { directory: async () => ({ nodeName: 'mac-mini', nodeIds: [] }), language: async () => 'en', navigatorLanguage: () => 'en', translator: pushTranslator, show },
     click: { origin: 'https://hub.example', windows: async () => [win], openWindow },
     resubscribe: { deviceId: async () => 'dev1', vapidKey: async () => 'K', subscribe: vi.fn(), upload: vi.fn(async () => 'ok' as const) },
@@ -63,6 +66,15 @@ describe('installHandlers', () => {
     fire('message', { data: { type: SKIP_WAITING }, waitUntil: w.waitUntil } as MessageEventLike)
     await Promise.all(w.waited)
     expect(skipWaiting).toHaveBeenCalledTimes(1)
+  })
+
+  it('MAKE_WAY from the page drops the requests in flight, so that the new version does not have to wait for them', () => {
+    const { scope, fire, skipWaiting } = fakeScope()
+    const { h } = handlers()
+    installHandlers(scope, h)
+    fire('message', { data: { type: MAKE_WAY }, waitUntil: waiter().waitUntil } as MessageEventLike)
+    expect(h.makeWay).toHaveBeenCalledTimes(1)
+    expect(skipWaiting).not.toHaveBeenCalled()
   })
 
   it('push: the notification is shown inside waitUntil', async () => {

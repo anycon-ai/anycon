@@ -140,7 +140,7 @@ describe('call sites', () => {
 
   it('only actions.ts uses the unguarded update, and deleteTodo is only used where a confirmation comes first', () => {
     expect(matching(/\bupdateTodoUnguarded\b/)).toEqual(['features/todos/actions.ts', 'features/todos/service.ts'])
-    expect(matching(/\bdeleteTodo\b/)).toEqual(['features/todos/actions.ts', 'features/todos/service.ts', 'features/todos/ui/TodoDetail.tsx', 'pages/TodosPage.tsx'])
+    expect(matching(/\bdeleteTodo\b/)).toEqual(['features/todos/actions.ts', 'features/todos/service.ts'])
   })
 
   it('the dialog is mounted at the root of the app', () => {

@@ -1628,12 +1628,22 @@ Todo {
 | `todo.list` | C→D | `{ include_closed?, project?, limit?, before? }` → `{ todos: [Todo], has_more }`。缺省只给没关闭的（`done` / `dropped` 之外）；`include_closed` 时也给已关闭的。`project` 去掉首尾空白后按名字精确比较（和存的名字同样处理）。按 `(updated_ms, id)` 从新到旧；`before: { updated_ms, id }` 填上一页最后一项的这两个值，返回排在它后面的。`limit` 缺省 200、上限 1000。一页另有字节预算：各项序列化后的字节累计超过 1 MiB 就停（至少给一项），所以一页可能少于 `limit`；后面还有没给出的项时 `has_more = true` |
 | `todo.get` | C→D | `{ id }` → `Todo`。读一项；只读，不审计、不通知。`id` 不存在 → `not_found`，不是小写带连字符的 UUID → `invalid`（`data.field = "id"`，同 `todo.add`）。客户端用它在做破坏性的动作之前向节点确认「这一项现在是什么样」，而不是信缓存 |
 | `todo.add` | C→D | `{ id, title, body?, project?, due_ms?, handler?, agent?, origin_session?, repeat? }` → `Todo`。`repeat` 见 § 26.9：`kind`（或 `interval` 的 `days`）不认识、`at` 不是 `00:00`–`23:59` 的 `HH:MM`、`weekly`（或 `interval` 且 `days = weekly`）没有 1–7 的 `weekday` 或别的情况带了 `weekday`、`interval` 缺 `days` / `every_min` / `until` 或 `every_min` 不在 15–720、`until` 不是 `HH:MM` 或不晚于 `at`、别的种类带了 `days` / `every_min` / `until`、`state_hint_off` 为 true 而 `keep_state` 不是 → `invalid`（`data.field = "repeat"`，`data.reason` 是 `kind` / `at` / `weekday` / `days` / `every_min` / `until` / `state_hint_off`）；自报 `mcp` 的连接或 `agent: true` 的写入带 `repeat`（包括 `auto_close`、`keep_state`、`state_hint_off`）→ `forbidden`。**`id` 已经存在时原样返回已有的那一项，不改它、不报错**（先于对别的参数的校验）：离线重放和回执丢失后的重发都靠这一条（§ 21.6）。`id` 不是小写带连字符的 UUID（大写、花括号、没有连字符、urn 形式都不行；daemon 不做规范化，客户端自己留着一份 id，改写了会对不上）、`title` 为空或超过 200 个 Unicode 码点、含控制字符或 U+2028 / U+2029、`body` 超过 16 KiB（按 UTF-8 字节）、`project` / `due_ms` 不合法 → `invalid`（`data.field` 是出问题的参数名）；未关闭的项已满 1000 → `invalid`（`data.field = "todos"`，`data.reason = "too_many"`）；这一项会是 `unreviewed` 的、而未收下的项已满 100 → `invalid`（`data.field = "todos"`，`data.reason = "too_many_unreviewed"`）。空白的 `project` 按没给处理。`agent` 和 `origin_session` 见 § 21.2 |
-| `todo.update` | C→D | `{ id, title?, body?, project?, due_ms?, state?, handler?, reviewed?, agent?, repeat?, clear? }` → `Todo`。`repeat` 设置或替换周期规则（规则变了，下一次从现在起算，不补设置之前的时间点），校验和错误同 `todo.add`。`reviewed: true` 把 `unreviewed` 清掉（见 § 21.2；`false` 或对已经收下的项 → 忽略这个字段）。缺省的字段保持不变；字段的校验同 `todo.add`（`project` 给了就不能是空白；`id` 不是小写 UUID 同样 `invalid`，`todo.delete` 也是）；**把 `done` / `dropped` 的项改回没关闭的状态时，和新建一样占一个名额：已有 1000 个没关闭的项 → `invalid`（`data.field = "todos"`，`data.reason = "too_many"`）**；`clear` 列出要清空的可选字段（`project` `due_ms` `repeat`；清掉 `repeat` 的限制同设置它：agent 不能清），在合并之后生效（和 `session.set_settings` 的 `clear` 同一个约定）。没有任何字段真的变了就是空操作：不改 `updated_ms`、不发通知、不进审计（被忽略的 `reviewed`、清空本来就没有的字段、同值的修改都算没变）。`id` 不存在 → `not_found` |
+| `todo.update` | C→D | `{ id, title?, body?, project?, due_ms?, state?, handler?, reviewed?, agent?, repeat?, clear?, if_active_run? }` → `Todo`。`if_active_run` 是关闭这一项时对它没结束的流程运行的条件（见下面「运行的条件」和 § 30.11）。`repeat` 设置或替换周期规则（规则变了，下一次从现在起算，不补设置之前的时间点），校验和错误同 `todo.add`。`reviewed: true` 把 `unreviewed` 清掉（见 § 21.2；`false` 或对已经收下的项 → 忽略这个字段）。缺省的字段保持不变；字段的校验同 `todo.add`（`project` 给了就不能是空白；`id` 不是小写 UUID 同样 `invalid`，`todo.delete` 也是）；**把 `done` / `dropped` 的项改回没关闭的状态时，和新建一样占一个名额：已有 1000 个没关闭的项 → `invalid`（`data.field = "todos"`，`data.reason = "too_many"`）**；`clear` 列出要清空的可选字段（`project` `due_ms` `repeat`；清掉 `repeat` 的限制同设置它：agent 不能清），在合并之后生效（和 `session.set_settings` 的 `clear` 同一个约定）。没有任何字段真的变了就是空操作：不改 `updated_ms`、不发通知、不进审计（被忽略的 `reviewed`、清空本来就没有的字段、同值的修改都算没变）。`id` 不存在 → `not_found` |
 | `todo.repeat_now` | C→D | `{ id }` → `Todo`（新复制出的一项）。现在执行一次周期项，见 § 26.9；`capabilities.todo_repeat_interval = true` 才有。`id` 不是小写 UUID → `invalid`（`data.field = "id"`）；不存在 → `not_found`；不是周期项 → `invalid`（`data.field = "id"`，`data.reason = "not_template"`）；模板已关闭 → `invalid`（`"closed"`）；模板还是 `unreviewed` → `invalid`（`"unreviewed"`）；模板最近复制出来的一项还没关闭 → `invalid`（`"previous_open"`，`data.todo_id` 是那一项的 id）；未关闭的项已满 1000 → `invalid`（`data.field = "todos"`，`data.reason = "too_many"`，同 `todo.add`）；自报 `mcp` 的连接、Twin 连接 → `forbidden`（它会产生工作、可能花 Twin 或 agent 的预算，只由人调用）。持清单的锁，检查和写入之间没有别的写入 |
-| `todo.delete` | C→D | `{ id, if_updated_ms? }` → `{}`。物理删除。`id` 不存在 → `not_found`（重放时客户端把它当作已完成）。给了 `if_updated_ms`、而这一项现在的 `updated_ms` 不是它：什么都不删，`invalid`（`data.field = "if_updated_ms"`，`data.reason = "changed"`，`data.updated_ms` 是现在的值），不审计、不通知；检查和删除在同一把锁里，中间没有别的写入。没给就无条件删 |
+| `todo.delete` | C→D | `{ id, if_updated_ms?, if_active_run? }` → `{}`。物理删除。`if_active_run` 见下面「运行的条件」；两个条件都给时先看 `if_updated_ms`。`id` 不存在 → `not_found`（重放时客户端把它当作已完成）。给了 `if_updated_ms`、而这一项现在的 `updated_ms` 不是它：什么都不删，`invalid`（`data.field = "if_updated_ms"`，`data.reason = "changed"`，`data.updated_ms` 是现在的值），不审计、不通知；检查和删除在同一把锁里，中间没有别的写入。没给就无条件删 |
 | `todo.changed` | D→C notification | `{ id, todo?, deleted }`：新建、修改、删除后发给**所有**在线客户端，包括发起的那一台；`deleted = true` 时没有 `todo` |
 
 并发：同一项的两次 `todo.update` 按到达顺序各自生效，后到的覆盖先到的同名字段，不做版本检查（只有 `todo.delete` 可以带 `if_updated_ms` 做条件删除）。
+
+**运行的条件**（`if_active_run?: { run_id? }`）：关闭或删除一项会先取消它没结束的流程运行（§ 30.11），这个字段说调用方同意取消哪一次。节点支持时 `node.info.capabilities.todo_run_guard = true`；旧 daemon 忽略这个字段。
+
+| 写法 | 这一项没有没结束的运行 | 没结束的运行是 `run_id` | 没结束的是别的运行 |
+| --- | --- | --- | --- |
+| 不给 | 进行 | 取消它，进行 | 取消它，进行 |
+| `{}` | 进行 | 拒绝 | 拒绝 |
+| `{ "run_id": X }` | 进行 | 取消它，进行 | 拒绝 |
+
+拒绝：`invalid`（`data.field = "if_active_run"`，`data.reason = "run_active"`，`data.run_id` 是没结束的那次），什么都不改、不审计、不通知。和 `if_updated_ms` 一样是条件没满足，所以同是 `invalid`；`reason` 和把一项交给 Twin 被拒时一样。检查、取消和写入在同一次持清单锁里，`flow.start` 写运行时也持这把锁。`todo.update` 只有把一项从没关闭改成关闭时看它，别的改动（含 `done` 和 `dropped` 之间互换）忽略：它们不取消运行，关闭的回执丢了之后重发同一条也照常成功。没有批量方法，多项就逐个调用。CLI 和 Twin 不带这个字段。
 
 `updated_ms`：`todo.add` 记当时的时间；每一次真正的修改（`todo.update` 里有字段变了）把它设成 `max(现在, 旧值 + 1)`，所以对同一项它**严格递增**：同一毫秒里的两次写、或者时钟往回拨过，都不会让内容变了而 `updated_ms` 没变。客户端靠它判断「这一项自从我读到之后有没有被改过」（`todo.delete` 的 `if_updated_ms`）；空操作不改它。所以它既是时间也是版本号：时钟往前跳了一大截之后，一项的 `updated_ms` 会停在那个「未来」的值上、每次修改加 1，直到真实时间追上它，这期间它在 `todo.list` 里排在最前面。清单是一个人的，冲突的代价是丢一次自己的编辑，不值得为它引入版本号和冲突界面。
 
@@ -1669,6 +1679,7 @@ Todo {
 - `todo.update` 重放的是当时改的那几个字段；离线期间别的设备也改了同一个字段的，后重放的覆盖先到的；得到 `not_found`（这一项在别处被删了）就丢掉这一条
 - 把已关闭的项重新打开的 `todo.update` 得到 `invalid` / `too_many`（没关闭的项已满 1000 个）：Web 客户端把这一条里的 `state` 去掉再发（只剩 `state` 就丢掉），这一项保持 daemon 上的样子（仍是关闭的），并告诉用户「清单已满」；别的 `invalid` 和别的错误答复让这一条标成失败，由用户重试或丢弃，同一项后面的改动等着
 - `todo.delete` 得到 `not_found` 视为已完成
+- 关闭和删除在节点有 `capabilities.todo_run_guard` 时带 `if_active_run`（§ 21.3），值在入队时定下；重放时得到 `run_active` 的那一条标成失败（不自动重发），用户重试时按节点说的运行再确认
 - 每次连上节点，客户端先重放待发记录、再整份 `todo.list` 一次（以 daemon 的结果为准）。连上之后，重放**之后**只有在重放了入队时节点连不上的记录时才再列一次；在线时的改动靠请求返回的 `Todo` 和 `todo.changed`，不整份重列
 - 固有的情形：回执丢了、客户端重发的 `todo.add`，如果这一项在这期间已经在别的设备上被删了，会把它重新建出来——daemon 不留墓碑，没法分辨「第一次的 add 到了又被删」和「第一次的 add 没到」
 
@@ -1682,7 +1693,7 @@ Todo {
 合并显示、按分组过滤、把一项移到另一个节点都是客户端的事：
 
 - 合并：对所选的、此刻在线的节点各发 `todo.list`，并成一个列表，每项标着节点；离线的节点用本地缓存，并标明是缓存。
-- 移动：在目标节点 `todo.add`（新的 `id`，内容照搬，`project` 清空——项目名在另一个节点上不一定是同一个项目），成功后在原节点 `todo.delete`。两步之间失败时宁可留下两份，不丢。有来源会话（`source.session_id`）的项移过去之后不带这个字段。目标节点和原节点不同组时，客户端先让用户确认。「原节点那一项没变」「目标上的那一份还在」不能靠客户端的缓存判断（已关闭的项重连后不会重新列、别的标签页可能有没发出去的改动、目标上那一份可能被改过），所以要在节点上检查：动手前 `todo.get` 原节点那一项、核对它和用户确认时一样；删原节点之前 `todo.get` 目标上的那一份，再用 `todo.delete` 带 `if_updated_ms`（用户确认时那一项的 `updated_ms`）删原节点；之后想删掉目标上的那一份，同样先 `todo.get` 原节点，再用 `if_updated_ms`（目标那份最后一次确认的 `updated_ms`）删它。步骤和界面见 [web.md § 4.13](web.md#413-空间与移到另一个节点)。
+- 移动：在目标节点 `todo.add`（新的 `id`，内容照搬，`project` 清空——项目名在另一个节点上不一定是同一个项目），成功后在原节点 `todo.delete`。两步之间失败时宁可留下两份，不丢。有来源会话（`source.session_id`）的项移过去之后不带这个字段。目标节点和原节点不同组时，客户端先让用户确认。「原节点那一项没变」「目标上的那一份还在」不能靠客户端的缓存判断（已关闭的项重连后不会重新列、别的标签页可能有没发出去的改动、目标上那一份可能被改过），所以要在节点上检查：动手前 `todo.get` 原节点那一项、核对它和用户确认时一样；删原节点之前 `todo.get` 目标上的那一份，再用 `todo.delete` 带 `if_updated_ms`（用户确认时那一项的 `updated_ms`）删原节点；节点有 `capabilities.todo_run_guard` 时，删原节点和删目标上的那一份都另带 `if_active_run: {}`（在目标上补关闭状态的 `todo.update` 也带）：开始运行不改 `updated_ms`，移动途中开始的运行靠它挡住，原节点的那一项不删，两份都留着；之后想删掉目标上的那一份，同样先 `todo.get` 原节点，再用 `if_updated_ms`（目标那份最后一次确认的 `updated_ms`）删它。步骤和界面见 [web.md § 4.13](web.md#413-空间与移到另一个节点)。
 
 跨节点移动由客户端在目标节点新建再删除原项；目标项的 `handler` 重置为 `me`，因为目标节点的 Twin 项目范围独立，需要人在目标节点重新决定是否交给 Twin。
 
@@ -4225,8 +4236,8 @@ End your final message with one fenced block in exactly this form, with the valu
   5. 否则由第 3 步找到的那一个决定：它是没开成轮的消息、会话是 `error` / `interrupted`、或这一轮没结束、没正常结束 → `waiting`；正常结束 → `review`，**不论它的 `result` 在不在「经过」里**：和普通会话不同，运行自己的交付还在，缺一条结果只是丢了一份报告（记之前崩溃、写库失败、在不记后续工作的旧版本上做的），否则升级之后这些项会全部变成 `waiting`。
 - 上面比较用的是墙钟时间：时钟往回跳过之后开的轮可能不被当作「结束之后」，这时停下来的项仍是 `review`（等审批、在跑照常算得出）。收尾时不能续接的 agent 进程收不掉（§ 30.15），人恢复时还可以选择不等它的后台任务（§ 30.8）：这样的运行 `done` 之后，只要那个进程还报告着后台任务，这一项就是 `working`。
 - 「经过」多四种事件，都不含会话内容：`flow_started { run_id, flow_id, flow_name, by }`、`flow_waiting { run_id, reason, node? }`（停在 `gate` 上时 `reason = "gate"`，暂停时是暂停的原因；`user`、带着 `resume_at_ms` 的 `usage_limit`、带着 `resume_at_ms` 的 `agent_unavailable`（§ 30.16）和这个版本不认识的取值（daemon 自己不产生）不记；`taken_over` 记，但不推送，见「通知」）、`flow_resumed { run_id, by }`（人恢复或放行 gate，限额到点自动恢复没有这个事件）、`flow_finished { run_id, outcome: done | cancelled, dispatches }`。`flow_name` 是用户内容，「经过」本来就按内容对待。
-- 关闭这一项（`done` / `dropped`）时有没结束的运行：先取消它（同 `flow.run_cancel`，记审计、发通知），再关闭。Twin 按周期项的 `auto_close` 关闭的路径也做同样的取消，只是兜底：Twin 本来就不处理有没结束的运行的项（见下）。
-- 删除这一项：没结束的运行先取消（同上），再把运行和执行记录在同一个事务里一起删。`history_retention` 的清理只删已关闭的项，它们的运行在关闭时已经取消，清理时一起删掉。会话不动，worktree 留着（见下）。今天的派发次数是从执行记录数出来的，删掉的项上的派发也就不算了。
+- 关闭这一项（`done` / `dropped`）时有没结束的运行：先取消它（同 `flow.run_cancel`，记审计、发通知），再关闭。请求带了 `if_active_run`、而没结束的运行不是它同意取消的那次时拒绝（`run_active`），运行和这一项都不动（§ 21.3「运行的条件」）。Twin 按周期项的 `auto_close` 关闭的路径也做同样的取消，只是兜底：Twin 本来就不处理有没结束的运行的项（见下）。
+- 删除这一项：`if_active_run` 同样先看；没结束的运行先取消（同上），再把运行和执行记录在同一个事务里一起删。`history_retention` 的清理只删已关闭的项，它们的运行在关闭时已经取消，清理时一起删掉。会话不动，worktree 留着（见下）。今天的派发次数是从执行记录数出来的，删掉的项上的派发也就不算了。
 - Twin 不处理有运行的项：开始运行时 `handler` 改成 `me`，Twin 挂着的问题作废（同 § 26.6）；运行没结束时把这一项交给 Twin（`todo.update { handler: twin }`）→ `invalid`（`data.field = "handler"`，`data.reason = "run_active"`，另带 `data.run_id`）；Twin 收集自己要处理的项时也跳过有没结束的运行的项。
 
 **运行里的会话**：`SessionSummary` 多一个 `flow_run?: { run_id, seq, node }`，创建时写下，不再变；`todo_id` 是那一项。运行替它发的消息（第一条、补要、续做）在审计和会话事件里记在运行名下（设备 id 是运行的 id，设备名 `flow`），和人发的分得开。它是普通会话，下面几处不同：

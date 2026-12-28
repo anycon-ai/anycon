@@ -1403,6 +1403,7 @@
       "full": "The to-do list is full (1000 open to-dos). Close or delete some first.",
       "fullUnreviewed": "Too many to-dos added by agents are waiting to be accepted.",
       "rejected": "The node did not accept this change.",
+      "runActive": "This to-do has a flow run that has not finished, so it was not closed or deleted.",
       "link": "This change could not be sent after several tries.",
       "storage": {
         "failed": "Could not save this on this device (storage is full or unavailable). Nothing was changed."
@@ -1421,6 +1422,7 @@
       "bulkBody_one": "{{count}} of the selected to-dos has a flow run that has not finished. Closing it cancels the run, and a cancelled run cannot be resumed. The changes made so far stay on the run's branch.",
       "bulkBody_other": "{{count}} of the selected to-dos have flow runs that have not finished. Closing them cancels the runs, and a cancelled run cannot be resumed. The changes made so far stay on each run's branch.",
       "cancelAll": "Cancel",
+      "keepThem": "Keep them open",
       "others": "Close only the others",
       "confirmBulk": "Cancel the runs and close all",
       "markedDone": "“{{title}}” marked done and its run cancelled. Undo only reopens the to-do",

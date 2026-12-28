@@ -719,11 +719,19 @@ export class Node extends Emitter<NodeEvents> {
      * `todo.delete`：物理删除。项不存在 → `RpcError`（`not_found`）。给了 `ifUpdatedMs`，而这一项现在的 `updated_ms` 不是它：
      * 什么都不删，`RpcError`（`invalid`，`reason = 'changed'`，`updatedMs` 是现在的值）。同一项的 `updated_ms` 每次修改都严格递增，
      * 所以「读到之后没被改过」可以用它来判断。
+     * `ifActiveRun` 是对这一项没结束的流程运行的条件（`todo.update` 关闭时的 `if_active_run` 同义，§ 30.11）：不给就是有运行就先取消；
+     * `{}` 要求没有没结束的运行；`{ runId }` 只同意取消这一次。不满足时什么都不删，`RpcError`（`invalid`，`reason = 'run_active'`，
+     * `data.run_id` 是没结束的那次）。节点 `capabilities.todo_run_guard` 为 true 才认，旧节点忽略它、照旧取消运行。
      */
-    delete: async (id: string, opts: { ifUpdatedMs?: number } = {}): Promise<void> => {
+    delete: async (
+      id: string,
+      opts: { ifUpdatedMs?: number; ifActiveRun?: { runId?: string } } = {},
+    ): Promise<void> => {
+      const run = opts.ifActiveRun
       await this.call('todo.delete', {
         id,
         ...(opts.ifUpdatedMs !== undefined ? { if_updated_ms: opts.ifUpdatedMs } : {}),
+        ...(run ? { if_active_run: run.runId !== undefined ? { run_id: run.runId } : {} } : {}),
       })
     },
     /**

@@ -41,7 +41,7 @@ export function RunStopDialog() {
     <Dialog open={open} onOpenChange={(o) => !o && answerRunStop('cancel')} title={title} description={body} closeLabel={t('common.close')} testId={DIALOG} onCloseAutoFocus={(e) => e.preventDefault()}>
       <div className="flex flex-wrap justify-end gap-2">
         <Button onClick={() => answerRunStop('cancel')} data-testid="todo-run-stop-keep">
-          {t(request.kind === 'bulk' ? 'todos.runStop.cancelAll' : request.kind === 'delete' ? 'common.cancel' : 'todos.runStop.keep')}
+          {t(request.kind === 'bulk' ? (request.refused ? 'todos.runStop.keepThem' : 'todos.runStop.cancelAll') : request.kind === 'delete' ? 'common.cancel' : 'todos.runStop.keep')}
         </Button>
         {request.kind === 'bulk' && request.others > 0 ? (
           <Button onClick={() => answerRunStop('others')} data-testid="todo-run-stop-others">

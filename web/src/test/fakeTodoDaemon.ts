@@ -13,6 +13,8 @@ export class FakeTodoDaemon {
   failures: Array<{ method: string; error: unknown; after?: boolean }> = []
   now = 10_000
   openLimit = 1000
+  /** 项 id → 它没结束的流程运行。 */
+  activeRuns = new Map<string, string>()
   pageSize = 200
   /** 给 `todo.changed` 用：每次改动都会调。 */
   onChange: ((id: string, todo: Todo | null) => void) | null = null
@@ -30,7 +32,7 @@ export class FakeTodoDaemon {
     rpc.handlers['todo.add'] = (p) => this.handle('todo.add', p, () => this.add(p as TodoAddParams))
     rpc.handlers['todo.update'] = (p) => this.handle('todo.update', p, () => this.update(p as TodoUpdateParams))
     rpc.handlers['todo.repeat_now'] = (p) => this.handle('todo.repeat_now', p, () => this.repeatNow((p as { id: string }).id))
-    rpc.handlers['todo.delete'] = (p) => this.handle('todo.delete', p, () => this.delete(p as { id: string; if_updated_ms?: number }))
+    rpc.handlers['todo.delete'] = (p) => this.handle('todo.delete', p, () => this.delete(p as Parameters<FakeTodoDaemon['delete']>[0]))
   }
 
   seed(...todos: Todo[]): void {
@@ -83,6 +85,8 @@ export class FakeTodoDaemon {
     const reopening = (cur.state === 'done' || cur.state === 'dropped') && p.state && p.state !== 'done' && p.state !== 'dropped'
     if (reopening && [...this.todos.values()].filter((t) => t.state !== 'done' && t.state !== 'dropped').length >= this.openLimit) throw rpcError('invalid', 'todos', 'too_many')
     if (p.handler === 'twin' && cur.unreviewed && !p.reviewed) throw rpcError('invalid', 'handler', 'unreviewed')
+    const closing = !!p.state && (p.state === 'done' || p.state === 'dropped') && cur.state !== 'done' && cur.state !== 'dropped'
+    if (closing) this.stopRun(p.id, p.if_active_run)
     if (p.handler) next.handler = p.handler
     if (p.title != null) next.title = p.title
     if (p.body != null) next.body = p.body
@@ -132,13 +136,24 @@ export class FakeTodoDaemon {
     return t
   }
 
-  private delete(p: { id: string; if_updated_ms?: number }): Record<string, never> {
+  /** `if_active_run`（docs/spec/daemon.md § 30.11）：不满足就拒绝，什么都不改；通过就取消运行。 */
+  private stopRun(id: string, cond: { run_id?: string | null } | null | undefined): void {
+    const active = this.activeRuns.get(id)
+    if (active === undefined) return
+    if (cond && cond.run_id !== active) {
+      throw new RpcCallError('rpc', 'run_active', { code: -32602, message: 'run_active', data: { code: 'invalid', field: 'if_active_run', reason: 'run_active', run_id: active } })
+    }
+    this.activeRuns.delete(id)
+  }
+
+  private delete(p: { id: string; if_updated_ms?: number; if_active_run?: { run_id?: string | null } }): Record<string, never> {
     const cur = this.todos.get(p.id)
     if (!cur) throw rpcError('not_found')
     // 带条件的删除（docs/spec/daemon.md § 21.3）：现在的 updated_ms 对不上就拒绝，什么都不删
     if (p.if_updated_ms !== undefined && cur.updated_ms !== p.if_updated_ms) {
       throw new RpcCallError('rpc', 'changed', { code: -32602, message: 'changed', data: { code: 'invalid', field: 'if_updated_ms', reason: 'changed', updated_ms: cur.updated_ms } })
     }
+    this.stopRun(p.id, p.if_active_run)
     this.todos.delete(p.id)
     this.onChange?.(p.id, null)
     return {}

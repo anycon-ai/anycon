@@ -53,6 +53,10 @@ export class RpcCallError extends Error {
   get cap(): number | undefined {
     return this.rpc?.data?.cap ?? undefined
   }
+  /** `reason = run_active` 时没结束的那次流程运行。 */
+  get runId(): string | undefined {
+    return this.rpc?.data?.run_id ?? undefined
+  }
   /** 指向另一项清单项：`todo.repeat_now` 被拒（`reason = previous_open`）时，还没关闭的那一份复制出来的项。 */
   get todoId(): string | undefined {
     return this.rpc?.data?.todo_id ?? undefined

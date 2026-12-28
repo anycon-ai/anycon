@@ -348,6 +348,19 @@ pub struct TodoUpdateParams {
     /// 要清空的可选字段，在合并之后生效。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<ClearableTodoField>,
+    /// 这次改动把一项从没关闭改成关闭时，对它没结束的流程运行的条件（见 [`TodoRunCondition`]）；别的改动忽略它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_active_run: Option<TodoRunCondition>,
+}
+
+/// 关闭 / 删除一项会先取消它没结束的流程运行；这个条件说调用方同意取消哪一次。整个条件缺省：不看，有就取消。
+/// 给了但没有 `run_id`（`{}`）：这一项不能有没结束的运行。给了 `run_id`：没结束的运行只能是它（没有没结束的运行也照常进行）。
+/// 不满足：`invalid`（`data.field = "if_active_run"`，`data.reason = "run_active"`，`data.run_id` 是没结束的那次），什么都不改。
+/// 节点支持时 `node.info.capabilities.todo_run_guard = true`；旧节点会忽略这个字段。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TodoRunCondition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -356,12 +369,14 @@ pub struct TodoIdParams {
 }
 
 /// `todo.delete`：`if_updated_ms` 给了、而这一项现在的 `updated_ms` 不是它，就拒绝（`invalid`，`data.reason = "changed"`，
-/// `data.updated_ms` 是现在的值），什么都不删。
+/// `data.updated_ms` 是现在的值），什么都不删。`if_active_run` 见 [`TodoRunCondition`]；两个条件都给时先看 `if_updated_ms`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TodoDeleteParams {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_updated_ms: Option<TimestampMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_active_run: Option<TodoRunCondition>,
 }
 
 /// `todo.changed` 通知：新建、修改、删除后发给所有在线客户端（包括发起的那一台）。
@@ -965,10 +980,36 @@ mod tests {
         assert_eq!(p.if_updated_ms, None);
         let p: TodoDeleteParams = serde_json::from_value(serde_json::json!({ "id": "x", "if_updated_ms": 5 })).unwrap();
         assert_eq!(p.if_updated_ms, Some(5));
-        assert!(serde_json::to_value(TodoDeleteParams { id: "x".into(), if_updated_ms: None })
+        assert!(serde_json::to_value(TodoDeleteParams { id: "x".into(), if_updated_ms: None, if_active_run: None })
             .unwrap()
             .get("if_updated_ms")
             .is_none());
+    }
+
+    #[test]
+    fn the_run_condition_keeps_absent_apart_from_expecting_none() {
+        let parse = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({ "id": "x" });
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let update: TodoUpdateParams = serde_json::from_value(v.clone()).unwrap();
+            let delete: TodoDeleteParams = serde_json::from_value(v).unwrap();
+            assert_eq!(update.if_active_run, delete.if_active_run);
+            update.if_active_run
+        };
+        assert_eq!(parse(serde_json::json!({})), None);
+        assert_eq!(parse(serde_json::json!({ "if_active_run": null })), None);
+        assert_eq!(parse(serde_json::json!({ "if_active_run": {} })), Some(TodoRunCondition { run_id: None }));
+        assert_eq!(
+            parse(serde_json::json!({ "if_active_run": { "run_id": "x" } })),
+            Some(TodoRunCondition { run_id: Some("x".into()) })
+        );
+        // 缺省不写出去；`{}` 原样写出去
+        let mut delete = TodoDeleteParams { id: "x".into(), if_updated_ms: None, if_active_run: None };
+        assert_eq!(serde_json::to_value(&delete).unwrap(), serde_json::json!({ "id": "x" }));
+        let update: TodoUpdateParams = serde_json::from_value(serde_json::json!({ "id": "x" })).unwrap();
+        assert!(serde_json::to_value(update).unwrap().get("if_active_run").is_none());
+        delete.if_active_run = Some(TodoRunCondition::default());
+        assert_eq!(serde_json::to_value(&delete).unwrap(), serde_json::json!({ "id": "x", "if_active_run": {} }));
     }
 
     #[test]

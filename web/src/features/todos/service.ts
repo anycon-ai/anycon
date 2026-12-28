@@ -12,7 +12,7 @@
 //     （只剩 `state` 就丢掉），项仍是关闭的，告诉用户清单满了；别的 `invalid`、别的节点错误、链路错误连续 `MAX_LINK_FAILURES` 次：标成失败，
 //     项留在界面上标「未保存」，用户选重试或丢弃，同一项后面的改动等着；纯链路 / 离线错误：这一条留着，这一轮结束；
 //   - 只有重放时有入队时节点连不上的记录，才在重放完之后重新 `todo.list`；在线时的改动靠返回的 `Todo` 和 `todo.changed`，不整份重列。
-import type { Todo, TodoChanged, TodoListResult } from '@/protocol'
+import type { Todo, TodoChanged, TodoListResult, TodoRunCondition } from '@/protocol'
 import * as db from '@/db'
 import { RPC_TIMEOUT_MS } from '@/lib/constants'
 import { storageFailed } from '@/lib/log'
@@ -28,7 +28,7 @@ import { useTodoHistory } from './history'
 import { dropRunDetails, resetRunDetails } from './runDetails'
 import { useStateCounts } from './state'
 import { useReworkDrafts } from './reworkDraft'
-import { nodeSupportsTodo, useTodos, viewOf } from './store'
+import { nodeSupportsRunGuard, nodeSupportsTodo, useTodos, viewOf } from './store'
 import { outboxErrorText } from './ui/errors'
 import type { OutboxError, OutboxOp, OutboxRecord, UpdateFields } from './types'
 import { isClosed } from './types'
@@ -117,6 +117,7 @@ export async function forgetNodeTodos(nodeId: string): Promise<number> {
   retryCounts.delete(nodeId)
   retryFor.delete(nodeId)
   closedWalks.delete(nodeId)
+  settleWhere((w) => w.nodeId === nodeId, { kind: 'abandoned' })
   for (const k of [...changeTicks.keys()]) if (k.startsWith(`${nodeId}:`)) changeTicks.delete(k)
   useTodos.getState().removeNode(nodeId)
   useTodoHistory.getState().dropNode(nodeId)
@@ -143,6 +144,7 @@ export function resetTodosMemory(): void {
   for (const id of [...retryTimers.keys()]) cancelRetry(id)
   retryCounts.clear()
   retryFor.clear()
+  settleWhere(() => true, { kind: 'abandoned' })
   closedWalks.clear()
   paging.clear()
   changeTicks.clear()
@@ -386,27 +388,98 @@ export function handleTodoChanged(nodeId: string, raw: unknown): void {
 export type ActionResult = { ok: true; id: string } | { ok: false; error: FieldError }
 const STORAGE_ERROR: FieldError = { field: 'storage', reason: 'failed' }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 关闭 / 删除的结果：人还在等的那一条，节点以 `run_active` 拒绝时当场问（`actions.ts`），不记成「没存上」
+// ---------------------------------------------------------------------------------------------------------------------
+export type SendOutcome =
+  /** 节点收下了。 */
+  | { kind: 'done' }
+  /** 节点因为没结束的运行拒绝了，这一条已经从队列里去掉。`again`：带上人同意取消的运行重发。 */
+  | { kind: 'run_active'; runId: string; again: (opts: SendOpts) => Promise<boolean> }
+  /**
+   * 没有人在等：节点不认条件、连不上，或者前面有被拒的改动挡着。之后的结果走「没存上」那一套。
+   * `queued`：这一条只是排进了队列（连不上、被挡着），节点还没收到。
+   */
+  | { kind: 'unwatched'; queued: boolean }
+  /** 发了但这一轮没成（链路错误），之后自己再发。 */
+  | { kind: 'deferred' }
+  /** 没存上：节点拒绝或反复发不出去，记成了失败的改动。 */
+  | { kind: 'failed' }
+  /** 不用再管：人之后又改过这一项，或者这条记录被丢掉了。 */
+  | { kind: 'abandoned' }
+
+export interface SendOpts {
+  /** 人同意取消的运行；缺省要求这一项没有没结束的运行。 */
+  runId?: string
+  /** 入队成功后恰好调一次。 */
+  onSent?: (outcome: SendOutcome) => void
+}
+
+interface Watcher {
+  nodeId: string
+  id: string
+  done: (outcome: SendOutcome) => void
+}
+/** 按记录的 `seq`。只在内存里：刷新页面、别的标签页发走了，结果照普通的被拒改动处理。 */
+const watchers = new Map<number, Watcher>()
+function settle(seq: number, outcome: SendOutcome): void {
+  const w = watchers.get(seq)
+  watchers.delete(seq)
+  w?.done(outcome)
+}
+function settleWhere(match: (w: Watcher) => boolean, outcome: SendOutcome): void {
+  for (const [seq, w] of [...watchers]) if (match(w)) settle(seq, outcome)
+}
+
+const closesOrDeletes = (op: OutboxOp): boolean => op.kind === 'delete' || (op.kind === 'update' && op.fields.state !== undefined && isClosed(op.fields.state))
+/** 当场问得了：节点认条件、这会儿连着。 */
+const canAnswerNow = (nodeId: string): boolean => nodeSupportsRunGuard(nodeId) && nodeReady(nodeId) && rpc().isReady(nodeId)
+/** 这会儿追加的一条只能排着：节点连不上，或者这一项前面有被拒的改动挡着。 */
+const onlyQueued = (nodeId: string, id: string): boolean => !nodeReady(nodeId) || !rpc().isReady(nodeId) || useTodos.getState().outbox.some((r) => r.node_id === nodeId && r.id === id && r.state === 'failed')
+
+/** 一轮重放结束时（还在节点的重放锁里）：没轮到、这一轮也轮不到的等待者放掉，别让调用方一直挂着。 */
+async function sweepWatchers(nodeId: string, result: ReplayResult): Promise<void> {
+  if (![...watchers.values()].some((w) => w.nodeId === nodeId)) return
+  if (result !== 'done') return settleWhere((w) => w.nodeId === nodeId, { kind: 'deferred' })
+  const records = await db.listOutbox(nodeId).catch(() => null)
+  if (!records) return settleWhere((w) => w.nodeId === nodeId, { kind: 'deferred' })
+  for (const [seq, w] of [...watchers]) {
+    if (w.nodeId !== nodeId) continue
+    const rec = records.find((r) => r.seq === seq)
+    if (!rec) settle(seq, { kind: 'done' })
+    // 别的标签页发了这一条、被拒记成了失败
+    else if (rec.state === 'failed') settle(seq, { kind: 'failed' })
+    else if (records.some((r) => r.id === w.id && (r.seq ?? 0) < seq && r.state === 'failed')) settle(seq, { kind: 'unwatched', queued: true })
+    else if (records.some((r) => r.id === w.id && (r.seq ?? 0) <= seq && r.claimed_by !== undefined && r.claimed_by !== OWNER)) settle(seq, { kind: 'deferred' })
+  }
+}
+
 /**
  * 追加一条。写库失败（配额、库被别的标签页删掉 / 升级了）返回错误，什么都没入队，调用方保留用户的输入；
  * 写成功之后的任何一步出错都不再报错（记录已经在队列里了，再报错会让用户重发一份）。
  */
-async function enqueue(nodeId: string, id: string, op: OutboxOp, opts: { discardFailed?: boolean } = {}): Promise<FieldError | null> {
+async function enqueue(nodeId: string, id: string, op: OutboxOp, opts: { discardFailed?: boolean; onSent?: SendOpts['onSent'] } = {}): Promise<FieldError | null> {
+  let seq: number
   try {
     const rec: OutboxRecord = { node_id: nodeId, id, op, created_at: Date.now(), state: 'pending', ...(nodeReady(nodeId) ? {} : { queued_offline: true }) }
     // 删除一项时，它已有的失败记录和排在它们后面的记录一起丢掉再追加删除：不能留着发不出去的记录、又把项藏起来
-    if (opts.discardFailed) await db.appendDelete(rec)
-    else await db.appendOutbox(rec)
+    seq = opts.discardFailed ? await db.appendDelete(rec) : await db.appendOutbox(rec)
   } catch (e) {
     storageFailed('queue a to-do change')(e)
     return STORAGE_ERROR
   }
+  // 在下一次 await 之前登记：重放发得再快，结果回来时也已经有人在等
+  const watched = opts.onSent !== undefined && closesOrDeletes(op) && canAnswerNow(nodeId)
+  if (watched) watchers.set(seq, { nodeId, id, done: opts.onSent! })
   try {
     await reloadOutbox()
     announce(nodeId)
   } catch (e) {
     console.warn('anycon: the to-do change was saved but the list could not be refreshed', e)
   }
+  const queued = onlyQueued(nodeId, id)
   kickReplay(nodeId)
+  if (!watched) opts.onSent?.({ kind: 'unwatched', queued })
   return null
 }
 
@@ -440,7 +513,7 @@ export function updateTodo(nodeId: string, id: string, fields: EditableFields): 
 }
 
 /** `updateTodo` 的实现，连 `state` 也收，不做任何确认：界面代码里只有 `actions.ts` 调它。 */
-export async function updateTodoUnguarded(nodeId: string, id: string, fields: UpdateFields): Promise<ActionResult> {
+export async function updateTodoUnguarded(nodeId: string, id: string, fields: UpdateFields, opts: SendOpts = {}): Promise<ActionResult> {
   if (fields.title !== undefined) fields = { ...fields, title: tabsToSpaces(fields.title) }
   if (typeof fields.project === 'string') fields = { ...fields, project: tabsToSpaces(fields.project) }
   const error = (fields.title !== undefined ? titleError(fields.title) : null) ?? (fields.body !== undefined ? bodyError(fields.body) : null) ?? projectError(fields.project) ?? dueError(fields.due_ms) ?? repeatFieldError(fields.repeat)
@@ -454,32 +527,53 @@ export async function updateTodoUnguarded(nodeId: string, id: string, fields: Up
       f.clear = [...new Set([...(f.clear ?? []), 'project' as const])]
     } else f.project = p
   }
-  const failed = await enqueue(nodeId, id, { kind: 'update', fields: f })
+  const op: OutboxOp = { kind: 'update', fields: f }
+  if (closesOrDeletes(op)) op.if_active_run = guardOf(opts.runId)
+  const failed = await enqueue(nodeId, id, op, { onSent: opts.onSent })
   return failed ? { ok: false, error: failed } : { ok: true, id }
 }
 
+const guardOf = (runId: string | undefined): TodoRunCondition => (runId !== undefined ? { run_id: runId } : {})
+
 /** 删一项。返回是否入队了（失败时已经提示用户，不抛）。 */
-export async function deleteTodo(nodeId: string, id: string): Promise<boolean> {
-  const failed = await enqueue(nodeId, id, { kind: 'delete' }, { discardFailed: true })
+export async function deleteTodo(nodeId: string, id: string, opts: SendOpts = {}): Promise<boolean> {
+  const failed = await enqueue(nodeId, id, { kind: 'delete', if_active_run: guardOf(opts.runId) }, { discardFailed: true, onSent: opts.onSent })
   if (failed) toast.error(i18n.t('todos.errors.storage.failed'))
   return !failed
 }
 
-/** 被拒的改动：重试（重新排队，失败计数清零）。 */
-export async function retryOp(rec: OutboxRecord): Promise<void> {
+/**
+ * 被拒的改动：重试（重新排队，失败计数清零）。它和这一项排在它后面的改动里的关闭 / 删除重新定条件：给了 `runId`（人刚同意取消的运行）
+ * 就用它，否则保留原来的；旧版本存下的、没有条件的记录补上 `{}`。`onSent` 等的是其中第一条关闭 / 删除。
+ */
+export async function retryOp(rec: OutboxRecord, opts: SendOpts = {}): Promise<void> {
   if (rec.seq === undefined) return
+  let watched: number | undefined
   try {
+    const later = (await db.listOutbox(rec.node_id)).filter((r) => r.id === rec.id && (r.seq ?? 0) > rec.seq!)
+    const guard = (stored: OutboxRecord): OutboxRecord => {
+      const op = stored.op
+      if (op.kind === 'add' || !closesOrDeletes(op)) return stored
+      return { ...stored, op: { ...op, if_active_run: opts.runId !== undefined ? { run_id: opts.runId } : (op.if_active_run ?? {}) } }
+    }
+    for (const r of later) if (closesOrDeletes(r.op)) await db.patchOutbox(r.seq!, guard)
     await db.patchOutbox(rec.seq, (stored) => {
       const { error: _e, claimed_at: _c, claimed_by: _b, attempts: _a, drops: _d, ...rest } = stored
-      return { ...rest, state: 'pending' }
+      return guard({ ...rest, state: 'pending' })
     })
+    watched = [rec, ...later].find((r) => closesOrDeletes(r.op))?.seq
+    if (opts.onSent && watched !== undefined && canAnswerNow(rec.node_id)) watchers.set(watched, { nodeId: rec.node_id, id: rec.id, done: opts.onSent })
+    else watched = undefined
     await reloadOutbox()
     announce(rec.node_id)
   } catch (e) {
     storageFailed('retry a to-do change')(e)
+    if (watched !== undefined) settle(watched, { kind: 'deferred' })
+    else opts.onSent?.({ kind: 'deferred' })
     return
   }
   kickReplay(rec.node_id)
+  if (watched === undefined) opts.onSent?.({ kind: 'unwatched', queued: onlyQueued(rec.node_id, rec.id) })
 }
 
 /** 被拒的改动：丢弃。这一项里排在它后面的待发改动依赖它，一起丢，并告诉用户丢了几条。 */
@@ -487,6 +581,7 @@ export async function discardOp(rec: OutboxRecord): Promise<void> {
   if (rec.seq === undefined) return
   try {
     const n = await db.discardOutboxFrom(rec.node_id, rec.id, rec.seq)
+    settleWhere((w) => w.nodeId === rec.node_id && w.id === rec.id, { kind: 'abandoned' })
     await reloadOutbox()
     announce(rec.node_id)
     if (n > 1) toast.info(i18n.t('todos.discardedMore', { count: n - 1 }))
@@ -540,7 +635,7 @@ export function classifyReplayError(op: OutboxOp, e: unknown, ready = true): Rep
   const code = e.code
   if (code === 'not_found' && op.kind !== 'add') return { kind: 'drop' }
   if (code === 'invalid' && op.kind === 'update' && e.reason === 'too_many' && op.fields.state !== undefined && !isClosed(op.fields.state)) return { kind: 'drop_full' }
-  return { kind: 'failed', error: { code: code ?? 'unknown', ...(e.field ? { field: e.field } : {}), ...(e.reason ? { reason: e.reason } : {}) } }
+  return { kind: 'failed', error: { code: code ?? 'unknown', ...(e.field ? { field: e.field } : {}), ...(e.reason ? { reason: e.reason } : {}), ...(e.reason === 'run_active' && e.runId ? { run_id: e.runId } : {}) } }
 }
 
 // 节点连着、请求却超时 / 因对端波动失败时，过一会儿自己再试（退避），不用等别的事来触发
@@ -574,8 +669,10 @@ function scheduleRetry(nodeId: string, seq: number): void {
 async function sendOp(nodeId: string, rec: OutboxRecord): Promise<Todo | null> {
   const op = rec.op
   if (op.kind === 'add') return rpc().request<Todo>(nodeId, 'todo.add', { ...(op.params.handler ? { handler: op.params.handler } : {}), id: rec.id, title: op.params.title, body: op.params.body, ...(op.params.project ? { project: op.params.project } : {}), ...(op.params.due_ms != null ? { due_ms: op.params.due_ms } : {}), ...(op.params.repeat ? { repeat: op.params.repeat } : {}) })
-  if (op.kind === 'update') return rpc().request<Todo>(nodeId, 'todo.update', { id: rec.id, ...op.fields })
-  await rpc().request(nodeId, 'todo.delete', { id: rec.id })
+  // 条件发出时再看节点认不认：入队时离线、节点信息还没到的也能带上
+  const guard = op.if_active_run && closesOrDeletes(op) && nodeSupportsRunGuard(nodeId) ? { if_active_run: op.if_active_run } : {}
+  if (op.kind === 'update') return rpc().request<Todo>(nodeId, 'todo.update', { id: rec.id, ...op.fields, ...guard })
+  await rpc().request(nodeId, 'todo.delete', { id: rec.id, ...guard })
   return null
 }
 
@@ -603,86 +700,120 @@ export async function replayOutbox(nodeId: string): Promise<ReplayResult> {
 }
 
 async function runReplay(nodeId: string): Promise<{ result: ReplayResult; relist: boolean }> {
-  if (!nodeSupportsTodo(nodeId)) return { result: 'blocked', relist: false }
+  if (!nodeSupportsTodo(nodeId)) {
+    settleWhere((w) => w.nodeId === nodeId, { kind: 'deferred' })
+    return { result: 'blocked', relist: false }
+  }
   cancelRetry(nodeId)
   return withNodeLock(nodeId, async () => {
-    let relist = false
-    try {
-      for (;;) {
-        if (!rpc().isReady(nodeId)) return { result: 'offline' as const, relist }
-        // 持有 Web Lock 的实例独占，库里留的认领都是死掉的实例的；没有锁时只接手过期的认领
-        const rec = await db.claimNextOutbox(nodeId, OWNER, Date.now(), hasLocks() ? 0 : RPC_TIMEOUT_MS + LEASE_MARGIN_MS)
-        if (!rec) return { result: 'done' as const, relist }
-        const seq = rec.seq!
-        let sent: Todo | null = null
-        let error: unknown
-        let ok = false
-        try {
-          sent = await sendOp(nodeId, rec)
-          ok = true
-        } catch (e) {
-          error = e
-        }
-        if (ok) {
-          if (sent) {
-            useTodos.getState().mergeItems(nodeId, [sent])
-            noteTouched(nodeId, sent.id, sent)
-            await db.applyTodoCache(nodeId, { put: [sent] }).catch(storageFailed('cache a to-do'))
-          } else {
-            dropFromView(nodeId, rec.id)
-            await db.applyTodoCache(nodeId, { remove: [rec.id] }).catch(storageFailed('cache a to-do deletion'))
-          }
-          await db.deleteOutbox([seq])
-          if (rec.queued_offline) relist = true
-          retryCounts.delete(nodeId)
-        } else {
-          const v = classifyReplayError(rec.op, error, rpc().isReady(nodeId))
-          if (v.kind === 'drop') {
-            await db.deleteOutbox([seq])
-            // not_found：这一项已经不在 daemon 上了（别处删了）：缓存里也去掉，不等下一次整份列表
-            dropFromView(nodeId, rec.id)
-            await db.applyTodoCache(nodeId, { remove: [rec.id] }).catch(storageFailed('cache a to-do deletion'))
-          } else if (v.kind === 'drop_full') {
-            // 重新打开被拒：项留在关闭状态；这条改动里别的字段照常发，只去掉 `state`
-            const { state: _s, ...rest } = (rec.op as Extract<OutboxOp, { kind: 'update' }>).fields
-            if (Object.keys(rest).length > 0) {
-              await db.patchOutbox(seq, mine((stored) => ({ ...release(stored), op: { kind: 'update', fields: rest } })))
-              toast.error(i18n.t('todos.replay.fullKept'))
-            } else {
-              await db.deleteOutbox([seq])
-              toast.error(i18n.t('todos.replay.full'))
-            }
-          } else if (v.kind === 'failed') {
-            const dropped = await markFailed(seq, (stored) => ({ ...release(stored), state: 'failed', error: v.error }))
-            await reloadOutbox().catch(() => undefined)
-            if (dropped === 0) announceRejected(nodeId, rec, v.error)
-          } else if (v.kind === 'link' && (rec.attempts ?? 0) + 1 >= MAX_LINK_FAILURES) {
-            const dropped = await markFailed(seq, (stored) => ({ ...release(stored), state: 'failed', error: { code: 'link' }, attempts: (stored.attempts ?? 0) + 1 }))
-            await reloadOutbox().catch(() => undefined)
-            if (dropped === 0) announceRejected(nodeId, rec, { code: 'link' })
-          } else if (v.kind === 'offline' && isNodeSideDrop(error) && (rec.drops ?? 0) + 1 >= MAX_DROPS) {
-            // 毒记录：发这一条的时候连接一次次被掐断（比如 daemon 一收到它就崩）：标成失败，别无声地一直循环
-            const dropped = await markFailed(seq, (stored) => ({ ...release(stored), state: 'failed', error: { code: 'link' }, drops: (stored.drops ?? 0) + 1 }))
-            await reloadOutbox().catch(() => undefined)
-            if (dropped === 0) announceRejected(nodeId, rec, { code: 'link' })
-          } else {
-            // 纯链路 / 离线错误：这一条留着（节点连着时的超时记一次失败），这一轮结束；节点还连着就过一会儿自己再试
-            await db.patchOutbox(seq, mine((stored) => ({ ...release(stored), ...(v.kind === 'link' ? { attempts: (stored.attempts ?? 0) + 1 } : {}), ...(isNodeSideDrop(error) ? { drops: (stored.drops ?? 0) + 1 } : {}) })))
-            await reloadOutbox().catch(() => undefined)
-            announce(nodeId)
-            if (rpc().isReady(nodeId)) scheduleRetry(nodeId, seq)
-            return { result: 'offline' as const, relist }
-          }
-        }
-        await reloadOutbox().catch(() => undefined)
-        announce(nodeId)
-      }
-    } catch (e) {
-      // 本地库不可用（被别的标签页删掉 / 升级了）：这一轮停下，不抛给后台调用方
-      console.warn('anycon: the to-do replay stopped because the local database failed', e)
-      return { result: 'blocked' as const, relist }
-    }
+    const r = await drainOutbox(nodeId)
+    await sweepWatchers(nodeId, r.result)
+    return r
   })
+}
+
+async function drainOutbox(nodeId: string): Promise<{ result: ReplayResult; relist: boolean }> {
+  let relist = false
+  try {
+    for (;;) {
+      if (!rpc().isReady(nodeId)) return { result: 'offline' as const, relist }
+      // 持有 Web Lock 的实例独占，库里留的认领都是死掉的实例的；没有锁时只接手过期的认领
+      const rec = await db.claimNextOutbox(nodeId, OWNER, Date.now(), hasLocks() ? 0 : RPC_TIMEOUT_MS + LEASE_MARGIN_MS)
+      if (!rec) return { result: 'done' as const, relist }
+      const seq = rec.seq!
+      let outcome: SendOutcome = { kind: 'deferred' }
+      let sent: Todo | null = null
+      let error: unknown
+      let ok = false
+      try {
+        sent = await sendOp(nodeId, rec)
+        ok = true
+      } catch (e) {
+        error = e
+      }
+      if (ok) {
+        if (sent) {
+          useTodos.getState().mergeItems(nodeId, [sent])
+          noteTouched(nodeId, sent.id, sent)
+          await db.applyTodoCache(nodeId, { put: [sent] }).catch(storageFailed('cache a to-do'))
+        } else {
+          dropFromView(nodeId, rec.id)
+          await db.applyTodoCache(nodeId, { remove: [rec.id] }).catch(storageFailed('cache a to-do deletion'))
+        }
+        await db.deleteOutbox([seq])
+        outcome = { kind: 'done' }
+        if (rec.queued_offline) relist = true
+        retryCounts.delete(nodeId)
+      } else {
+        const v = classifyReplayError(rec.op, error, rpc().isReady(nodeId))
+        if (v.kind === 'failed' && v.error.reason === 'run_active' && v.error.run_id && watchers.has(seq)) {
+          // 删除没发生：它为了发出去而拿掉的改动放回来
+          await db.withdrawOutbox(seq)
+          // 之后又改过状态或删了这一项：人已经改了主意，不问，后面那条照常发
+          const later = (await db.listOutbox(nodeId)).some((r) => r.id === rec.id && (r.seq ?? 0) > seq && (r.op.kind === 'delete' || (r.op.kind === 'update' && r.op.fields.state !== undefined)))
+          const op = rec.op
+          const runId = v.error.run_id
+          outcome = later
+            ? { kind: 'abandoned' }
+            : {
+                kind: 'run_active',
+                runId,
+                again: async (opts) => {
+                  if (op.kind === 'add') return false
+                  const next = { ...op, if_active_run: guardOf(opts.runId) }
+                  return !(await enqueue(nodeId, rec.id, next, { discardFailed: op.kind === 'delete', onSent: opts.onSent }))
+                },
+              }
+        } else if (v.kind === 'drop') {
+          await db.deleteOutbox([seq])
+          outcome = { kind: 'done' }
+          // not_found：这一项已经不在 daemon 上了（别处删了）：缓存里也去掉，不等下一次整份列表
+          dropFromView(nodeId, rec.id)
+          await db.applyTodoCache(nodeId, { remove: [rec.id] }).catch(storageFailed('cache a to-do deletion'))
+        } else if (v.kind === 'drop_full') {
+          // 重新打开被拒：项留在关闭状态；这条改动里别的字段照常发，只去掉 `state`
+          const { state: _s, ...rest } = (rec.op as Extract<OutboxOp, { kind: 'update' }>).fields
+          if (Object.keys(rest).length > 0) {
+            await db.patchOutbox(seq, mine((stored) => ({ ...release(stored), op: { kind: 'update', fields: rest } })))
+            toast.error(i18n.t('todos.replay.fullKept'))
+          } else {
+            await db.deleteOutbox([seq])
+            toast.error(i18n.t('todos.replay.full'))
+          }
+        } else if (v.kind === 'failed') {
+          outcome = { kind: 'failed' }
+          const dropped = await markFailed(seq, (stored) => ({ ...release(stored), state: 'failed', error: v.error }))
+          await reloadOutbox().catch(() => undefined)
+          if (dropped === 0) announceRejected(nodeId, rec, v.error)
+        } else if (v.kind === 'link' && (rec.attempts ?? 0) + 1 >= MAX_LINK_FAILURES) {
+          outcome = { kind: 'failed' }
+          const dropped = await markFailed(seq, (stored) => ({ ...release(stored), state: 'failed', error: { code: 'link' }, attempts: (stored.attempts ?? 0) + 1 }))
+          await reloadOutbox().catch(() => undefined)
+          if (dropped === 0) announceRejected(nodeId, rec, { code: 'link' })
+        } else if (v.kind === 'offline' && isNodeSideDrop(error) && (rec.drops ?? 0) + 1 >= MAX_DROPS) {
+          // 毒记录：发这一条的时候连接一次次被掐断（比如 daemon 一收到它就崩）：标成失败，别无声地一直循环
+          outcome = { kind: 'failed' }
+          const dropped = await markFailed(seq, (stored) => ({ ...release(stored), state: 'failed', error: { code: 'link' }, drops: (stored.drops ?? 0) + 1 }))
+          await reloadOutbox().catch(() => undefined)
+          if (dropped === 0) announceRejected(nodeId, rec, { code: 'link' })
+        } else {
+          // 纯链路 / 离线错误：这一条留着（节点连着时的超时记一次失败），这一轮结束；节点还连着就过一会儿自己再试
+          await db.patchOutbox(seq, mine((stored) => ({ ...release(stored), ...(v.kind === 'link' ? { attempts: (stored.attempts ?? 0) + 1 } : {}), ...(isNodeSideDrop(error) ? { drops: (stored.drops ?? 0) + 1 } : {}) })))
+          await reloadOutbox().catch(() => undefined)
+          announce(nodeId)
+          if (rpc().isReady(nodeId)) scheduleRetry(nodeId, seq)
+          return { result: 'offline' as const, relist }
+        }
+      }
+      await reloadOutbox().catch(() => undefined)
+      announce(nodeId)
+      settle(seq, outcome)
+    }
+  } catch (e) {
+    // 本地库不可用（被别的标签页删掉 / 升级了）：这一轮停下，不抛给后台调用方
+    console.warn('anycon: the to-do replay stopped because the local database failed', e)
+    return { result: 'blocked' as const, relist }
+  }
 }
 
 /**

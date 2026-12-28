@@ -8717,6 +8717,11 @@
           "description": "周期项支持跨次状态：`repeat.keep_state` / `state_hint_off`、`todo.state_*`、`todo.state_changed`、`todo.repeat_preview`、\n「经过」的 `state_usage` 和预览的 `segments`（docs/spec/daemon.md § 26.11）。旧 daemon 没有这个字段，读作 false。",
           "type": "boolean"
         },
+        "todo_run_guard": {
+          "default": false,
+          "description": "`todo.update`（关闭时）和 `todo.delete` 认 `if_active_run`（docs/spec/daemon.md § 30.11）。旧 daemon 没有这个字段，\n读作 false：它会忽略 `if_active_run`，照旧取消没结束的运行。",
+          "type": "boolean"
+        },
         "twin": {
           "default": false,
           "description": "支持 Twin 的调度和 RPC。",
@@ -11848,7 +11853,7 @@
           "description": "文件已完整恢复，但对话回退失败时，记录成功执行的范围。"
         },
         "run_id": {
-          "description": "`reason = \"run_active\"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒），这一项上还没结束的那次运行的 id。",
+          "description": "`reason = \"run_active\"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒、`todo.update` / `todo.delete` 的\n`if_active_run` 不满足），这一项上还没结束的那次运行的 id。",
           "type": [
             "string",
             "null"
@@ -14866,10 +14871,20 @@
       "type": "object"
     },
     "TodoDeleteParams": {
-      "description": "`todo.delete`：`if_updated_ms` 给了、而这一项现在的 `updated_ms` 不是它，就拒绝（`invalid`，`data.reason = \"changed\"`，\n`data.updated_ms` 是现在的值），什么都不删。",
+      "description": "`todo.delete`：`if_updated_ms` 给了、而这一项现在的 `updated_ms` 不是它，就拒绝（`invalid`，`data.reason = \"changed\"`，\n`data.updated_ms` 是现在的值），什么都不删。`if_active_run` 见 [`TodoRunCondition`]；两个条件都给时先看 `if_updated_ms`。",
       "properties": {
         "id": {
           "type": "string"
+        },
+        "if_active_run": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TodoRunCondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "if_updated_ms": {
           "format": "uint64",
@@ -16466,6 +16481,18 @@
       ],
       "type": "object"
     },
+    "TodoRunCondition": {
+      "description": "关闭 / 删除一项会先取消它没结束的流程运行；这个条件说调用方同意取消哪一次。整个条件缺省：不看，有就取消。\n给了但没有 `run_id`（`{}`）：这一项不能有没结束的运行。给了 `run_id`：没结束的运行只能是它（没有没结束的运行也照常进行）。\n不满足：`invalid`（`data.field = \"if_active_run\"`，`data.reason = \"run_active\"`，`data.run_id` 是没结束的那次），什么都不改。\n节点支持时 `node.info.capabilities.todo_run_guard = true`；旧节点会忽略这个字段。",
+      "properties": {
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "TodoSource": {
       "properties": {
         "device_id": {
@@ -16610,6 +16637,17 @@
         },
         "id": {
           "type": "string"
+        },
+        "if_active_run": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TodoRunCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "这次改动把一项从没关闭改成关闭时，对它没结束的流程运行的条件（见 [`TodoRunCondition`]）；别的改动忽略它。"
         },
         "project": {
           "type": [

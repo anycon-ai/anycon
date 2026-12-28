@@ -5,11 +5,11 @@ import { useTranslation } from 'react-i18next'
 import { TwinStatusBar } from '@/features/twin/Parts'
 import { useTwinAvailable } from '@/features/twin/store'
 import { PageHeader } from '@/components/PageHeader'
-import { setTodoState, setTodoStates } from '@/features/todos/actions'
-import { useHasActiveRun } from '@/features/todos/runStop'
+import { deleteConfirmed, setTodoState, setTodoStates } from '@/features/todos/actions'
+import { activeRunId, useHasActiveRun } from '@/features/todos/runStop'
 import { useCapture } from '@/features/todos/capture'
 import { flatOrder, groupTodos, NO_FILTERS, projectsOf, type HandlerFilter, type SourceFilter, type TodoFilters } from '@/features/todos/list'
-import { deleteTodo, loadClosed, setClosedExpanded } from '@/features/todos/service'
+import { loadClosed, setClosedExpanded } from '@/features/todos/service'
 import { useSupportingNodes, useTodoView, useTodos } from '@/features/todos/store'
 import { dirtyFields, draftKey, splitDraftKey, useDrafts } from '@/features/todos/drafts'
 import { completeClosedWalk } from '@/features/todos/service'
@@ -113,6 +113,9 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
   const open = (item: ViewTodo): void => void navigate({ to: '/todos/$node/$todo', params: { node: shortNodeId(item.node_id, order), todo: item.id } })
   const targets = (item: ViewTodo): ViewTodo[] => (multi && checked.size > 0 ? flat.filter((x) => checked.has(key(x))) : [item])
 
+  // 节点拒绝之后人没同意取消运行：这些项没变，勾回去（和事先问时跳过的项一样保持勾选）
+  const tickAgain = (kept: ViewTodo[]): void => setChecked((c) => new Set([...c, ...kept.map(key)]))
+
   // 键盘（桌面，spec/web.md § 9）：J / K 移动，E 完成，Enter 打开，X 多选。
   // 外观设置里关掉「单键快捷键」后 J / K / E / X 不生效；Enter、Esc 不是字符键，照常
   useEffect(() => {
@@ -143,6 +146,7 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
         // 光标那一行被完成了才挪，挪到跳过的项上（优先它下面的）
         setTodoStates(done, 'done', {
           undo: true,
+          onKept: tickAgain,
           onProceed: (changed) => {
             const skipped = done.filter((x) => !changed.includes(x))
             setChecked(new Set(skipped.map(key)))
@@ -287,7 +291,7 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
               onClick={() => {
                 const picked = flat.filter((v) => checked.has(key(v)))
                 // 跳过的项（流程还在跑）保持勾选
-                setTodoStates(picked, s, { onProceed: (changed) => setChecked(new Set(picked.filter((x) => !changed.includes(x)).map(key))) })
+                setTodoStates(picked, s, { onProceed: (changed) => setChecked(new Set(picked.filter((x) => !changed.includes(x)).map(key))), onKept: tickAgain })
               }}
               data-testid={`todos-bulk-${s}`}
             >
@@ -394,8 +398,7 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
             onClick={() => {
               if (deleting) {
                 // 详情里删除也是这样：删了的项不留着草稿，不然它之后会冒充「别处删了」
-                useDrafts.getState().clear(draftKey(deleting.node_id, deleting.id))
-                void deleteTodo(deleting.node_id, deleting.id)
+                void deleteConfirmed(deleting, deletingRuns ? activeRunId(deleting) : undefined, { clearDraft: true })
               }
               setDeleting(null)
             }}

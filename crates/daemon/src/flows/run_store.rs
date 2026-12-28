@@ -133,6 +133,52 @@ fn from_json<T: DeserializeOwned>(s: &str) -> Result<T, StoreError> {
     Ok(serde_json::from_str(s)?)
 }
 
+/// 会话在运行的主线上：开它的那次执行不在并行车道里（车道的 worktree 合并之后就删了，§ 30.21）。解决合并冲突的会话按它
+/// 干活的地方算：合进运行自己的 worktree 的那一次没有车道号，算主线；嵌套的合并在上一层车道里干活，不算。`s` 是 `sessions`。
+macro_rules! main_line {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM flow_execs e \
+         WHERE e.run_id = s.flow_run_id AND e.seq = s.flow_seq AND e.lane IS NOT NULL)"
+    };
+}
+
+/// 运行结束之后在它主线的会话里做的一件事。
+#[derive(Debug, Clone)]
+pub struct FollowUp {
+    pub session_id: String,
+    /// 轮开始的时间，或者消息发进来的时间。
+    pub at_ms: u64,
+    /// `(turn, reason)`，还没结束的一轮记成 `interrupted`（同 [`Store::last_turn_end`]）；`None`：消息没有开成一轮。
+    pub turn: Option<(u64, String)>,
+}
+
+/// [`Store::flow_follow_ups`] 的结果。
+#[derive(Debug, Clone)]
+pub struct FollowUps {
+    /// 开始得最晚的那一轮。
+    pub turn: Option<FollowUp>,
+    /// 没有开成轮的消息，每个会话取最晚的一条。
+    pub unrun: Vec<FollowUp>,
+}
+
+/// [`Store::flow_follow_ups`] 里找没有开成轮的消息的查询。`INDEXED BY`：不指定时 SQLite 按主键（`session_id=?`）走，
+/// 要读完整个会话的事件；`events_user_message` 是只含用户消息的部分索引。送达标记的事件没有 `ref_id`、按种类也没有索引，
+/// `d.seq > m.seq` 走主键，只看这条消息之后的事件。
+const UNRUN_MESSAGES_SQL: &str = concat!(
+    "SELECT m.session_id, MAX(m.ts_ms) FROM sessions s JOIN flow_runs r ON r.id = s.flow_run_id \
+     JOIN events m INDEXED BY events_user_message ON m.session_id = s.id AND m.kind = 'user_message' \
+     WHERE s.flow_run_id = ? AND m.ts_ms >= r.finished_ms AND ",
+    main_line!(),
+    " \
+     AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = m.session_id AND t.started_ms >= m.ts_ms) \
+     AND (EXISTS (SELECT 1 FROM pending_message_deliveries p \
+                  WHERE p.session_id = m.session_id AND p.message_id = m.ref_id) \
+          OR EXISTS (SELECT 1 FROM events d WHERE d.session_id = m.session_id AND d.seq > m.seq \
+                     AND d.kind = 'message_delivery' AND d.turn_id IS NULL \
+                     AND json_extract(d.event, '$.message_id') = m.ref_id)) \
+     GROUP BY m.session_id"
+);
+
 fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
     let roles: BTreeMap<String, FlowRunRole> = from_json(&r.get::<String, _>("roles"))?;
     let limits: FlowLimits = from_json(&r.get::<String, _>("limits"))?;
@@ -339,6 +385,73 @@ impl Store {
                 .fetch_optional(self.pool())
                 .await?;
         Ok(r.map(|r| (r.get::<String, _>(0), parse_status(&r.get::<String, _>(1)))))
+    }
+
+    /// 这个会话里做完的一轮要不要记成这一项的 `result`（docs/spec/daemon.md § 30.11）：它属于运行的主线
+    /// （`main_line!`），运行已经 `done`、而且是它那一项最近的一次运行。
+    pub async fn flow_takes_follow_ups(&self, run_id: &str, session_id: &str) -> Result<bool, StoreError> {
+        let sql = concat!(
+            "SELECT 1 FROM sessions s JOIN flow_runs r ON r.id = s.flow_run_id \
+             WHERE s.id = ? AND r.id = ? AND r.status = 'done' AND r.id = \
+             (SELECT l.id FROM flow_runs l WHERE l.todo_id = r.todo_id ORDER BY l.started_ms DESC, l.id DESC LIMIT 1) \
+             AND ",
+            main_line!()
+        );
+        Ok(sqlx::query(sql).bind(session_id).bind(run_id).fetch_optional(self.pool()).await?.is_some())
+    }
+
+    /// 这次运行主线上还在的会话。
+    pub async fn flow_main_sessions(&self, run_id: &str) -> Result<Vec<String>, StoreError> {
+        let sql = concat!("SELECT s.id FROM sessions s WHERE s.flow_run_id = ? AND ", main_line!());
+        Ok(sqlx::query_scalar(sql).bind(run_id).fetch_all(self.pool()).await?)
+    }
+
+    /// 运行结束之后在它主线的会话里做过什么：开始得最晚的一轮，和各会话里发进去、却没有开成任何一轮的最晚一条消息（排队时
+    /// daemon 重启、被取消）。运行没结束（没有 `finished_ms`）时两样都是空的。运行自己开的轮都在结束之前开始。
+    ///
+    /// 「没有开成」的消息：同一个会话里在它之后没有开始过轮，而且它还待确认，或者被标成送达不确定时不属于任何一轮
+    /// （送进了某一轮的插话已经确认过，或者那条标记带着 turn 号）。
+    pub async fn flow_follow_ups(&self, run_id: &str) -> Result<FollowUps, StoreError> {
+        let turns = concat!(
+            "SELECT t.session_id, t.turn_id, t.started_ms, t.ended_ms, t.reason FROM sessions s \
+             JOIN flow_runs r ON r.id = s.flow_run_id JOIN turns t ON t.session_id = s.id \
+             WHERE s.flow_run_id = ? AND t.started_ms >= r.finished_ms AND ",
+            main_line!(),
+            " \
+             ORDER BY t.started_ms DESC, t.session_id DESC, t.turn_id DESC LIMIT 1"
+        );
+        let turn = sqlx::query(turns).bind(run_id).fetch_optional(self.pool()).await?.map(|r| {
+            let reason = match r.get::<Option<i64>, _>(3) {
+                Some(_) => r.get::<Option<String>, _>(4).unwrap_or_default(),
+                None => "interrupted".to_string(),
+            };
+            FollowUp {
+                session_id: r.get(0),
+                at_ms: r.get::<i64, _>(2) as u64,
+                turn: Some((r.get::<i64, _>(1) as u64, reason)),
+            }
+        });
+        let unrun = sqlx::query(UNRUN_MESSAGES_SQL)
+            .bind(run_id)
+            .fetch_all(self.pool())
+            .await?
+            .iter()
+            .map(|r| FollowUp { session_id: r.get(0), at_ms: r.get::<i64, _>(1) as u64, turn: None })
+            .collect();
+        Ok(FollowUps { turn, unrun })
+    }
+
+    /// 这一项最近一次普通派发的时间：还在的关联会话里最晚建的，和派到别的节点的远程项里最晚建的。没有派发过是 `None`。
+    pub async fn todo_last_dispatch_ms(&self, todo_id: &str) -> Result<Option<u64>, StoreError> {
+        let ms: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(ms) FROM (SELECT s.created_ms AS ms FROM todo_sessions l JOIN sessions s ON s.id = l.session_id \
+             WHERE l.todo_id = ? UNION ALL SELECT created_ms AS ms FROM todo_remotes WHERE todo_id = ?)",
+        )
+        .bind(todo_id)
+        .bind(todo_id)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(ms.map(|v| v as u64))
     }
 
     /// 运行当前执行（`status = 'running'`）用的会话 id。
@@ -1286,6 +1399,16 @@ impl Store {
 mod tests {
     use super::*;
     use sqlx::Connection;
+
+    #[tokio::test]
+    async fn finding_unrun_messages_uses_the_user_message_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("daemon.db")).await.unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN {UNRUN_MESSAGES_SQL}");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql)).bind("r").fetch_all(store.pool()).await.unwrap();
+        let plan: Vec<String> = rows.iter().map(|r| r.get::<String, _>("detail")).collect();
+        assert!(plan.iter().any(|d| d.contains("events_user_message")), "{plan:?}");
+    }
 
     #[tokio::test]
     async fn parallel_counts_and_current_sessions_include_only_session_merges() {

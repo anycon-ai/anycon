@@ -134,7 +134,7 @@ fn results(h: &[TodoEvent]) -> Vec<(String, u64, String, bool)> {
         .iter()
         .rev()
         .filter_map(|e| match &e.data {
-            TodoEventData::Result { session_id, turn, text, truncated } => {
+            TodoEventData::Result { session_id, turn, text, truncated, .. } => {
                 Some((session_id.clone(), *turn, text.clone(), *truncated))
             }
             _ => None,

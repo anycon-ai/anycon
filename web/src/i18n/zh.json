@@ -974,6 +974,7 @@
       "reworkQueuedStep": "已排队：这一步的会话正忙，做完手头的就会收到。这一项仍在待验收，这里显示的结论不会因此更新。",
       "stepActive": "agent 还在这一步的会话里干活，等这一轮做完再让它改。",
       "workedSince": "这是流程结束时的结论，这个会话之后又有过活动。",
+      "workedSinceResult": "这是记下的最近一条结果，这个会话之后又有过活动。",
       "approved": "已通过。",
       "pushAction": "提交、推送并开 PR",
       "pushConfirmTitle": "让 agent 推送吗？",
@@ -1015,6 +1016,8 @@
         "verdictHeading": "审查结论",
         "lastStepHeading": "最后一个 agent 步骤的结论",
         "fromStep": "来自「{{step}}」这一步",
+        "followUpFrom": "流程结束之后，「{{step}}」这一步的会话最近一次的结果。",
+        "followUp": "流程结束之后，这次运行的会话里最近一次的结果。",
         "checks": "检查",
         "noCheckSteps": "这个流程没有检查步骤。",
         "result": {

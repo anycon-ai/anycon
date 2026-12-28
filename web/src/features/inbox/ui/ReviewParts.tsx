@@ -127,8 +127,8 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
   const b = useReviewBrief(item.todo)
-  const { session, resolving, detail, finalExec, conclusion } = b
-  const stepTarget = b.status === 'flow' && detail && finalExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, finalExec) }) : undefined
+  const { session, resolving, detail, sessionExec, conclusion } = b
+  const stepTarget = b.status === 'flow' && detail && sessionExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, sessionExec) }) : undefined
   const flowNoSession = online && b.status === 'flow' && !session && !resolving
   const busy = !!session && isSessionActive(session)
   const canRework = online && !!session && session.archived !== true && !busy && !resolving
@@ -141,9 +141,10 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   const send = async (): Promise<void> => {
     if (!canRework || !session || text.trim() === '' || sending) return
     setSending(true)
-    const isRun = b.status === 'flow'
-    // 发出去之后这一项会离开「待验收」：先标「在这里处理的」，选中和焦点落到这一段的下一条，不留「已经不在等你了」的占位。流程交付发完仍在待验收，不标
-    if (!isRun) holdHandled(item.key)
+    // 节点不记流程会话结果时（或者交付的不是最近一次运行），发完这一项仍在待验收
+    const stays = b.status === 'flow' && !b.followUpRecorded
+    // 发出去之后这一项会离开「待验收」：先标「在这里处理的」，选中和焦点落到这一段的下一条，不留「已经不在等你了」的占位
+    if (!stays) holdHandled(item.key)
     try {
       const r = await sendMessage(item.nodeId, session.id, text.trim())
       // 没发出去（被拒绝、或链路断了记成「未发送」）：留着输入框和文字，说清楚，不当成已发送
@@ -157,8 +158,8 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
         clearText()
         useReviewUi.getState().open(null)
       } else {
-        const sentKey = isRun ? 'todos.reviewPage.reworkSentStep' : 'todos.reviewPage.reworkSent'
-        const queuedKey = isRun ? 'todos.reviewPage.reworkQueuedStep' : 'todos.reviewPage.reworkQueued'
+        const sentKey = stays ? 'todos.reviewPage.reworkSentStep' : 'todos.reviewPage.reworkSent'
+        const queuedKey = stays ? 'todos.reviewPage.reworkQueuedStep' : 'todos.reviewPage.reworkQueued'
         toast.info(t(r.state === 'queued' ? queuedKey : sentKey))
         clearText()
         useReviewUi.getState().open(null)
@@ -180,19 +181,24 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
           online ? <Spinner className="size-5" /> : <p className="text-sm text-fg-muted">{t('flows.runOffline')}</p>
         ) : (
           <>
+            {b.followUp && detail ? (
+              <p className="text-xs text-fg-muted" data-testid="inbox-review-follow-up">
+                {sessionExec ? t('todos.reviewPage.flowReview.followUpFrom', { step: execStepLabel(t, detail, sessionExec) }) : t('todos.reviewPage.flowReview.followUp')}
+              </p>
+            ) : null}
             {conclusion?.verdict ? <p className="text-sm font-medium">{t(`flows.builtin.verdict.${conclusion.verdict}`)}</p> : null}
             {conclusion?.text ? (
               <div className="rounded-md border border-border p-3" data-testid="inbox-review-result">
                 <Markdown assistant text={conclusion.text} />
               </div>
             ) : (
-              <p className="text-sm text-fg-muted">{t('todos.reviewPage.noResult')}</p>
+              <p className="text-sm text-fg-muted">{t(b.followUp ? 'todos.history.noText' : 'todos.reviewPage.noResult')}</p>
             )}
             {b.status === 'flow' && conclusion?.truncated ? <p className="text-xs text-fg-subtle">{t('todos.history.truncated')}</p> : null}
             {b.status === 'flow' && detail ? <CheckSummaryLine detail={detail} /> : null}
             {b.workedSince && session ? (
               <p className="text-xs text-fg-muted" data-testid="inbox-review-worked-since">
-                {t('todos.reviewPage.workedSince')}{' '}
+                {t(b.followUp ? 'todos.reviewPage.workedSinceResult' : 'todos.reviewPage.workedSince')}{' '}
                 <Link to="/n/$node/s/$session" params={{ node, session: session.id }} className="inline-flex items-center font-medium text-accent-text hover:underline max-md:min-h-11">
                   {t('todos.reviewPage.openSession')}
                 </Link>

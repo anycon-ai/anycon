@@ -108,6 +108,16 @@ async fn finish(f: &Fx, run: &str, no: u32, file: Option<(&str, &str)>) {
     handle(f, e.session_id.as_ref().unwrap()).release();
 }
 
+/// 运行自己开的轮（车道、解决冲突的会话都算）不记清单项的 `result`。结果经清单的 worker 记，盯一小段时间。
+async fn assert_no_results(f: &Fx, run: &str) {
+    let todo = f.td.ctx.store.flow_run_get(run).await.unwrap().unwrap().todo_id;
+    for _ in 0..6 {
+        let page = f.td.ctx.store.todo_history_page(&todo, None, 200).await.unwrap();
+        assert!(!page.events.iter().any(|e| matches!(e.data, TodoEventData::Result { .. })), "{:?}", page.events);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 async fn run_dir(f: &Fx, run: &str) -> PathBuf {
     let base = f.td.ctx.store.flow_run_base(run).await.unwrap().unwrap();
     let row = f.td.ctx.store.get_worktree(&base.worktree_id.unwrap()).await.unwrap().unwrap();
@@ -159,6 +169,7 @@ async fn two_worktrees_run_together_and_merge_in_definition_order_then_are_remov
         assert!(!f.repo.join(&row.rel_path).exists());
         assert!(f.td.git(&f.repo, &["branch", "--list", &row.branch]).is_empty());
     }
+    assert_no_results(&f, &run).await;
     let audit = f.td.ctx.audit.query(None, None, 1000).await;
     assert_eq!(audit.iter().filter(|a| a.action == "flow.merge" && a.detail["how"] == "clean").count(), 2);
     f.td.shutdown().await;

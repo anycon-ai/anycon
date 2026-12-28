@@ -1242,6 +1242,11 @@ export type TodoEvent1 =
     }
   | {
       kind: "result";
+      /**
+       * 这一轮是流程运行结束之后在它的某个会话里做的（docs/spec/daemon.md § 30.11）：那次运行的 id。普通派发会话的结果没有，
+       * 旧 daemon 的记录也没有。
+       */
+      run_id?: string | null;
       session_id: string;
       text: string;
       truncated: boolean;
@@ -1382,6 +1387,11 @@ export type TodoEventData =
     }
   | {
       kind: "result";
+      /**
+       * 这一轮是流程运行结束之后在它的某个会话里做的（docs/spec/daemon.md § 30.11）：那次运行的 id。普通派发会话的结果没有，
+       * 旧 daemon 的记录也没有。
+       */
+      run_id?: string | null;
       session_id: string;
       text: string;
       truncated: boolean;
@@ -4761,6 +4771,11 @@ export interface NodeCapabilities {
    * 支持流程的定义、运行和人的控制（docs/spec/daemon.md § 30）。旧 daemon 没有这个字段，读作 false。
    */
   flow?: boolean;
+  /**
+   * 运行结束之后在它主线的会话里正常结束的轮会记成这一项的 `result`（带 `run_id`），`activity` 也跟着这些会话走
+   * （docs/spec/daemon.md § 30.11）。旧节点缺省为 false：结束了的运行一直是 `review`。
+   */
+  flow_follow_up?: boolean;
   /**
    * 支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。
    */

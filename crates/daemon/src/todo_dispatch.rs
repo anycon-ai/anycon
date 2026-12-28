@@ -123,6 +123,8 @@ pub struct PendingResult {
     pub turn: u64,
     pub text: String,
     pub truncated: bool,
+    /// 运行结束之后在它的会话里做的一轮（§ 30.11）：那次运行的 id。普通派发的会话是 `None`。
+    pub run_id: Option<String>,
 }
 
 /// 之前的一次派发和它最后一条 `result`（第一条消息里带过去的）。
@@ -258,20 +260,28 @@ pub struct LinkedSession {
     pub result_recorded: bool,
 }
 
+/// 有会话在等审批（`waiting`）或者还没停下来（`working`）时的 `activity`；都停下来了返回 `None`。
+fn unsettled_activity(sessions: &[LinkedSession]) -> Option<TodoActivity> {
+    if sessions.iter().any(|s| s.status == SessionStatus::WaitingPermission) {
+        return Some(TodoActivity::Waiting);
+    }
+    // 在排队、启动、运行，或者空闲着但后台任务还在跑，或者刚结束的一轮的结果还没记下（`turn_finished` 和 result 一起等，§ 14）
+    sessions
+        .iter()
+        .any(|s| {
+            matches!(s.status, SessionStatus::Queued | SessionStatus::Starting | SessionStatus::Running)
+                || s.background_tasks > 0
+                || s.held_result
+        })
+        .then_some(TodoActivity::Working)
+}
+
 /// 一项派出的会话（按派发的先后，只含还存在的）算出这一项的 `activity`（§ 22.3）。
 pub fn activity_of(sessions: &[LinkedSession]) -> TodoActivity {
     // 一个关联会话也没有了（都被删了）：要由人决定接下来怎么办
     let Some(latest) = sessions.last() else { return TodoActivity::Waiting };
-    if sessions.iter().any(|s| s.status == SessionStatus::WaitingPermission) {
-        return TodoActivity::Waiting;
-    }
-    // 在排队、启动、运行，或者空闲着但后台任务还在跑，或者刚结束的一轮的结果还没记下（`turn_finished` 和 result 一起等，§ 14）
-    if sessions.iter().any(|s| {
-        matches!(s.status, SessionStatus::Queued | SessionStatus::Starting | SessionStatus::Running)
-            || s.background_tasks > 0
-            || s.held_result
-    }) {
-        return TodoActivity::Working;
+    if let Some(a) = unsettled_activity(sessions) {
+        return a;
     }
     // 都停下来了：最近派发的那个会话说了算（更早的会话出过错不影响）
     if matches!(latest.status, SessionStatus::Error | SessionStatus::Interrupted) {
@@ -310,7 +320,7 @@ pub async fn compute_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<T
 }
 
 /// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 30.11）：`running` 是 `working`，当前执行的会话在等审批时是
-/// `waiting`；`waiting`、`paused` 是 `waiting`；`done` 是 `review`；`cancelled` 不算。
+/// `waiting`；`waiting`、`paused` 是 `waiting`；`done` 看它的会话在运行结束之后的情况（[`done_run_activity`]）；`cancelled` 不算。
 async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActivity> {
     use anycon_protocol::FlowRunStatus;
     match sessions.store().flow_latest_run(&todo.id).await {
@@ -332,7 +342,13 @@ async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActiv
             }
             Some(if waiting { TodoActivity::Waiting } else { TodoActivity::Working })
         }
-        Ok(Some((_, FlowRunStatus::Done))) => Some(TodoActivity::Review),
+        Ok(Some((run_id, FlowRunStatus::Done))) => match done_run_activity(sessions, &todo.id, &run_id).await {
+            Ok(a) => Some(a),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read the sessions of a finished flow run");
+                None
+            }
+        },
         // 取消是人的决定：不让这一项因此停在「等你」
         Ok(Some((_, FlowRunStatus::Cancelled))) | Ok(None) => None,
         Ok(Some(_)) => Some(TodoActivity::Waiting),
@@ -341,6 +357,43 @@ async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActiv
             None
         }
     }
+}
+
+/// 已经 `done` 的运行的 `activity`（docs/spec/daemon.md § 30.11），只看主线上的会话。有在等审批或没停下来的照 § 22.3 算；
+/// 运行结束之后什么都没做过是 `review`（更早步骤的会话停在什么状态都不影响）；之后又做过普通派发的也是 `review`（由派发的
+/// 会话决定这一项）；否则最近做的那一轮决定。没有开成轮的消息只在它的会话停在 `error` / `interrupted` 时参与比较：别的情况
+/// （人取消了排队中的消息）agent 什么都没做。和普通会话不同的是不看 `result` 在不在「经过」里：运行自己的交付还在，缺一条
+/// 结果只是丢了一份报告（崩溃、写库失败、旧版本的 daemon 不记）。
+async fn done_run_activity(sessions: &Arc<Sessions>, todo_id: &str, run_id: &str) -> Result<TodoActivity, StoreError> {
+    let signal = sessions.todo_signal();
+    let mut linked: Vec<(String, LinkedSession)> = Vec::new();
+    for sid in sessions.store().flow_main_sessions(run_id).await? {
+        let Some((status, background_tasks)) = sessions.status_of(&sid).await else { continue };
+        let held_result = signal.is_held(&sid);
+        linked.push((
+            sid,
+            LinkedSession { status, background_tasks, held_result, last_turn: None, result_recorded: false },
+        ));
+    }
+    let list: Vec<LinkedSession> = linked.iter().map(|(_, l)| *l).collect();
+    if let Some(a) = unsettled_activity(&list) {
+        return Ok(a);
+    }
+    let broken = |l: &LinkedSession| matches!(l.status, SessionStatus::Error | SessionStatus::Interrupted);
+    let follow = sessions.store().flow_follow_ups(run_id).await?;
+    let unrun = follow.unrun.into_iter().filter(|m| linked.iter().any(|(id, l)| *id == m.session_id && broken(l)));
+    let Some(last) = follow.turn.into_iter().chain(unrun).max_by_key(|f| f.at_ms) else {
+        return Ok(TodoActivity::Review);
+    };
+    if sessions.store().todo_last_dispatch_ms(todo_id).await?.is_some_and(|ms| ms > last.at_ms) {
+        return Ok(TodoActivity::Review);
+    }
+    // 正在被删的会话读不到状态：当作它那一轮不在了
+    let Some((_, latest)) = linked.iter().find(|(id, _)| *id == last.session_id) else {
+        return Ok(TodoActivity::Review);
+    };
+    let ok = !broken(latest) && last.turn.is_some_and(|(_, reason)| turn_outcome(&reason) == TurnOutcome::Normal);
+    Ok(if ok { TodoActivity::Review } else { TodoActivity::Waiting })
 }
 
 /// 本机会话和远程项合起来的 `activity`（docs/spec/daemon.md § 27.4）：任何一边在 `working` 就是 `working`；否则任何一边在
@@ -436,8 +489,8 @@ struct SignalInner {
     /// 清单项 → 最近一次发出去的 `todo.changed` 里的 `activity`（所有发 `todo.changed` 的地方都在清单锁里更新它）。
     last_sent: HashMap<String, Option<TodoActivity>>,
     /// 周期项复制出来的项 → 这一轮里读、写模板跨次状态的次数（§ 26.11），记 `result` 时取走记一条 `state_usage`。
-    /// 只在内存里：daemon 重启会丢。
-    state_usage: HashMap<String, (u32, u32)>,
+    /// 按调用带的来源会话分开记（没带的记在 `None` 下）：运行里的会话不记 `result` 时只丢它自己的。只在内存里：daemon 重启会丢。
+    state_usage: HashMap<String, HashMap<Option<String>, (u32, u32)>>,
 }
 
 /// `(todo_id, session_id, 结果)`。
@@ -481,10 +534,10 @@ impl TodoSignal {
         g.state_usage.remove(todo_id);
     }
 
-    /// 这一项（周期项复制出来的）读或写了一次模板的跨次状态（§ 26.11）。
-    pub fn count_state_use(&self, todo_id: &str, write: bool) {
+    /// 这一项（周期项复制出来的）读或写了一次模板的跨次状态（§ 26.11）；`session` 是调用带的来源会话。
+    pub fn count_state_use(&self, todo_id: &str, session: Option<&str>, write: bool) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let n = g.state_usage.entry(todo_id.to_string()).or_default();
+        let n = g.state_usage.entry(todo_id.to_string()).or_default().entry(session.map(str::to_string)).or_default();
         if write {
             n.1 = n.1.saturating_add(1);
         } else {
@@ -492,9 +545,23 @@ impl TodoSignal {
         }
     }
 
-    /// 取走这一项攒着的状态读写次数。
+    /// 取走这一项攒着的状态读写次数（所有来源会话加起来）。
     fn take_state_use(&self, todo_id: &str) -> Option<(u32, u32)> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).state_usage.remove(todo_id)
+        let by_session = self.inner.lock().unwrap_or_else(|e| e.into_inner()).state_usage.remove(todo_id)?;
+        Some(by_session.values().fold((0, 0), |(r, w), n| (r.saturating_add(n.0), w.saturating_add(n.1))))
+    }
+
+    /// 运行里的会话这一轮结束了、不记 `result`：丢掉它这一轮读写的次数（连同说不出来源会话的），不让它们算到以后的某一轮上。
+    /// 别的会话（这一项普通派发的）记着的留着。
+    pub fn drop_state_use(&self, todo_id: &str, session_id: &str) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(by_session) = g.state_usage.get_mut(todo_id) {
+            by_session.remove(&Some(session_id.to_string()));
+            by_session.remove(&None);
+            if by_session.is_empty() {
+                g.state_usage.remove(todo_id);
+            }
+        }
     }
 
     fn last_sent(&self, todo_id: &str) -> Option<Option<TodoActivity>> {
@@ -627,20 +694,40 @@ async fn notify_activity(sessions: &Arc<Sessions>, todo_id: &str) {
 /// 记一条结果（调用方持清单锁）。
 async fn record_result_locked(sessions: &Arc<Sessions>, todo_id: &str, session_id: &str, r: PendingResult) {
     let store = sessions.store();
-    // 这一项被删了、或者这个会话不（再）属于它（派发回滚）：不记
-    match store.todo_link_exists(todo_id, session_id).await {
+    // 这一项被删了、或者这个会话不（再）属于它（派发回滚）：不记。运行的会话不在 `todo_sessions` 里，看的是它的运行仍是这一项
+    // 最近的一次、而且是 `done`（删掉清单项会连它的运行一起删）
+    let belongs = match &r.run_id {
+        None => store.todo_link_exists(todo_id, session_id).await,
+        Some(run_id) => match store.flow_latest_run(todo_id).await {
+            Ok(Some((latest, anycon_protocol::FlowRunStatus::Done))) => Ok(&latest == run_id),
+            Ok(_) => Ok(false),
+            Err(e) => Err(e),
+        },
+    };
+    match belongs {
         Ok(true) => {}
-        Ok(false) => return,
+        Ok(false) => {
+            if r.run_id.is_some() {
+                sessions.todo_signal().drop_state_use(todo_id, session_id);
+            }
+            return;
+        }
         Err(e) => {
             tracing::warn!(error = %e, "cannot check a todo link");
             return;
         }
+    }
+    // 运行的会话：收尾这一轮的一方持着会话锁，拿到一次锁说明它的状态事件（推进 `updated_ms`）已经发完，所以 `result` 的时间
+    // 不早于这一轮最后一次会话活动：Web 拿两者比较来判断「之后又有过活动」
+    if r.run_id.is_some() {
+        let _ = sessions.status_of(session_id).await;
     }
     let data = TodoEventData::Result {
         session_id: session_id.to_string(),
         turn: r.turn,
         text: r.text,
         truncated: r.truncated,
+        run_id: r.run_id,
     };
     let turn = r.turn;
     match store.todo_event_append(todo_id, now_ms(), data).await {
@@ -1523,9 +1610,24 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_run_turns_state_use_keeps_other_sessions_counts() {
+        let sig = TodoSignal::default();
+        sig.count_state_use("a", Some("run"), true);
+        sig.count_state_use("a", None, false);
+        sig.count_state_use("a", Some("other"), true);
+        sig.count_state_use("b", Some("run"), true);
+        sig.drop_state_use("a", "run");
+        assert_eq!(sig.take_state_use("a"), Some((0, 1)));
+        assert_eq!(sig.take_state_use("b"), Some((0, 1)));
+        sig.count_state_use("a", Some("run"), true);
+        sig.drop_state_use("a", "run");
+        assert_eq!(sig.take_state_use("a"), None);
+    }
+
+    #[test]
     fn queued_results_can_be_taken_per_item_in_order() {
         let sig = TodoSignal::default();
-        let r = |turn| PendingResult { turn, text: String::new(), truncated: false };
+        let r = |turn| PendingResult { turn, text: String::new(), truncated: false, run_id: None };
         sig.push_result("a", "s", r(1));
         sig.push_result("b", "s", r(2));
         sig.push_result("a", "s", r(3));

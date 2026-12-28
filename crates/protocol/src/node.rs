@@ -44,6 +44,10 @@ pub struct NodeCapabilities {
     /// 支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。
     #[serde(default)]
     pub flow_parallel: bool,
+    /// 运行结束之后在它主线的会话里正常结束的轮会记成这一项的 `result`（带 `run_id`），`activity` 也跟着这些会话走
+    /// （docs/spec/daemon.md § 30.11）。旧节点缺省为 false：结束了的运行一直是 `review`。
+    #[serde(default)]
+    pub flow_follow_up: bool,
     /// `todo.dispatch` 和 `flow.start` 认 `origin_session`：会话里的 agent 可以替用户派发和开始运行
     /// （docs/spec/daemon.md § 22.9）。旧 daemon 没有这个字段，读作 false：它会忽略 `origin_session`、不做那层检查，
     /// 所以 CLI 在 agent 里看到 false 就不发请求。
@@ -696,8 +700,9 @@ mod tests {
         let mut value = serde_json::to_value(NodeCapabilities::default()).unwrap();
         value.as_object_mut().unwrap().remove("flow_routing");
         value.as_object_mut().unwrap().remove("flow_parallel");
+        value.as_object_mut().unwrap().remove("flow_follow_up");
         let mut caps: NodeCapabilities = serde_json::from_value(value).unwrap();
-        assert!(!caps.flow_routing && !caps.flow_parallel);
+        assert!(!caps.flow_routing && !caps.flow_parallel && !caps.flow_follow_up);
         caps.flow_parallel = true;
         let value = serde_json::to_value(&caps).unwrap();
         assert_eq!(value["flow_parallel"], true);

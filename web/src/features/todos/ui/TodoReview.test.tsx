@@ -1017,3 +1017,113 @@ describe('a flow delivery says what finished, what was concluded and what was ch
     expect(gitReads()).toBe(0)
   })
 })
+
+describe('a follow-up result after the flow ended', () => {
+  const RAN = 'c'.repeat(40)
+  const flow = builtinFlow({
+    id: 'custom',
+    name: 'Ship it',
+    body: [
+      { kind: 'agent', id: 'build', title: 'Build it', role: 'coder', prompt: 'Build' },
+      { kind: 'check', id: 'unit', name: 'test' },
+      { kind: 'agent', id: 'summary', title: 'Summarise', role: 'planner', prompt: 'Summarise' },
+    ],
+  })
+  // 缺省会话最后一次活动不晚于那条结果（`ts_ms` 3000）：节点记结果时这一轮的活动都已发生
+  const deliver = (o: { followUps?: boolean; session?: string; updated?: number } = {}) => {
+    const { followUps = true, session = SID, updated = 3000 } = o
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_follow_up: followUps } }))
+    useSessions.getState().upsertSummaries(N, [
+      summary({ id: SID, todo_id: 't1', worktree: worktree(), updated_at_ms: updated }),
+      summary({ id: 'sess_wrap', todo_id: 't1', worktree: worktree(), updated_at_ms: updated }),
+    ])
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      run: flowRun({ status: 'done', finished_ms: 500, flow_id: flow.id!, flow_name: flow.name }), flow, has_more: false,
+      execs: [
+        flowExec({ seq: 1, node: 'build', status: 'ok', session_id: SID }),
+        flowExec({ seq: 2, node: 'unit', status: 'ok', input_sha: RAN, outputs: { result: 'pass', output: 'ok' } }),
+        flowExec({ seq: 3, node: 'summary', status: 'ok', session_id: 'sess_wrap', outputs: { verdict: 'achieved', notes: 'Flow conclusion.' } }),
+      ],
+    })
+    rpc.handlers['todo.history'] = () => ({ events: [result(3, 'Fixed the leftover.', { run_id: 'r1', session_id: session }), finished(2)], has_more: false })
+  }
+
+  it('shows the result as the latest from that step’s session and points changes and rework at it; the checks say the code moved on', async () => {
+    deliver()
+    const user = userEvent.setup()
+    await mount({ id: 't1', sessions: [], runs: ['r1'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('Fixed the leftover.')
+    expect(screen.getByTestId('review-follow-up')).toHaveTextContent('“Build it” step’s session, after the flow ended')
+    expect(screen.queryByTestId('review-conclusion-step')).toBeNull()
+    expect(screen.getByTestId('review-flow-finished')).toBeInTheDocument()
+    expect(screen.queryByTestId('review-worked-since')).toBeNull()
+    // 会话在流程结束之后有过活动，但结论已经是之后的结果
+    await waitFor(() => expect(screen.getByTestId('review-check')).toHaveAttribute('data-state', 'changed'))
+    expect(screen.getByTestId('review-check')).toHaveTextContent('the branch is now on a different commit')
+    expect(rpc.calls.filter((c) => c.method === 'session.diff').every((c) => (c.params as { session_id: string }).session_id === SID)).toBe(true)
+    expect(screen.getByTestId('review-open-changes')).toHaveAttribute('href', expect.stringContaining(`/s/${SID}`))
+    await user.click(screen.getByTestId('review-rework'))
+    expect(screen.getByTestId('review-rework-target')).toHaveTextContent('session of the “Build it” step')
+    await user.type(screen.getByTestId('review-rework-input'), 'more')
+    await user.click(screen.getByTestId('review-rework-send'))
+    await waitFor(() => expect(rpc.calls.find((c) => c.method === 'session.send')?.params).toMatchObject({ session_id: SID }))
+    await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text).join()).toContain('The item goes back to in progress.'))
+  })
+
+  it('a deleted session leaves the text and no session to continue in', async () => {
+    deliver({ session: 'sess_gone' })
+    await mount({ id: 't1', sessions: [], runs: ['r1'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('Fixed the leftover.')
+    expect(screen.getByTestId('review-follow-up')).toHaveTextContent('a session of this run')
+    expect(screen.getByTestId('review-no-session')).toBeInTheDocument()
+    expect(screen.getByTestId('review-rework')).toBeDisabled()
+  })
+
+  it.each([
+    ['the node does not record follow-ups', { followUps: false }, ['r1']],
+    ['a newer run exists', {}, ['r1', 'r2']],
+  ])('rework keeps the flow wording when %s', async (_, options, runs) => {
+    deliver(options)
+    rpc.handlers['todo.history'] = () => ({ events: [finished(2)], has_more: false })
+    const user = userEvent.setup()
+    await mount({ id: 't1', sessions: [], runs: runs as never })
+    await screen.findByTestId('review-result')
+    await user.click(screen.getByTestId('review-rework'))
+    await user.type(screen.getByTestId('review-rework-input'), 'more')
+    await user.click(screen.getByTestId('review-rework-send'))
+    await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text).join()).toContain('Sent to that step’s session'))
+  })
+
+  it('on a node that records follow-ups, rework of the finished run uses the ordinary wording', async () => {
+    deliver()
+    rpc.handlers['todo.history'] = () => ({ events: [finished(2)], has_more: false })
+    const user = userEvent.setup()
+    await mount({ id: 't1', sessions: [], runs: ['r1'] })
+    await screen.findByTestId('review-result')
+    await user.click(screen.getByTestId('review-rework'))
+    await user.type(screen.getByTestId('review-rework-input'), 'more')
+    await user.click(screen.getByTestId('review-rework-send'))
+    await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text).join()).toContain('The item goes back to in progress.'))
+  })
+
+  it.each([
+    ['the node does not record follow-ups', { followUps: false }, ['r1']],
+    ['a newer run exists', {}, ['r1', 'r2']],
+  ])('says the session worked after the result when %s', async (_, options, runs) => {
+    deliver({ ...options, updated: 4000 })
+    await mount({ id: 't1', sessions: [], runs: runs as never })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('Fixed the leftover.')
+    const line = await screen.findByTestId('review-worked-since')
+    expect(line).toHaveTextContent('This is the latest recorded result.')
+    expect(within(line).getByTestId('history-session-link')).toBeInTheDocument()
+  })
+
+  it('a finished follow-up whose result is missing leaves the flow delivery and says the session worked since', async () => {
+    deliver({ updated: 4000 })
+    rpc.handlers['todo.history'] = () => ({ events: [finished(2)], has_more: false })
+    await mount({ id: 't1', sessions: [], runs: ['r1'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('Flow conclusion.')
+    expect(screen.queryByTestId('review-follow-up')).toBeNull()
+    expect(await screen.findByTestId('review-worked-since')).toHaveTextContent('This conclusion is from when the flow finished.')
+  })
+})

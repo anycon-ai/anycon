@@ -80,6 +80,7 @@ async fn resolver_stages_and_daemon_commits_with_audits_capacity_and_finish_noti
     assert_eq!(done.dispatches, 3);
     let merged = f.td.ctx.store.flow_exec_get(&run, e.seq).await.unwrap().unwrap();
     assert_eq!(merged.merge.unwrap().how, Some(FlowMergeHow::Agent));
+    super::assert_no_results(&f, &run).await;
     assert!(
         eventually(T, || async {
             notices

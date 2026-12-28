@@ -795,8 +795,12 @@ fn describe_event(e: &TodoEvent) -> (String, Vec<String>) {
                 (n, _) => vec![format!("rules: {n} given in the system prompt")],
             },
         ),
-        TodoEventData::Result { session_id, turn, text, truncated } => (
-            format!("report from session {session_id}, turn {turn}{}", if *truncated { " (cut at 4 KiB)" } else { "" }),
+        TodoEventData::Result { session_id, turn, text, truncated, run_id } => (
+            format!(
+                "report from session {session_id}, turn {turn}{}{}",
+                run_id.as_deref().map(|r| format!(", after flow run {} ended", short(r))).unwrap_or_default(),
+                if *truncated { " (cut at 4 KiB)" } else { "" }
+            ),
             if text.is_empty() {
                 vec!["(no text)".to_string()]
             } else {

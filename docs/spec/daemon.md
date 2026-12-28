@@ -1750,6 +1750,7 @@ Todo {
 - **`review` 看记录**：最近一轮正常结束还不够，这一轮的 `result` 必须已经在「经过」里（按会话和 turn 号查 `todo_events`）；不在（崩溃时来不及记）→ `waiting`，由人看一眼，不会补一条编的 `result`。
 - **`result` 先于 `review`**：一轮结束时它的 `result` 先「扣留」（计数），记进「经过」之后才放掉；扣留期间算 `working`。所以 `activity = review` 意味着这一轮的 `result` 已经在「经过」里，在 `review` 上立刻再派发也带得上它。记 `result` 是按项、持清单锁做的（先取走这一项排着的结果，逐条记下，再清扣留，再重新算）。
 - **通知是尽力而为，对错不靠它**：关联会话的状态真的变了（排队位置变了不算）、后台任务数在 0 和非 0 之间变化（1 → 2 这样的不算）、`result` 的扣留清掉、会话被删除、进程被摘掉（任务数被清零）时，daemon 重新算这一项的 `activity`，和上一次发出去的不同就发 `todo.changed`（带 `activity`）。漏发或多发一条都不影响对错，因为每次读都是现算的；daemon 启动时不用写什么（客户端连上会重新列清单），只用当前值把「上一次发出去的」填上，避免启动后重复通知。
+- **流程运行**：有运行的项另把最近一次运行算进去（§ 30.11）；运行的会话不在 `Todo.sessions` 里；运行 `done` 之后在它们里面做的工作按 § 30.11 的规则算：和上面不同，只看主线上的会话，也不看 `result` 在不在「经过」里。
 - **派到别的节点的项**（§ 27.4）：`activity` 还要把远程项最近一次知道的 `activity` 算进去（任何一边 `working` → `working`，否则任何一边 `waiting` → `waiting`，否则 `review`）；只有远程项、没有本机会话的项也有 `activity`。
 - **会话的情况不是修改**：它不写进 `state`、不动 `updated_ms`、不进审计，「经过」里也没有对应的条目。人在派发过的项上改 `state` 是一次普通的修改（`updated_ms` 照常变，审计记 `todo.update`），「经过」里记一条 `state`（§ 22.4）。
 - 通知（`turn_finished`）：关联会话的 `turn_finished` 通知照常发（§ 14），客户端把文案换成「<这一项的标题> 做完了，等你验收」并落在验收页（[web.md § 7](web.md#7-通知)）；不新增通知类别。
@@ -1764,7 +1765,7 @@ TodoEvent {
   ts_ms: timestamp
   kind:  dispatched | result | state | handed_back | taken_over | twin_decision | twin_question | handler | pr_event | state_usage
   // dispatched：{ session_id, agent, workspace_mode: local|worktree, no_push, by: { kind, device_id?, session_id? }, rules?: [规则 id], rules_skipped?: "unsupported" }   rules / rules_skipped 见 § 23.5
-  // result：    { session_id, turn, text, truncated }   这一轮结束时 agent 的最后一段话
+  // result：    { session_id, turn, text, truncated, run_id? }   这一轮结束时 agent 的最后一段话；`run_id` 有值表示是那次流程运行结束之后在它的会话里做的（§ 30.11）
   // state：     { from, to, by: { kind, device_id? } }   人改了状态（会话引起的变化是 activity，不在这里）
   // handed_back：{ reason, run_id? }
   // taken_over：{ by, node_id? }   `node_id` 有值表示接手发生在那个节点上（§ 27.4）
@@ -1779,8 +1780,9 @@ TodoEvent {
 
 - **dispatched**：每次成功的派发一条（`by` 是发起的调用方：`local` / `device`；会话里的 agent 替用户派发时，`by` 是开那一轮的人，另带 `session_id`，§ 22.9）。
 - **result**：关联会话每一轮结束（`turn_done`）时，daemon 取这一轮 agent 的最后一段文字——最后一个文字块（最后一段 `text_delta`，到 `text_done` 为止；中间的块和思考不算）——最多 4 KiB（按 UTF-8 字节，在码点边界截断，保留开头，`truncated = true`）。这一轮没有文字（只有工具调用）时记一条 `text` 为空的 result。`turn` 是会话里的 turn 号。时机和 § 14 的 `turn_finished` 一致：正常结束的一轮（`completed` / `max_turns` / `budget`）在结束时后台任务还在跑，就推迟到推迟的通知发出（agent 自己跑的那一轮结束，或任务都结束 15 秒后的兜底）的那一刻，一起记（用户又发了消息、进程被摘掉时，推迟的结果也在那一刻记，不丢）；agent 自己开的 turn 也各记一条；取消、出错的一轮没有「推迟」，结束时立即记，文字是到那时为止收到的。daemon 在两次记录之间重启会丢掉还没记的 `result`（它只在内存里）。
+- **运行的会话的 result**：有 `flow_run` 的会话，一轮**正常结束**（`completed` / `max_turns` / `budget`），这时它在运行的主线上（不是并行车道的会话，§ 30.11）、运行已经 `done`、而且是这一项最近的一次运行，就按上一条记一条（文字、截断、推迟和扣留都一样），另带 `run_id`；别的情况不记，也不扣留。出错、被取消、被打断的一轮不记：这样的结果会换掉给人验收的结论，而这一轮可能什么都没做出来（消息没到 agent 时文字是空的），运行原来的结论要留着。普通派发的会话照旧每一轮都记。运行自己开的轮都不符合：一步要等它的会话闲下来、那一轮结束才写结果，运行在所有步骤写完之后才 `done`。`cancelled` 的运行和不是最近一次的运行不记。判断在会话锁里读一次库；记之前在清单锁里复核它仍是这一项最近的、`done` 的运行（扣留期间开始了新的运行就丢掉；这一项被删掉时运行一起删，结果丢掉）。记之前还拿一次会话锁，所以这条事件的 `ts_ms` 不早于这一轮结束时最后一次会话活动（`updated_at_ms`）。这样的会话没有 `dispatched`，它的结果不进下一次派发的「Earlier work」。没有公布 `capabilities.flow_follow_up` 的节点不记。
 - **state**：这一项派发过（`sessions` 非空）之后，人每改一次 `state`（`todo.update`）记一条，`by` 是发起这次 `todo.update` 的调用方（`{ kind, device_id? }`）。会话引起的变化是算出来的 `activity`，不进「经过」；派发本身不改 `state`。
-- **state_usage**：周期项复制出来的一项，这一轮里 agent 读或写过模板的跨次状态（§ 26.11）时，紧跟在这一轮的 `result` 之后记一条；没有读写的轮次不记。只有次数，不含键和值。
+- **state_usage**：周期项复制出来的一项，这一轮里 agent 读或写过模板的跨次状态（§ 26.11）时，紧跟在这一轮的 `result` 之后记一条；没有读写的轮次不记。只有次数，不含键和值。次数按调用带的来源会话分开记在内存里，记 `result` 时这一项攒着的合起来记上；运行里的会话有一轮结束而不记 `result`（运行自己开的轮、车道会话、没正常结束的后续轮）时，丢掉它自己的和没带来源会话的，不让它们算到之后的某一轮上，别的会话记着的留着。这个会话还有没记下的结果时（推迟着，或还在队列里）不丢：推迟着的在这一轮结束时交出（时机同记结果的一轮：正常结束而后台任务还在跑就继续推迟），记下时带上这些次数。
 - 未知 `kind` 用 `Unknown` 接住，客户端忽略显示，不能因此解析失败。
 - 「经过」只追加：没有修改、删除一条的方法；删除这一项时一起删。已关闭的项按 `history_retention` 清理时一起清。
 - 「经过」的 `text` 是 agent 写的，按会话内容对待：不进日志、不进审计；客户端按不可信内容渲染。
@@ -4213,7 +4215,15 @@ End your final message with one fenced block in exactly this form, with the valu
 **清单项**：
 
 - `Todo` 多一个字段 `runs?: [run_id]`：这一项上开始过的运行，按先后，最多 20 个；旧 daemon 没有，按空读。运行派出的会话**不进** `Todo.sessions`，不占 20 次派发的上限（§ 22.2）。
-- `activity`（§ 22.3）把最近一次运行算进去：`running` 是 `working`（它的会话在等审批时是 `waiting`）；`waiting`、`paused` 是 `waiting`；`done` 是 `review`；`cancelled` 不算：取消是人做的决定，不用再提醒，只有一次已取消的运行、没有派发过会话的项没有 `activity`。运行按 `started_ms` 排先后，daemon 保证它在所有运行之间严格递增（在清单的锁里取 `max(现在, 已有的最大值 + 1)`），所以「最近一次」和 `flow.runs` 的翻页都没有并列。代价同 `updated_ms`（§ 21.3）：时钟往前跳过一大截之后，之后的运行都停在那个「未来」的值上逐个加 1，显示的开始时间不准，直到真实时间追上它。人改这一项的 `state` 时，只有运行、没有派发过会话的项也记 `state` 事件。这一项上还有普通派发的会话时，两边按 § 22.3 合并远程项的规则合起来。
+- `activity`（§ 22.3）把最近一次运行算进去：`running` 是 `working`（它的会话在等审批时是 `waiting`）；`waiting`、`paused` 是 `waiting`；`done` 看它的会话在运行结束之后的情况（下一条）；`cancelled` 不算：取消是人做的决定，不用再提醒，只有一次已取消的运行、没有派发过会话的项没有 `activity`。运行按 `started_ms` 排先后，daemon 保证它在所有运行之间严格递增（在清单的锁里取 `max(现在, 已有的最大值 + 1)`），所以「最近一次」和 `flow.runs` 的翻页都没有并列。代价同 `updated_ms`（§ 21.3）：时钟往前跳过一大截之后，之后的运行都停在那个「未来」的值上逐个加 1，显示的开始时间不准，直到真实时间追上它。人改这一项的 `state` 时，只有运行、没有派发过会话的项也记 `state` 事件。这一项上还有普通派发的会话时，两边按 § 22.3 合并远程项的规则合起来。
+- **主线的会话**：开它的那次执行没有车道号（`FlowExec.lane`）。并行车道的会话不算：它们的 worktree 合并之后就删了、用不了了（§ 30.21），运行 `done` 之后在里面发消息既不记 `result`，也不影响 `activity`。解决合并冲突的会话按它干活的地方算：合进运行自己的 worktree 的那一次是主线；嵌套的合并在上一层车道里干活，不算。
+- 最近一次运行 `done` 时，按主线上还存在的会话，依次看：
+  1. 有在等审批的 → `waiting`。
+  2. 有在排队、启动或运行的、后台任务数大于 0 的、或结果还扣留着的 → `working`。
+  3. 否则找运行结束之后（开始时间 `turns.started_ms` ≥ `finished_ms`）开始得最晚的那一轮。运行结束之后发进去、却没有开成任何一轮的消息（排队时 daemon 重启或被人取消）只在它的会话是 `error` / `interrupted` 时参与：按发进来的时间和那一轮一起比，算没有正常结束。会话停在别的状态时这条消息不算（人取消了排队中的消息，agent 什么都没做），由最近的那一轮决定。两样都没有 → `review`，不论这些会话停在什么状态（更早步骤的会话停在 `error` 不影响）。
+  4. 这一项有比它晚的普通派发（还存在的关联会话里最晚的 `created_ms`，连同派到别的节点的远程项）→ `review`：之后的派发盖过之前出错的后续轮，同 § 22.3 第 4 条只看最近派发的会话；这一项整体由派发的会话决定。比的是派发建立的时间（关联会话或远程项）和后续工作开始的时间：更早建立、后来接着做的派发盖不过出错的后续轮，后续轮进行期间建立的派发盖得过。
+  5. 否则由第 3 步找到的那一个决定：它是没开成轮的消息、会话是 `error` / `interrupted`、或这一轮没结束、没正常结束 → `waiting`；正常结束 → `review`，**不论它的 `result` 在不在「经过」里**：和普通会话不同，运行自己的交付还在，缺一条结果只是丢了一份报告（记之前崩溃、写库失败、在不记后续工作的旧版本上做的），否则升级之后这些项会全部变成 `waiting`。
+- 上面比较用的是墙钟时间：时钟往回跳过之后开的轮可能不被当作「结束之后」，这时停下来的项仍是 `review`（等审批、在跑照常算得出）。收尾时不能续接的 agent 进程收不掉（§ 30.15），人恢复时还可以选择不等它的后台任务（§ 30.8）：这样的运行 `done` 之后，只要那个进程还报告着后台任务，这一项就是 `working`。
 - 「经过」多四种事件，都不含会话内容：`flow_started { run_id, flow_id, flow_name, by }`、`flow_waiting { run_id, reason, node? }`（停在 `gate` 上时 `reason = "gate"`，暂停时是暂停的原因；`user`、带着 `resume_at_ms` 的 `usage_limit`、带着 `resume_at_ms` 的 `agent_unavailable`（§ 30.16）和这个版本不认识的取值（daemon 自己不产生）不记；`taken_over` 记，但不推送，见「通知」）、`flow_resumed { run_id, by }`（人恢复或放行 gate，限额到点自动恢复没有这个事件）、`flow_finished { run_id, outcome: done | cancelled, dispatches }`。`flow_name` 是用户内容，「经过」本来就按内容对待。
 - 关闭这一项（`done` / `dropped`）时有没结束的运行：先取消它（同 `flow.run_cancel`，记审计、发通知），再关闭。Twin 按周期项的 `auto_close` 关闭的路径也做同样的取消，只是兜底：Twin 本来就不处理有没结束的运行的项（见下）。
 - 删除这一项：没结束的运行先取消（同上），再把运行和执行记录在同一个事务里一起删。`history_retention` 的清理只删已关闭的项，它们的运行在关闭时已经取消，清理时一起删掉。会话不动，worktree 留着（见下）。今天的派发次数是从执行记录数出来的，删掉的项上的派发也就不算了。
@@ -4227,7 +4237,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - `session.sync_base` 和 `session.rewind` 对运行的会话一直是 `invalid`（`data.reason = "flow_run"`）：这个 worktree 的历史是运行按步骤记下的，不能从某一个会话里改写。`session.diff` 和 `session.git_status` 照常，看到的是 worktree 此刻的样子；验收看最后一个会话的 `session.diff`。`session.fork` 照常，分叉出去的会话在它自己的 worktree 里，不属于这次运行。
 - `session.archive` 和 `session.delete` 的 worktree 处置参数不起作用：worktree 归运行，不随某个会话处置。
 - PR 自动归档（`worktree.auto_archive_on_pr_close`）跳过运行的会话：worktree 归运行，会话也不由 PR 的状态决定。
-- 不记进这一项的 `result`（§ 22.4）：每一步的结果在执行记录的 `report` 和 `outputs` 里。
+- 运行自己开的轮不记进这一项的 `result`：每一步的结果在执行记录的 `report` 和 `outputs` 里。运行结束之后在它主线的会话里正常结束的轮记带 `run_id` 的 `result`（§ 22.4），`activity` 跟着这些会话走（上面）。
 
 **运行的 worktree**：`WorktreeInfo` 多一个 `run_id?`。运行没结束时 `workspace.remove_worktree` → `busy`（`data.reason = "flow_run"`）。运行没结束时，它用着的项目也不能改名、解除关联或移进回收站（`workspace.rename`、`workspace.unlink`、`workspace.trash`）→ `busy`（`data.reason = "flow_run"`）：worktree 和会话都在项目目录里。结束之后它留在原地，在节点设置里清理；运行里的会话仍然指着它（人可能还要接着用最后一个会话），所以删除时这些会话都算它的主人：有会话在跑 turn、在排队、有积压的消息或有 agent 进程 → `busy`；删掉之后记录标成 `removed`，不删记录，最后一个指着它的会话被删掉时一起删。运行记录被删之后同样。
 
@@ -4240,7 +4250,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 ### 30.12 RPC
 
-节点支持这一组时 `node.info.capabilities.flow = true`；旧 daemon 没有这个字段，客户端不显示流程的入口。支持流程的 daemon 公布此能力位。支持第 2 期（`choice`、`check`、`judge`、`gate` 的 `question` 形式、`flow.draft`、`flow.checks`）的 daemon 另公布 `capabilities.flow_routing = true`；没有它的节点上，客户端不提供这几样，也不提供编辑器。支持第 3 期（`parallel`、并行的 `map`、合并和 `merge_conflict` 的恢复）的 daemon 另公布 `capabilities.flow_parallel = true`（§ 30.21）。
+节点支持这一组时 `node.info.capabilities.flow = true`；旧 daemon 没有这个字段，客户端不显示流程的入口。支持流程的 daemon 公布此能力位。支持第 2 期（`choice`、`check`、`judge`、`gate` 的 `question` 形式、`flow.draft`、`flow.checks`）的 daemon 另公布 `capabilities.flow_routing = true`；没有它的节点上，客户端不提供这几样，也不提供编辑器。支持第 3 期（`parallel`、并行的 `map`、合并和 `merge_conflict` 的恢复）的 daemon 另公布 `capabilities.flow_parallel = true`（§ 30.21）。记录运行结束之后的工作、`activity` 跟着运行主线的会话走（§ 22.4、§ 30.11）的 daemon 另公布 `capabilities.flow_follow_up = true`。
 
 | 方法 | 方向 | 说明 |
 |---|---|---|

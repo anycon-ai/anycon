@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Questions with options, drafts (email, message, post, document), created tasks and saved templates that Codex writes in a reply are shown as cards instead of raw `:::` and `::` text. A draft has a button that copies only its text. Answer a question in the message box; its options are not buttons. A marker that Anycon does not know yet is folded, with its original text one click away.
 - File citations show the page, or the sheet and range, that they point to; review comments show their priority; draft pull requests are marked as drafts. A Codex review link (`codex://review`) opens the pull request it names.
 - The result of a to-do, in its history, on the review page, in the inbox and in results from other nodes, shows these markers the same way as the conversation.
+- Handing a to-do to an agent in a new worktree, and starting a flow from a to-do, now let you pick where the worktree starts ("Start from"). A line under it says what that starting point includes: a remote branch is used as the node last fetched it, without commits that exist only on the local branch; a local branch is used as it is now, with commits that have not been pushed. Uncommitted changes in the project directory are never carried over, and the dialog says so when there are any. Leaving the choice alone keeps the node's default.
+- The flow start form says when a role that is meant to differ from another one ends up with the same agent, or with the same kind of agent on another node. It does not stop you from starting.
 
 ### Changed
 

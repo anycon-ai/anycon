@@ -1,14 +1,15 @@
 import { Popover } from 'radix-ui'
 import { ChevronDown, Folder, GitBranch } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { SessionWorkspaceMode, WorkspaceBranchesResult } from '@/protocol'
+import type { SessionWorkspaceMode } from '@/protocol'
+import { BaseOptions } from '@/features/worktree/BaseOptions'
 import { branchNameProblem, branchPlaceholder } from '@/features/worktree/branch'
 import type { BranchesState } from '@/features/worktree/useBranches'
 import { cn } from '@/ui/cn'
 import { Input } from '@/ui/Field'
 import { Segmented, Spinner } from '@/ui/Misc'
 import { optionTrigger, TRUNCATE_LABEL } from './SettingsControls'
-import { Select, SelectGroup, SelectOption } from '@/ui/Select'
+import { Select, SelectOption } from '@/ui/Select'
 
 export interface WorkspacePickerProps {
   mode: SessionWorkspaceMode
@@ -151,35 +152,5 @@ export function WorkspacePicker({ mode, onModeChange, disabled, branches, base, 
         </p>
       ) : null}
     </div>
-  )
-}
-
-function BaseOptions({ branches }: { branches: BranchesState }) {
-  const { t } = useTranslation()
-  if (branches.state !== 'ready') return <SelectOption value="">{branches.state === 'loading' ? t('workspace.baseLoading') : t('workspace.baseDefault')}</SelectOption>
-  const b: WorkspaceBranchesResult = branches.branches
-  const listed = new Set([...b.local, ...b.remote])
-  return (
-    <>
-      {listed.has(b.default_base) ? null : <SelectOption value={b.default_base}>{b.default_base}</SelectOption>}
-      {b.local.length > 0 ? (
-        <SelectGroup label={t('workspace.localBranches')}>
-          {b.local.map((name) => (
-            <SelectOption key={`l:${name}`} value={name}>
-              {name}
-            </SelectOption>
-          ))}
-        </SelectGroup>
-      ) : null}
-      {b.remote.length > 0 ? (
-        <SelectGroup label={t('workspace.remoteBranches')}>
-          {b.remote.map((name) => (
-            <SelectOption key={`r:${name}`} value={name}>
-              {name}
-            </SelectOption>
-          ))}
-        </SelectGroup>
-      ) : null}
-    </>
   )
 }

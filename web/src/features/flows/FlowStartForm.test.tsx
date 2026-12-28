@@ -1,9 +1,12 @@
 import type { ComponentProps } from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { METHODS } from '@/protocol'
 import { builtinFlow, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
+import { mirroredAgent } from '@/test/fakeMirrorDaemon'
+import { chooseOption } from '@/test/select'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { FlowStartForm } from './FlowStartForm'
@@ -59,4 +62,49 @@ it('uses the singular form when the node has one session slot', async () => {
   rpc.handlers[METHODS.FLOW_CONFIG_GET] = () => ({ config: { max_sessions: 1 } })
   open()
   expect(await screen.findByText('This node gives flows 1 session slot, so fewer sessions will run at once.')).toBeVisible()
+})
+
+const pair = (roles: Record<string, { agent?: string; differ_from?: string; label?: string }>) => () => builtinFlow({ id: 'mine', roles, body: [], bounds: { max_dispatches: 2, max_parallel: 1 } })
+const roles = { build: { label: 'Build' }, review: { label: 'Review', differ_from: 'build' } }
+
+function agents(list: ReturnType<typeof mockAgent>[]) {
+  useNodes.setState((s) => ({ byId: { [N]: { ...s.byId[N]!, agents: list } } }))
+}
+
+it('says when a role that should differ falls back to the same agent, only under that role', async () => {
+  agents([mockAgent({ id: 'alpha', label: 'Alpha' })])
+  rpc.handlers[METHODS.FLOW_GET] = pair(roles)
+  open()
+  expect(await screen.findByTestId('flow-same-agent-review')).toHaveTextContent('“Review” and “Build” use the same agent, so “Review” is not an independent party.')
+  expect(screen.queryByTestId('flow-same-agent-build')).toBeNull()
+})
+
+it('follows the selection of either role', async () => {
+  const user = userEvent.setup()
+  agents([mockAgent({ id: 'alpha', label: 'Alpha' }), mockAgent({ id: 'beta', label: 'Beta' })])
+  rpc.handlers[METHODS.FLOW_GET] = pair(roles)
+  open()
+  const review = await screen.findByRole('combobox', { name: 'Review agent' })
+  expect(screen.queryByTestId('flow-same-agent-review')).toBeNull()
+  await chooseOption(user, review, 'alpha')
+  expect(screen.getByTestId('flow-same-agent-review')).toHaveAttribute('data-overlap', 'sameAgent')
+  await chooseOption(user, screen.getByRole('combobox', { name: 'Build agent' }), 'beta')
+  expect(screen.queryByTestId('flow-same-agent-review')).toBeNull()
+})
+
+it('names the same kind of agent on another node differently', async () => {
+  const local = mockAgent({ id: 'claude', label: 'Claude' })
+  const mirrored = mirroredAgent({ id: 'claude@m1' })
+  agents([local, mirrored])
+  rpc.handlers[METHODS.FLOW_GET] = pair({ build: { label: 'Build', agent: 'claude' }, review: { label: 'Review', agent: 'claude@m1', differ_from: 'build' } })
+  open()
+  expect(await screen.findByTestId('flow-same-agent-review')).toHaveTextContent('“Review” and “Build” use the same kind of agent on different nodes.')
+})
+
+it('says nothing for roles that need not differ', async () => {
+  agents([mockAgent({ id: 'alpha', label: 'Alpha' })])
+  rpc.handlers[METHODS.FLOW_GET] = pair({ build: { label: 'Build' }, review: { label: 'Review' } })
+  open()
+  await screen.findByRole('combobox', { name: 'Review agent' })
+  expect(screen.queryByTestId('flow-same-agent-review')).toBeNull()
 })

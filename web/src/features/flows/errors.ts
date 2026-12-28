@@ -19,6 +19,7 @@ export function flowError(cause: unknown, t: TFunction, pause?: string): string 
         return names?.length ? t('flows.missingChecks', { names: names.join(', ') }) : t('flows.undefined')
       }
       case 'not_configured': return t('flows.noJudge')
+      case 'bad_base': return t('git.errors.bad_base')
       case 'budget': return t(pause === 'judge' || cause.field === 'judge' ? 'flows.judgeBudget' : 'flows.budgetUsed')
       case 'too_many': return t('flows.tooMany')
       case 'paused': return t('flows.hold.node_paused')

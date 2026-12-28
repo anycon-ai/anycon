@@ -234,6 +234,8 @@
     "roleAgent": "{{role}} agent",
     "roleModel": "{{role}} model",
     "confirmPush": "I understand that {{agent}} can push and open pull requests as {{role}}.",
+    "sameAgent": "“{{role}}” and “{{other}}” use the same agent, so “{{role}}” is not an independent party.",
+    "sameAgentKind": "“{{role}}” and “{{other}}” use the same kind of agent on different nodes.",
     "worktreeRequired": "Choose a project that can create a worktree.",
     "start": "Start flow",
     "starting": "Starting flow…",
@@ -817,6 +819,17 @@
     "ok": "Got it"
   },
   "dispatch": {
+    "start": {
+      "label": "Start from",
+      "remote": "The agent starts from {{ref}} as the node last fetched it (it does not fetch first). Commits on the local branch {{current}} that have not been pushed are not included.",
+      "remoteOnly": "The agent starts from {{ref}} as the node last fetched it (it does not fetch first).",
+      "local": "The agent starts from the local branch {{ref}} as it is now, including commits that have not been pushed.",
+      "detached": "The project directory is not on a branch (detached HEAD). The agent starts from its current commit {{ref}}.",
+      "other": "The agent starts from {{ref}}.",
+      "loading": "Reading the branch list. If you send now, the node uses its default starting point.",
+      "failed": "Could not read the branch list. The node uses its default starting point.",
+      "dirty": "Uncommitted changes in the project directory are not carried over."
+    },
     "rules": {
       "title": "Rules given to the agent",
       "loading": "Reading the rules…",

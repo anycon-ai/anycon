@@ -2,7 +2,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { gitProject, mockAgent, nodeEntry, nodeInfo, project, summary, todoItem } from '@/test/factories'
+import { gitProject, mockAgent, nodeEntry, nodeInfo, project, summary, todoItem, workspaceBranches } from '@/test/factories'
 import { mirroredAgent } from '@/test/fakeMirrorDaemon'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { linkError } from '@/test/fakeTodoDaemon'
@@ -15,7 +15,7 @@ import { useTodos } from '../store'
 import { useTodoHistory } from '../history'
 import type { ViewTodo } from '../types'
 import { DispatchDialog } from './DispatchDialog'
-import { chooseOption } from '@/test/select'
+import { chooseOption, optionsOf } from '@/test/select'
 
 const N = 'n'.repeat(32)
 let rpc: FakeRpc
@@ -492,4 +492,214 @@ it('with nothing usable but listed mirror agents: lists them with the reason ins
   expect(screen.queryByTestId('dispatch-model')).toBeNull()
   await user.click(screen.getByTestId('dispatch-agent'))
   expect(screen.getByTestId('dispatch-agent-offline')).toHaveTextContent('The node hosting this agent is offline.')
+})
+
+describe('the starting point of a new worktree', () => {
+  const noteText = () => screen.getByTestId('dispatch-base-note').textContent
+  const open = (over: Partial<ViewTodo> = {}) => render(<DispatchDialog item={item({ project: 'proj', ...over })} open onOpenChange={vi.fn()} />)
+  const loaded = () => waitFor(() => expect(screen.getByTestId('dispatch-base')).toHaveAttribute('data-value', 'origin/main'))
+
+  beforeEach(() => {
+    rpc.handlers['workspace.branches'] = () => workspaceBranches()
+    setup([claude()])
+  })
+
+  it('defaults to the node’s base without sending one, and says local commits that are not pushed are left out', async () => {
+    const user = userEvent.setup()
+    open()
+    await loaded()
+    expect(noteText()).toBe('The agent starts from origin/main as the node last fetched it (it does not fetch first). Commits on the local branch main that have not been pushed are not included.')
+    expect(screen.queryByTestId('dispatch-base-dirty')).toBeNull()
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()).toHaveLength(1))
+    expect(dispatchCalls()[0]!.workspace).toEqual({ mode: 'worktree' })
+  })
+
+  it('sends a picked local branch and says it includes commits not pushed; picking the default again sends none', async () => {
+    const user = userEvent.setup()
+    open()
+    await loaded()
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'dev')
+    expect(noteText()).toBe('The agent starts from the local branch dev as it is now, including commits that have not been pushed.')
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'origin/main')
+    expect(screen.getByTestId('dispatch-base-note')).toHaveAttribute('data-kind', 'remote')
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'dev')
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()).toHaveLength(1))
+    expect(dispatchCalls()[0]!.workspace).toEqual({ mode: 'worktree', base: 'dev' })
+  })
+
+  it('a dirty project says uncommitted changes stay behind; working in the project directory shows neither the choice nor the lines', async () => {
+    const user = userEvent.setup()
+    setup([claude()], [gitProject('proj', { dirty: true })])
+    open()
+    await loaded()
+    expect(screen.getByTestId('dispatch-base-dirty')).toHaveTextContent('Uncommitted changes in the project directory are not carried over.')
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'dev')
+    await user.click(screen.getByTestId('dispatch-workspace-local'))
+    expect(screen.queryByTestId('dispatch-base')).toBeNull()
+    expect(screen.queryByTestId('dispatch-base-note')).toBeNull()
+    expect(screen.queryByTestId('dispatch-base-dirty')).toBeNull()
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()).toHaveLength(1))
+    expect(dispatchCalls()[0]!.workspace).toEqual({ mode: 'local' })
+  })
+
+  it('a detached HEAD names the commit it starts from', async () => {
+    rpc.handlers['workspace.branches'] = () => workspaceBranches({ current: undefined, default_base: 'a'.repeat(40) })
+    open()
+    await waitFor(() => expect(noteText()).toBe('The project directory is not on a branch (detached HEAD). The agent starts from its current commit aaaaaaaaaaaa.'))
+  })
+
+  it('a branch list that cannot be read says so and dispatch goes on with the default', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    rpc.handlers['workspace.branches'] = () => { throw rpcError('internal') }
+    open()
+    await waitFor(() => expect(noteText()).toBe('Could not read the branch list. The node uses its default starting point.'))
+    expect(screen.getByTestId('dispatch-base-note')).toHaveAttribute('data-kind', 'failed')
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()).toHaveLength(1))
+    expect(dispatchCalls()[0]!.workspace).toEqual({ mode: 'worktree' })
+  })
+
+  it('changing the project reads that project’s branches and drops the choice, also after switching back', async () => {
+    const user = userEvent.setup()
+    setup([claude()], [gitProject('proj'), gitProject('other')])
+    open()
+    await loaded()
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'dev')
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'other')
+    await loaded()
+    expect(rpc.calls.filter((c) => c.method === 'workspace.branches').at(-1)!.params).toEqual({ project: 'other' })
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'proj')
+    await loaded()
+  })
+
+  it('a retry after a lost reply keeps the base and the message id, also after reopening', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['todo.dispatch'] = () => { throw linkError('timeout') }
+    const onOpenChange = vi.fn()
+    const view = render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={onOpenChange} />)
+    await loaded()
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'dev')
+    await user.click(screen.getByTestId('dispatch-send'))
+    await screen.findByTestId('dispatch-error')
+    view.rerender(<DispatchDialog item={item({ project: 'proj' })} open={false} onOpenChange={onOpenChange} />)
+    view.rerender(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={onOpenChange} />)
+    await waitFor(() => expect(screen.getByTestId('dispatch-base')).toHaveAttribute('data-value', 'dev'))
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()).toHaveLength(2))
+    expect(dispatchCalls()[1]!.workspace).toEqual({ mode: 'worktree', base: 'dev' })
+    expect(dispatchCalls()[1]!.message_id).toBe(dispatchCalls()[0]!.message_id)
+    // 换了起点就是另一次派发
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'main')
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()).toHaveLength(3))
+    expect(dispatchCalls()[2]!.message_id).not.toBe(dispatchCalls()[0]!.message_id)
+  })
+
+  const note = () => screen.getByTestId('dispatch-base-note')
+  const branchCalls = () => rpc.calls.filter((c) => c.method === 'workspace.branches')
+  const send = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByTestId('dispatch-send'))
+    await waitFor(() => expect(dispatchCalls()).toHaveLength(1))
+    return dispatchCalls()[0]!.workspace
+  }
+
+  it('a default that is a local branch without an upstream is described as local and no base is sent', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['workspace.branches'] = () => workspaceBranches({ default_base: 'main', remote: [] })
+    open()
+    await waitFor(() => expect(note()).toHaveAttribute('data-kind', 'local'))
+    expect(noteText()).toBe('The agent starts from the local branch main as it is now, including commits that have not been pushed.')
+    expect(await send(user)).toEqual({ mode: 'worktree' })
+  })
+
+  it('a remote branch picked on a detached HEAD says nothing about a local branch', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['workspace.branches'] = () => workspaceBranches({ current: undefined, default_base: 'a'.repeat(40) })
+    open()
+    await waitFor(() => expect(note()).toHaveAttribute('data-kind', 'detached'))
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'origin/main')
+    expect(note()).toHaveAttribute('data-kind', 'remoteOnly')
+    expect(noteText()).toBe('The agent starts from origin/main as the node last fetched it (it does not fetch first).')
+  })
+
+  it('a default that is neither a local nor a remote branch is only named', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['workspace.branches'] = () => workspaceBranches({ default_base: 'v1.0' })
+    open()
+    await waitFor(() => expect(note()).toHaveAttribute('data-kind', 'other'))
+    expect(noteText()).toBe('The agent starts from v1.0.')
+    expect(await send(user)).toEqual({ mode: 'worktree' })
+  })
+
+  it('while the list is being read it says so and dispatch is allowed with the default', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['workspace.branches'] = () => new Promise(() => {})
+    open()
+    expect(note()).toHaveAttribute('data-kind', 'loading')
+    expect(noteText()).toBe('Reading the branch list. If you send now, the node uses its default starting point.')
+    expect(await send(user)).toEqual({ mode: 'worktree' })
+  })
+
+  it('reopening does not present the previous list while it is read again', async () => {
+    const onOpenChange = vi.fn()
+    const view = render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={onOpenChange} />)
+    await loaded()
+    rpc.handlers['workspace.branches'] = () => new Promise(() => {})
+    view.rerender(<DispatchDialog item={item({ project: 'proj' })} open={false} onOpenChange={onOpenChange} />)
+    view.rerender(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={onOpenChange} />)
+    expect(note()).toHaveAttribute('data-kind', 'loading')
+    expect(screen.getByTestId('dispatch-base')).toHaveAttribute('data-value', '')
+    expect(branchCalls()).toHaveLength(2)
+  })
+
+  it('a refused base reads the list again, keeps the choice, and a deleted branch is no longer listed once another is picked', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['todo.dispatch'] = () => { throw rpcError('invalid', undefined, 'bad_base') }
+    open()
+    await loaded()
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'dev')
+    rpc.handlers['workspace.branches'] = () => workspaceBranches({ local: ['main'] })
+    await user.click(screen.getByTestId('dispatch-send'))
+    expect(await screen.findByTestId('dispatch-error')).toHaveTextContent('That base does not exist in the repository.')
+    await waitFor(() => expect(branchCalls()).toHaveLength(2))
+    expect(screen.getByTestId('dispatch-base')).toHaveAttribute('data-value', 'dev')
+    await chooseOption(user, screen.getByTestId('dispatch-base'), 'origin/main')
+    expect((await optionsOf(user, screen.getByTestId('dispatch-base'))).map((o) => o.label)).toEqual(['main', 'origin/main'])
+  })
+
+  it('reads the project again on open, so a change made since is shown', async () => {
+    rpc.handlers['workspace.list'] = () => ({ root: '/w', projects: [gitProject('proj', { dirty: true })] })
+    open()
+    expect(await screen.findByTestId('dispatch-base-dirty')).toBeInTheDocument()
+    await loaded()
+    expect(rpc.calls.filter((c) => c.method === 'workspace.list')).toHaveLength(1)
+  })
+
+  it('does not read the project while the node is offline', () => {
+    useNodes.getState().patch(N, { conn: 'peer_offline' })
+    open()
+    expect(rpc.methods()).not.toContain('workspace.list')
+  })
+
+  it('ignores a late branch list of the previously chosen project', async () => {
+    const user = userEvent.setup()
+    setup([claude()], [gitProject('proj'), gitProject('other')])
+    let release = (): void => {}
+    const late = new Promise<void>((resolve) => { release = resolve })
+    rpc.handlers['workspace.branches'] = async (p) => {
+      if ((p as { project: string }).project === 'other') return workspaceBranches({ default_base: 'main', remote: [] })
+      await late
+      return workspaceBranches()
+    }
+    open()
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'other')
+    await waitFor(() => expect(note()).toHaveAttribute('data-kind', 'local'))
+    await act(async () => release())
+    expect(note()).toHaveAttribute('data-kind', 'local')
+    expect(screen.getByTestId('dispatch-base')).toHaveAttribute('data-value', 'main')
+  })
 })

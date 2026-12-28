@@ -230,6 +230,8 @@
     "roleAgent": "{{role}}的 agent",
     "roleModel": "{{role}}的模型",
     "confirmPush": "我知道 {{agent}} 担任「{{role}}」时可以推送和开 PR。",
+    "sameAgent": "「{{role}}」和「{{other}}」用的是同一个 agent，「{{role}}」不是独立的一方。",
+    "sameAgentKind": "「{{role}}」和「{{other}}」用的是不同节点上的同一种 agent。",
     "worktreeRequired": "请选择能创建 worktree 的项目。",
     "start": "开始流程",
     "starting": "正在开始流程…",
@@ -805,6 +807,17 @@
     "ok": "知道了"
   },
   "dispatch": {
+    "start": {
+      "label": "起点",
+      "remote": "agent 从节点上次 fetch 到的 {{ref}} 开始（开始前不会再 fetch）。本地分支 {{current}} 上没有 push 的提交不包含在内。",
+      "remoteOnly": "agent 从节点上次 fetch 到的 {{ref}} 开始（开始前不会再 fetch）。",
+      "local": "agent 从本地分支 {{ref}} 现在的状态开始，包括还没有 push 的提交。",
+      "detached": "项目目录现在不在任何分支上（detached HEAD），agent 从当前提交 {{ref}} 开始。",
+      "other": "agent 从 {{ref}} 开始。",
+      "loading": "正在读取分支列表。现在发出去，由节点用缺省的起点。",
+      "failed": "没读到分支列表，由节点用缺省的起点。",
+      "dirty": "项目目录里没提交的改动不会带过去。"
+    },
     "rules": {
       "title": "交给 agent 的规则",
       "loading": "正在读取规则…",

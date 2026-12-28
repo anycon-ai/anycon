@@ -848,7 +848,9 @@ pub async fn update(c: &Ctx, caller: &Caller, p: TodoUpdateParams) -> RpcResult<
     }
     new.updated_ms = next_updated_ms(now, old.updated_ms);
     // 关闭一项时它还有没结束的流程运行：先取消，再关闭（docs/spec/daemon.md § 30.11）
+    // 条件只看这一种改动：别的改动不取消运行。关闭的回执丢了、同一条改动重发时，这一项已经关闭，空操作照常成功。
     if !old.state.is_closed() && new.state.is_closed() {
+        crate::flows::runs::check_active_locked(c, &old.id, p.if_active_run.as_ref()).await?;
         crate::flows::runs::cancel_active_locked(c, caller, &old.id).await?;
     }
     let mut tx = c.store.pool().begin().await.map_err(StoreError::from).map_err(internal)?;
@@ -924,7 +926,7 @@ pub async fn get(c: &Ctx, p: TodoIdParams) -> RpcResult<Todo> {
 }
 
 /// `todo.delete`：物理删除。给了 `if_updated_ms`，而这一项现在的 `updated_ms` 不是它：什么都不删，`invalid`（`reason = "changed"`，
-/// `data.updated_ms` 是现在的值），不审计、不通知。检查和删除在同一把锁里，中间没有别的写入。
+/// `data.updated_ms` 是现在的值），不审计、不通知。`if_active_run` 不满足同样什么都不做。检查和删除在同一把锁里，中间没有别的写入。
 pub async fn delete(c: &Ctx, caller: &Caller, p: TodoDeleteParams) -> RpcResult<()> {
     let id = p.id.as_str();
     check_id(id)?;
@@ -943,6 +945,7 @@ pub async fn delete(c: &Ctx, caller: &Caller, p: TodoDeleteParams) -> RpcResult<
     if c.store.todo_get(id).await.map_err(internal)?.is_none() {
         return Err(not_found(id));
     }
+    crate::flows::runs::check_active_locked(c, id, p.if_active_run.as_ref()).await?;
     let run_sessions = crate::flows::runs::running_sessions_of_todo(c, id).await;
     crate::flows::runs::cancel_active_locked(c, caller, id).await?;
     if !c.store.todo_delete(id).await.map_err(internal)? {

@@ -1193,3 +1193,40 @@ describe('flow runs', () => {
     expect(daemons[SRC]!.todos.has('it')).toBe(true)
   })
 })
+
+describe('a flow run that starts during the move (nodes with todo_run_guard)', () => {
+  beforeEach(() => {
+    for (const id of [SRC, SAME]) {
+      const n = useNodes.getState().byId[id]!
+      useNodes.getState().patch(id, { info: { ...n.info!, capabilities: { ...n.info!.capabilities, todo_run_guard: true } } })
+    }
+  })
+
+  it('the source delete expects no unfinished run; when refused both copies stay and the result says why', async () => {
+    daemons[SRC]!.activeRuns.set('it', 'r1')
+    const base = itemOnSrc()
+    const r = await moveTodo(base, SAME)
+    expect(r).toMatchObject({ ok: false, stage: 'blocked', block: 'activeRun', copy: 'full' })
+    expect(deleteCalls(SRC)).toEqual([{ id: 'it', if_updated_ms: base.updated_ms, if_active_run: {} }])
+    expect(daemons[SRC]!.todos.has('it')).toBe(true)
+    expect(daemons[SRC]!.activeRuns.get('it')).toBe('r1')
+    expect(errorToasts().at(-1)!.text).toBe('This to-do\'s flow run has not finished. Wait for it to finish, or cancel the run, then move it. A copy is on garage; nothing was deleted here.')
+    expect(canDeleteCopy(entryOf())).toBe(true)
+  })
+
+  it('deleting the copy is refused while a run the browser does not know about is unfinished', async () => {
+    daemons[SRC]!.failNext('todo.delete', rpcError('internal'))
+    await moveTodo(itemOnSrc(), SAME)
+    const copyId = entryOf()!.targetId
+    daemons[SAME]!.activeRuns.set(copyId, 'r2')
+    expect(await removeCopy(SRC, 'it')).toEqual({ stage: 'blocked', block: 'activeRun' })
+    expect(deleteCalls(SAME)).toEqual([expect.objectContaining({ id: copyId, if_active_run: {} })])
+    expect(daemons[SAME]!.todos.has(copyId)).toBe(true)
+  })
+
+  it('restoring a closed state on the target expects no unfinished run', async () => {
+    await closeOnSource()
+    await moveTodo(itemOnSrc(), SAME)
+    expect(rpc.calls.find((c) => c.method === 'todo.update')!.params).toMatchObject({ state: 'done', if_active_run: {} })
+  })
+})

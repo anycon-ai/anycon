@@ -234,6 +234,15 @@ for (const impl of cryptoImpls) {
           if_updated_ms: b.updated_ms,
         })
         await node.todos.add({ id: b.id, title: 'again' })
+        assert.equal(await node.todos.delete(b.id, { ifActiveRun: {} }), undefined)
+        assert.deepEqual(paramsOf(env, 'todo.delete').at(-1), { id: b.id, if_active_run: {} })
+        await node.todos.add({ id: b.id, title: 'again' })
+        assert.equal(await node.todos.delete(b.id, { ifActiveRun: { runId: a.id } }), undefined)
+        assert.deepEqual(paramsOf(env, 'todo.delete').at(-1), {
+          id: b.id,
+          if_active_run: { run_id: a.id },
+        })
+        await node.todos.add({ id: b.id, title: 'again' })
         assert.equal(await node.todos.delete(b.id), undefined)
         assert.deepEqual(paramsOf(env, 'todo.delete').at(-1), { id: b.id })
         for (const p of [node.todos.update({ id: b.id, title: 'x' }), node.todos.delete(b.id)]) {

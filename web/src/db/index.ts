@@ -625,13 +625,28 @@ export async function pruneClosedCache(nodeId: string, seen: ReadonlySet<string>
   await Promise.all(ops)
 }
 
-/** 追加一条删除；这一项已有的失败记录和排在它们后面的记录一起丢掉（发不出去的记录不能留着、同时又把项藏起来）。 */
+/** 删除记录收着的改动：按 `seq` 排好；被取代的旧删除本身不收，只收它收着的。 */
+const keptBy = (records: readonly OutboxRecord[]): OutboxRecord[] =>
+  records
+    .flatMap((r) => (r.op.kind === 'delete' ? (r.dropped ?? []) : [r]))
+    .map((r) => {
+      const { claimed_at: _c, claimed_by: _b, ...rest } = r
+      return rest
+    })
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+
+/**
+ * 追加一条删除；这一项已有的失败记录和排在它们后面的记录从队列里拿掉（发不出去的记录不能留着、同时又把项藏起来），
+ * 收在这条删除里（`dropped`），删除没成时放回。
+ */
 export async function appendDelete(rec: OutboxRecord): Promise<number> {
   const tx = (await getDb()).transaction('todo_outbox', 'readwrite')
   const mine = (await tx.store.index('by_node').getAll(rec.node_id)).filter((r) => r.id === rec.id).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
   const firstFailed = mine.find((r) => r.state === 'failed')
-  if (firstFailed) for (const r of mine) if ((r.seq ?? 0) >= (firstFailed.seq ?? 0)) await tx.store.delete(r.seq!)
-  const seq = Number(await tx.store.add(rec))
+  const removed = firstFailed ? mine.filter((r) => (r.seq ?? 0) >= (firstFailed.seq ?? 0)) : []
+  for (const r of removed) await tx.store.delete(r.seq!)
+  const dropped = keptBy(removed)
+  const seq = Number(await tx.store.add(dropped.length > 0 ? { ...rec, dropped } : rec))
   await tx.done
   return seq
 }
@@ -682,8 +697,8 @@ export async function claimNextOutbox(nodeId: string, owner: string, now: number
 
 /**
  * 把一条记录标成失败（`f` 拿到库里现在的样子，返回标了失败的新样子；返回的不是 `failed` 就原样写回）。同一个事务里：这一项排在它后面的
- * 已经有一条删除时，失败的这条和夹在中间的记录一起丢掉，让删除能发出去（不能留着一条发不出去的失败记录挡在删除前面）。
- * 返回丢掉了几条记录（0 = 只是标了失败）。
+ * 已经有一条删除时，失败的这条和夹在中间的记录从队列里拿掉、收进那条删除（`dropped`），让删除能发出去（不能留着一条发不出去的失败记录挡在删除前面）。
+ * 返回拿掉了几条记录（0 = 只是标了失败）。
  */
 export async function failOutbox(seq: number, f: (stored: OutboxRecord) => OutboxRecord): Promise<number> {
   const tx = (await getDb()).transaction('todo_outbox', 'readwrite')
@@ -698,12 +713,15 @@ export async function failOutbox(seq: number, f: (stored: OutboxRecord) => Outbo
     const mine = (await tx.store.index('by_node').getAll(stored.node_id)).filter((r) => r.id === stored.id).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
     const del = mine.find((r) => (r.seq ?? 0) > seq && r.op.kind === 'delete')
     if (del) {
+      const removed: OutboxRecord[] = []
       for (const r of mine) {
         if ((r.seq ?? 0) >= seq && (r.seq ?? 0) < (del.seq ?? 0)) {
           await tx.store.delete(r.seq!)
+          removed.push(r.seq === seq ? next : r)
           dropped++
         }
       }
+      await tx.store.put({ ...del, dropped: keptBy([...(del.dropped ?? []), ...removed]) })
       await tx.done
       return dropped
     }
@@ -728,11 +746,30 @@ export async function patchOutbox(seq: number, f: (stored: OutboxRecord) => Outb
   return true
 }
 
-/** 丢掉这一项从 `fromSeq` 起（含）的全部待发改动，返回丢掉了几条。 */
+/**
+ * 节点拒绝了人正在等的一条关闭 / 删除：把它从队列里去掉。是删除时把它收着的改动放回原来的位置；后面又排了一条删除的话
+ * 交给那一条收着（放回去的失败记录会挡住它）。一个事务。
+ */
+export async function withdrawOutbox(seq: number): Promise<void> {
+  const tx = (await getDb()).transaction('todo_outbox', 'readwrite')
+  const stored = await tx.store.get(seq)
+  if (stored) {
+    await tx.store.delete(seq)
+    if (stored.dropped?.length) {
+      const later = (await tx.store.index('by_node').getAll(stored.node_id)).find((r) => r.id === stored.id && (r.seq ?? 0) > seq && r.op.kind === 'delete')
+      if (later) await tx.store.put({ ...later, dropped: keptBy([...stored.dropped, ...(later.dropped ?? [])]) })
+      else for (const r of stored.dropped) await tx.store.put(r)
+    }
+  }
+  await tx.done
+}
+
+/** 丢掉这一项从 `fromSeq` 起（含）的全部待发改动，返回丢掉了几条。丢掉的删除收着的、排在 `fromSeq` 之前的改动放回队列。 */
 export async function discardOutboxFrom(nodeId: string, id: string, fromSeq: number): Promise<number> {
   const tx = (await getDb()).transaction('todo_outbox', 'readwrite')
   const mine = (await tx.store.index('by_node').getAll(nodeId)).filter((r) => r.id === id && (r.seq ?? 0) >= fromSeq)
   for (const r of mine) await tx.store.delete(r.seq!)
+  for (const r of mine) for (const kept of r.dropped ?? []) if ((kept.seq ?? 0) < fromSeq) await tx.store.put(kept)
   await tx.done
   return mine.length
 }

@@ -24,9 +24,9 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { useNodes } from '@/stores/nodes'
 import { dirtyFields, draftKey, useDrafts } from './drafts'
 import { applyConfirmedDelete, applyConfirmedTodo } from './service'
-import { nodeSupportsTodo, useTodos } from './store'
+import { nodeSupportsTodo, runGuardParam, useTodos } from './store'
 import { hasActiveRun } from './runStop'
-import type { ViewTodo } from './types'
+import { isClosed, type ViewTodo } from './types'
 import { isHumanSource } from './source'
 import { newTodoId } from './validate'
 import i18n from '@/i18n'
@@ -202,6 +202,8 @@ const isLink = (e: unknown): boolean => e instanceof RpcCallError && e.kind !== 
 const isRpc = (e: unknown, code: string): boolean => e instanceof RpcCallError && e.kind === 'rpc' && e.code === code
 /** `todo.delete` 的 `if_updated_ms` 对不上。 */
 const isChanged = (e: unknown): boolean => isRpc(e, 'invalid') && (e as RpcCallError).reason === 'changed'
+/** `if_active_run` 不满足。 */
+const isRunActive = (e: unknown): boolean => isRpc(e, 'invalid') && (e as RpcCallError).reason === 'run_active'
 
 function fail(key: string, f: MoveFailure): MoveResult {
   const e = get(key)
@@ -382,7 +384,7 @@ async function step(key: string): Promise<MoveResult> {
     if (g) return fail(key, g)
     patch(key, { stage: 'restoring' })
     try {
-      const updated = await rpc().request<Todo>(targetNode, 'todo.update', { id: targetId, state: base.state })
+      const updated = await rpc().request<Todo>(targetNode, 'todo.update', { id: targetId, state: base.state, ...(isClosed(base.state) ? runGuardParam(targetNode) : {}) })
       patch(key, { copy: 'full', copyUpdatedMs: updated.updated_ms })
       await applyConfirmedTodo(targetNode, updated)
     } catch (err) {
@@ -416,7 +418,7 @@ async function step(key: string): Promise<MoveResult> {
   patch(key, { stage: 'deleting' })
   let sourceAlreadyGone = false
   try {
-    await rpc().request(sourceNode, 'todo.delete', { id: sourceId, if_updated_ms: base.updated_ms })
+    await rpc().request(sourceNode, 'todo.delete', { id: sourceId, if_updated_ms: base.updated_ms, ...runGuardParam(sourceNode) })
   } catch (err) {
     if (!(err instanceof RpcCallError)) throw err // 没料到的错误：交给外层按「可能已经生效」处理
     if (isRpc(err, 'not_found')) {
@@ -426,6 +428,9 @@ async function step(key: string): Promise<MoveResult> {
       const live = await readOn(sourceNode, sourceId)
       if (live !== 'gone' && live !== 'unreadable') await applyConfirmedTodo(sourceNode, live)
       return fail(key, { stage: 'changed', gone: false })
+    } else if (isRunActive(err)) {
+      // 移动途中开始了一次运行（开始运行不动 `updated_ms`）：和动手前就有运行一样，原节点的不删，两份都在
+      return fail(key, { stage: 'blocked', block: 'activeRun' })
     } else if (isLink(err)) {
       return fail(key, { stage: 'link', at: 'delete' })
     } else {
@@ -463,13 +468,14 @@ export async function removeCopy(node: string, id: string): Promise<CopyDeleteOu
       const source = await readOn(e0.sourceNode, e0.sourceId)
       if (source === 'gone') await applyConfirmedDelete(e0.sourceNode, e0.sourceId)
       if (source === 'gone' || source === 'unreadable') return refuse({ stage: 'sourceGone' })
-      // 目标上的那一份也可能已经开始跑流程了（开始运行不一定改 `updated_ms`，带条件的删除挡不住）
+      // 目标上的那一份也可能已经开始跑流程了（开始运行不一定改 `updated_ms`，`if_updated_ms` 挡不住；浏览器列表里没有的运行由删除请求的 `if_active_run` 挡）
       if (hasActiveRun({ node_id: e0.targetNode, id: e0.targetId })) return refuse({ stage: 'blocked', block: 'activeRun' })
       patch(key, { stage: 'removingCopy' })
       try {
-        await rpc().request(e0.targetNode, 'todo.delete', { id: e0.targetId, if_updated_ms: e0.copyUpdatedMs! })
+        await rpc().request(e0.targetNode, 'todo.delete', { id: e0.targetId, if_updated_ms: e0.copyUpdatedMs!, ...runGuardParam(e0.targetNode) })
       } catch (err) {
         if (isChanged(err)) return refuse({ stage: 'copyChanged' })
+        if (isRunActive(err)) return refuse({ stage: 'blocked', block: 'activeRun' })
         if (!isRpc(err, 'not_found')) {
           if (isLink(err)) patch(key, { copy: 'maybe', copyUpdatedMs: null })
           return refuse({ stage: 'failed', maybe: isLink(err) })

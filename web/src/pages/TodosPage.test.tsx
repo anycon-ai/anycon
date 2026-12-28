@@ -855,6 +855,21 @@ describe('closing an item whose flow run has not finished asks first', () => {
     expect(dialog()).toHaveTextContent('“first”')
   })
 
+  it('bulk: items the node refused and the person keeps open are ticked again', async () => {
+    const user = userEvent.setup()
+    await loadRunning([{ id: 'a', title: 'first', updated_ms: 30 }, { id: 'b', title: 'second', updated_ms: 20 }, { id: 'c', title: 'third', updated_ms: 10 }], [])
+    act(() => useNodes.getState().patch(A, { info: { capabilities: { todo: true, todo_run_guard: true } } as unknown as NodeInfo }))
+    daemon.activeRuns.set('a', 'r1')
+    daemon.activeRuns.set('b', 'r2')
+    await user.keyboard('jxjxjx')
+    await user.click(screen.getByTestId('todos-bulk-done'))
+    await flush()
+    expect(screen.getByTestId('todos-bulk')).toHaveTextContent('0')
+    await press('todo-run-stop-keep')
+    expect(['a', 'b', 'c'].map(state)).toEqual(['open', 'open', 'done'])
+    expect(screen.getByTestId('todos-bulk')).toHaveTextContent('2')
+  })
+
   it('bulk: items already in the target state are not counted as others', async () => {
     const user = userEvent.setup()
     await loadRunning([{ id: 'a', title: 'first' }], ['a'])

@@ -16,10 +16,10 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { Dialog } from '@/ui/Overlay'
 import { Chip } from '@/ui/Misc'
 import { ClampedBlock } from '@/ui/ClampedBlock'
-import { retryTodoOp, setTodoState } from '../actions'
-import { useHasActiveRun } from '../runStop'
+import { deleteConfirmed, retryTodoOp, setTodoState } from '../actions'
+import { activeRunId, useHasActiveRun } from '../runStop'
 import { changedElsewhere, dirtyFields, draftKey, useDrafts, type EditField, type EditValues } from '../drafts'
-import { deleteTodo, discardOp, updateTodo, type EditableFields } from '../service'
+import { discardOp, updateTodo, type EditableFields } from '../service'
 import { describeRepeatNowError, runRepeatNow, useOpenCopy } from '../repeatNow'
 import { useTodos } from '../store'
 import { isAgentSource, isHumanSource, isOtherSource } from '../source'
@@ -529,8 +529,8 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
             variant="danger"
             onClick={() => {
               setConfirmDelete(false)
-              useDrafts.getState().clear(key)
-              void deleteTodo(item.node_id, item.id).then((ok) => ok && onDeleted?.())
+              // 框里写明了删除会取消运行时，这次确认就是同意取消那一次
+              void deleteConfirmed(item, hasRun ? activeRunId(item) : undefined, { clearDraft: true, ...(onDeleted ? { onQueued: onDeleted } : {}) })
             }}
             data-testid="todo-delete-confirm"
           >

@@ -106,6 +106,13 @@ export const useTodos = create<TodosState>()((set) => ({
   setOutbox: (outbox) => set({ outbox, outboxLoaded: true }),
 }))
 
+/** 节点认 `if_active_run`。旧节点会忽略它，所以不带，界面照旧。 */
+export const nodeSupportsRunGuard = (nodeId: string): boolean => useNodes.getState().byId[nodeId]?.info?.capabilities.todo_run_guard === true
+
+/** 发给节点的 `if_active_run`：节点不认就什么都不带；`runId` 是人同意取消的那次运行，没问过是 `{}`（要求没有没结束的运行）。 */
+export const runGuardParam = (nodeId: string, runId?: string): { if_active_run?: { run_id?: string } } =>
+  nodeSupportsRunGuard(nodeId) ? { if_active_run: runId !== undefined ? { run_id: runId } : {} } : {}
+
 /** 节点支持清单（`node.info.capabilities.todo`）。旧 daemon 没有这个字段；还没拿到过 `node.info` 的节点按不支持算。 */
 export function nodeSupportsTodo(nodeId: string): boolean {
   return useNodes.getState().byId[nodeId]?.info?.capabilities.todo === true

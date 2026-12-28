@@ -53,6 +53,10 @@ pub struct NodeCapabilities {
     /// 所以 CLI 在 agent 里看到 false 就不发请求。
     #[serde(default)]
     pub dispatch_from_session: bool,
+    /// `todo.update`（关闭时）和 `todo.delete` 认 `if_active_run`（docs/spec/daemon.md § 30.11）。旧 daemon 没有这个字段，
+    /// 读作 false：它会忽略 `if_active_run`，照旧取消没结束的运行。
+    #[serde(default)]
+    pub todo_run_guard: bool,
     /// 支持 `agent.usage`：不开会话也能读各 agent 登录账号的用量窗口（docs/spec/daemon.md § 5.8）。
     /// 旧 daemon 没有这个字段，读作 false：用量只跟着会话的 `turn_done` 来。
     #[serde(default)]
@@ -701,8 +705,9 @@ mod tests {
         value.as_object_mut().unwrap().remove("flow_routing");
         value.as_object_mut().unwrap().remove("flow_parallel");
         value.as_object_mut().unwrap().remove("flow_follow_up");
+        value.as_object_mut().unwrap().remove("todo_run_guard");
         let mut caps: NodeCapabilities = serde_json::from_value(value).unwrap();
-        assert!(!caps.flow_routing && !caps.flow_parallel && !caps.flow_follow_up);
+        assert!(!caps.flow_routing && !caps.flow_parallel && !caps.flow_follow_up && !caps.todo_run_guard);
         caps.flow_parallel = true;
         let value = serde_json::to_value(&caps).unwrap();
         assert_eq!(value["flow_parallel"], true);

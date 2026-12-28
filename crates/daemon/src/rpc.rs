@@ -1299,6 +1299,7 @@ impl Rpc {
                 flow_parallel: true,
                 flow_follow_up: true,
                 dispatch_from_session: true,
+                todo_run_guard: true,
                 agent_usage: true,
                 flow_remote_check: true,
                 mirror_checks: true,

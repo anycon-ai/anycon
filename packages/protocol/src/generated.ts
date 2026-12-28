@@ -4866,6 +4866,11 @@ export interface NodeCapabilities {
    */
   todo_repeat_state?: boolean;
   /**
+   * `todo.update`（关闭时）和 `todo.delete` 认 `if_active_run`（docs/spec/daemon.md § 30.11）。旧 daemon 没有这个字段，
+   * 读作 false：它会忽略 `if_active_run`，照旧取消没结束的运行。
+   */
+  todo_run_guard?: boolean;
+  /**
    * 支持 Twin 的调度和 RPC。
    */
   twin?: boolean;
@@ -5829,7 +5834,8 @@ export interface RpcErrorData {
    */
   rewind_result?: SessionRewindResult | null;
   /**
-   * `reason = "run_active"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒），这一项上还没结束的那次运行的 id。
+   * `reason = "run_active"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒、`todo.update` / `todo.delete` 的
+   * `if_active_run` 不满足），这一项上还没结束的那次运行的 id。
    */
   run_id?: string | null;
   /**
@@ -6735,11 +6741,21 @@ export interface TodoCursor {
 }
 /**
  * `todo.delete`：`if_updated_ms` 给了、而这一项现在的 `updated_ms` 不是它，就拒绝（`invalid`，`data.reason = "changed"`，
- * `data.updated_ms` 是现在的值），什么都不删。
+ * `data.updated_ms` 是现在的值），什么都不删。`if_active_run` 见 [`TodoRunCondition`]；两个条件都给时先看 `if_updated_ms`。
  */
 export interface TodoDeleteParams {
   id: string;
+  if_active_run?: TodoRunCondition | null;
   if_updated_ms?: number | null;
+}
+/**
+ * 关闭 / 删除一项会先取消它没结束的流程运行；这个条件说调用方同意取消哪一次。整个条件缺省：不看，有就取消。
+ * 给了但没有 `run_id`（`{}`）：这一项不能有没结束的运行。给了 `run_id`：没结束的运行只能是它（没有没结束的运行也照常进行）。
+ * 不满足：`invalid`（`data.field = "if_active_run"`，`data.reason = "run_active"`，`data.run_id` 是没结束的那次），什么都不改。
+ * 节点支持时 `node.info.capabilities.todo_run_guard = true`；旧节点会忽略这个字段。
+ */
+export interface TodoRunCondition {
+  run_id?: string | null;
 }
 /**
  * `todo.dispatch`：从一项开一个会话，把会话和这一项关联。
@@ -6927,6 +6943,10 @@ export interface TodoUpdateParams {
   due_ms?: number | null;
   handler?: TodoHandler | null;
   id: string;
+  /**
+   * 这次改动把一项从没关闭改成关闭时，对它没结束的流程运行的条件（见 [`TodoRunCondition`]）；别的改动忽略它。
+   */
+  if_active_run?: TodoRunCondition | null;
   project?: string | null;
   /**
    * 设置或替换周期规则（规则变了就从现在起重新算下一次）；清掉用 `clear: ["repeat"]`。同 `todo.add`，只由人设置。

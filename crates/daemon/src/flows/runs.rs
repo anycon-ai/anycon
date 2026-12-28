@@ -155,6 +155,21 @@ pub(crate) fn retire_detached(c: &Ctx, sessions: Vec<(String, String)>) {
     }
 }
 
+/// 关闭 / 删除一项之前核对调用方给的条件（`if_active_run`，§ 30.11）：没给，或者没有没结束的运行，或者没结束的那次就是
+/// 条件里的 `run_id`，通过。调用方持清单锁，并且在同一次持锁里接着取消和写入：`flow.start` 写运行时也持这把锁，插不进来。
+pub(crate) async fn check_active_locked(c: &Ctx, todo_id: &str, cond: Option<&TodoRunCondition>) -> RpcResult<()> {
+    let Some(cond) = cond else { return Ok(()) };
+    let Some(active) = c.store.flow_run_active_for(todo_id).await.map_err(internal)? else { return Ok(()) };
+    if cond.run_id.as_deref() == Some(active.id.as_str()) {
+        return Ok(());
+    }
+    let mut e = invalid("if_active_run", "run_active", "this todo has a flow run that has not finished");
+    if let Some(d) = e.data.as_mut() {
+        d.run_id = Some(active.id);
+    }
+    Err(e)
+}
+
 /// 这一项上没结束的运行（有的话）先取消：关闭这一项之前用（§ 30.11）。调用方持清单锁。
 pub(crate) async fn cancel_active_locked(c: &Ctx, caller: &Caller, todo_id: &str) -> RpcResult<()> {
     if let Some(run) = c.store.flow_run_active_for(todo_id).await.map_err(internal)? {

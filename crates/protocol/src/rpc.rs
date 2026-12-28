@@ -71,7 +71,8 @@ pub struct RpcErrorData {
     /// 错误涉及的名字列表，例如 `flow.start` 所缺的检查命令名（§ 30.6）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
-    /// `reason = "run_active"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒），这一项上还没结束的那次运行的 id。
+    /// `reason = "run_active"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒、`todo.update` / `todo.delete` 的
+    /// `if_active_run` 不满足），这一项上还没结束的那次运行的 id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
 }

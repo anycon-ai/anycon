@@ -463,6 +463,7 @@ fn empty_update() -> TodoUpdateParams {
         reviewed: None,
         repeat: None,
         clear: Vec::new(),
+        if_active_run: None,
     }
 }
 

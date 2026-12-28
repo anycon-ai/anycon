@@ -182,9 +182,9 @@ export const METHODS = {
   TODO_GET: 'todo.get',
   /** params = TodoAddParams → Todo；按 `id` 幂等：已存在时原样返回已有的那一项 */
   TODO_ADD: 'todo.add',
-  /** params = TodoUpdateParams → Todo */
+  /** params = TodoUpdateParams → Todo；关闭时 `if_active_run` 不满足 → `invalid`（`reason = 'run_active'`，`data.run_id`） */
   TODO_UPDATE: 'todo.update',
-  /** params = TodoDeleteParams；`if_updated_ms` 对不上 → `invalid`（`reason = 'changed'`，`data.updated_ms`） */
+  /** params = TodoDeleteParams；`if_updated_ms` 对不上 → `invalid`（`reason = 'changed'`，`data.updated_ms`）；`if_active_run` 同 `todo.update` */
   TODO_DELETE: 'todo.delete',
   /** D→C notification，params = TodoChanged */
   TODO_CHANGED: 'todo.changed',

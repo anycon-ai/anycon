@@ -1,4 +1,4 @@
-import type { Todo, TodoRepeat, TodoState } from '@/protocol'
+import type { Todo, TodoRepeat, TodoRunCondition, TodoState } from '@/protocol'
 
 /** 这一步界面上有的四个状态（`waiting` / `review` 由别的客户端写，归在「处理中」里显示，spec/web.md § 4.12）。 */
 export const UI_STATES = ['open', 'working', 'done', 'dropped'] as const satisfies readonly TodoState[]
@@ -21,13 +21,19 @@ export interface UpdateFields {
 /** 离线期间留在本地的一条改动（spec/web.md § 4.12、daemon.md § 21.6）。 */
 export type OutboxOp =
   | { kind: 'add'; params: { title: string; body: string; handler?: 'me' | 'twin'; project?: string | null; due_ms?: number | null; repeat?: TodoRepeat | null } }
-  | { kind: 'update'; fields: UpdateFields }
-  | { kind: 'delete' }
+  /**
+   * `if_active_run`：关闭 / 删除时对没结束的流程运行的条件（daemon.md § 30.11），入队时定下：`{}` 没问过人，`{ run_id }` 人同意取消这一次。
+   * 发出时节点没有 `todo_run_guard` 就不带。旧版本存下的记录没有这个字段，照原样无条件发。
+   */
+  | { kind: 'update'; fields: UpdateFields; if_active_run?: TodoRunCondition }
+  | { kind: 'delete'; if_active_run?: TodoRunCondition }
 
 export interface OutboxError {
   code: string
   field?: string
   reason?: string
+  /** `reason = run_active`：节点说的那次没结束的运行。 */
+  run_id?: string
 }
 
 export interface OutboxRecord {
@@ -50,6 +56,11 @@ export interface OutboxRecord {
   /** 正在被某个实例发送：认领的时间和实例 id。没有 Web Locks 时靠它防止两个标签页同时发（租约，见 `service.ts`）。 */
   claimed_at?: number
   claimed_by?: string
+  /**
+   * 只在删除记录上：为了让删除发得出去而从队列里拿掉的改动（这一项的失败记录和排在它后面的）。
+   * 删除没成（节点拒绝、被人丢弃）时放回原来的位置；删除成了就随这条记录一起没了。
+   */
+  dropped?: OutboxRecord[]
 }
 
 /** 界面上用的一项：daemon 的 `Todo` 叠上本地还没同步的改动。 */

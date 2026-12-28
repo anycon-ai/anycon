@@ -14,6 +14,14 @@ const runningIn = (runs: ReturnType<typeof useFlowRuns.getState>['nodes'][string
 /** 按运行列表判断，不看 `activity`（普通会话也会让一项「处理中」）。节点离线时列表可能是旧的。 */
 export const hasActiveRun = (item: RunOwner): boolean => supportsFlow(item.node_id) && runningIn(useFlowRuns.getState().nodes[item.node_id], item.id)
 
+/** 这一项没结束的那次运行（列表可能旧，多于一条时取最晚开始的）：问人的同时记下它，之后的请求只同意取消这一次。 */
+export function activeRunId(item: RunOwner): string | undefined {
+  if (!supportsFlow(item.node_id)) return undefined
+  return Object.values(useFlowRuns.getState().nodes[item.node_id] ?? {})
+    .filter((run) => run.todo_id === item.id && isActiveRun(run))
+    .sort((a, b) => b.started_ms - a.started_ms)[0]?.id
+}
+
 export function useHasActiveRun(item: RunOwner | null): boolean {
   const supported = useNodes((s) => !!item && s.byId[item.node_id]?.info?.capabilities.flow === true)
   const running = useFlowRuns((s) => !!item && runningIn(s.nodes[item.node_id], item.id))
@@ -23,8 +31,8 @@ export function useHasActiveRun(item: RunOwner | null): boolean {
 export type RunStopRequest =
   | { kind: 'close'; title: string }
   | { kind: 'delete'; title: string }
-  /** `count`：带着没结束的运行的项数；`others`：其余的项数。 */
-  | { kind: 'bulk'; count: number; others: number }
+  /** `count`：带着没结束的运行的项数；`others`：其余的项数。`refused`：节点拒绝之后才问的，其余的项已经改完了。 */
+  | { kind: 'bulk'; count: number; others: number; refused?: boolean }
 /** `others`：只处理没有运行的那些（只有 `bulk` 给这个选项）。 */
 export type RunStopChoice = 'proceed' | 'others' | 'cancel'
 
@@ -56,8 +64,32 @@ export function askRunStop(request: RunStopRequest, itemId?: string): Promise<Ru
   })
 }
 
+let turn: Promise<unknown> = Promise.resolve()
+let epoch = 0
+
+/** 节点拒绝之后的问题：不是人刚点出来的，不顶掉正开着的框，排在它和之前的拒绝后面一个个问。 */
+export function askRunStopInTurn(request: RunStopRequest, itemId?: string): Promise<RunStopChoice> {
+  const asked = epoch
+  const next = turn.then(async () => {
+    while (useRunStop.getState().open && asked === epoch) {
+      await new Promise<void>((closed) => {
+        const stop = useRunStop.subscribe((s) => {
+          if (!s.open) {
+            stop()
+            closed()
+          }
+        })
+      })
+    }
+    return asked === epoch ? askRunStop(request, itemId) : 'cancel'
+  })
+  turn = next.catch(() => undefined)
+  return next
+}
+
 /** 退出登录 / 清本地数据：没答的问题按「取消」算，不让带着项标题的框留在登录页上、确认后还往原来的节点写。 */
 export function resetRunStop(): void {
+  epoch++
   answerRunStop('cancel')
   useRunStop.setState({ request: null, returnTo: { element: null } })
 }

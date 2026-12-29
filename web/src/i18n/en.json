@@ -316,7 +316,7 @@
     "runLoadFailed": "Could not load the flow run.",
     "runOffline": "Connect to the node to load the flow run.",
     "dispatches": "{{used}} of {{limit}} dispatches used",
-    "dispatchesShort": "{{used}}/{{limit}}",
+    "dispatchesShort": "{{used}}/{{limit}} dispatches",
     "runDeadline": "Deadline {{time}}",
     "autoResume": "Resumes automatically at {{time}}",
     "resumeShort": {

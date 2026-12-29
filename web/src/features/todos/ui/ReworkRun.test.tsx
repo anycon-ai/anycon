@@ -190,12 +190,13 @@ describe('the entry', () => {
     render(<Inbox />)
     await settle()
     expect(screen.queryByTestId('inbox-rework-run')).toBeNull()
-    expect(screen.getByTestId('inbox-rework')).toHaveTextContent('Needs more work…')
+    const label = flow_rework ? 'Ask in the session…' : 'Needs more work…'
+    expect(screen.getByTestId('inbox-rework')).toHaveTextContent(label)
     expect(screen.getByTestId('inbox-approve')).toBeEnabled()
     expect(screen.getByTestId('inbox-open-changes')).toBeInTheDocument()
     if (flow_rework) expect(screen.getByTestId('inbox-detail-rework-run')).toBeEnabled()
     else expect(screen.queryByTestId('inbox-detail-rework-run')).toBeNull()
-    expect(screen.getByTestId('inbox-detail-rework')).toHaveTextContent(flow_rework ? 'Ask in the session…' : 'Needs more work…')
+    expect(screen.getByTestId('inbox-detail-rework')).toHaveTextContent(label)
   })
 })
 

@@ -98,7 +98,7 @@ describe('TodoRow with an unfinished flow run', () => {
   const row = () => render(<TodoRow item={{ ...item(), id: 't1', project: 'proj' }} selected={false} multi={false} checked={false} {...handlers()} />)
   const put = (over: Parameters<typeof flowRun>[0]) => handleFlowRunChanged('n1', { run: flowRun({ dispatches: 3, ...over }) })
   const name = '3 of 74 dispatches used · Plan, build, review'
-  const shortName = '3/74 · Plan, build, review'
+  const shortName = '3/74 dispatches · Plan, build, review'
   const shown = () => screen.getByTestId('todo-flow').querySelector('[aria-hidden]')!.textContent
   beforeEach(() => {
     resetFlowRuns()
@@ -131,24 +131,31 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(line.querySelector('.sr-only')!.textContent).toBe(full)
   })
 
+  const today = new Date(2026, 11, 30, 9, 0)
+  const tomorrow = new Date(2026, 11, 31, 9, 0)
+  const nextYear = new Date(2027, 0, 2, 9, 0)
   it.each([
-    ['en', new Date(2026, 11, 29, 16, 0), 'Usage limit · resumes 4:00 PM'],
-    ['en', new Date(2026, 11, 30, 16, 0), 'Usage limit · resumes Dec 30 4:00 PM'],
-    ['en', new Date(2027, 0, 2, 16, 0), 'Usage limit · resumes Jan 2, 2027 4:00 PM'],
-    ['zh', new Date(2026, 11, 29, 16, 0), '用量限额 · 16:00 自动恢复'],
-    ['zh', new Date(2026, 11, 30, 16, 0), '用量限额 · 12/30 16:00 自动恢复'],
-    ['zh', new Date(2027, 0, 2, 16, 0), '用量限额 · 2027/1/2 16:00 自动恢复'],
-  ])('writes the resume time short (%s, %s)', async (lang, when, expected) => {
+    ['en', 'running', undefined, '12/74 dispatches · Plan, build, review'],
+    ['en', 'waiting', undefined, 'Waiting for an answer · 12/74 dispatches · Plan, build, review'],
+    ['en', 'paused', today, 'Usage limit · resumes 9:00 AM · 12/74 dispatches · Plan, build, review'],
+    ['en', 'paused', tomorrow, 'Usage limit · resumes Dec 31 9:00 AM · 12/74 dispatches · Plan, build, review'],
+    ['en', 'paused', nextYear, 'Usage limit · resumes Jan 2, 2027 9:00 AM · 12/74 dispatches · Plan, build, review'],
+    ['zh', 'running', undefined, '派发 12/74 · 规划、实现、审查'],
+    ['zh', 'waiting', undefined, '等你答复 · 派发 12/74 · 规划、实现、审查'],
+    ['zh', 'paused', today, '用量限额 · 09:00 自动恢复 · 派发 12/74 · 规划、实现、审查'],
+    ['zh', 'paused', tomorrow, '用量限额 · 12/31 09:00 自动恢复 · 派发 12/74 · 规划、实现、审查'],
+    ['zh', 'paused', nextYear, '用量限额 · 2027/1/2 09:00 自动恢复 · 派发 12/74 · 规划、实现、审查'],
+  ] as const)('labels the compact dispatch count (%s, %s, %s)', async (lang, status, when, expected) => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 11, 29, 9, 0))
+    vi.setSystemTime(new Date(2026, 11, 30, 8, 0))
     await i18next.changeLanguage(lang)
     try {
-      put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: when.getTime() } })
+      put({ status, dispatches: 12, pause: when ? { reason: 'usage_limit', resume_at_ms: when.getTime() } : undefined })
       row()
-      expect(shown()).toMatch(new RegExp(`^${expected} · 3/74 · `))
+      expect(shown()).toBe(expected)
       const line = screen.getByTestId('todo-flow')
       const full = line.getAttribute('title')
-      expect(full).toContain(i18next.t('flows.dispatches', { used: 3, limit: 74 }))
+      expect(full).toContain(lang === 'en' ? '12 of 74 dispatches used' : '已派发 12 / 74 次')
       expect(line.querySelector('.sr-only')!.textContent).toBe(full)
     } finally {
       await i18next.changeLanguage('en')

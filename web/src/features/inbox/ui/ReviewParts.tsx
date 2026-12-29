@@ -105,6 +105,7 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
   const delivery = useDelivery(item.todo, online)
+  const reworkRun = useReworkRun(item.todo, delivery, online)
   const { session, resolving } = delivery
   const busy = !!session && isSessionActive(session)
   return (
@@ -123,7 +124,7 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
         }}
         data-testid="inbox-rework"
       >
-        {t('todos.reviewPage.rework')}
+        {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
       </Button>
       {session ? (
         <Link to="/n/$node/s/$session" params={{ node: shortNodeId(item.nodeId, order), session: session.id }} search={{ view: 'changes' } as never} className={`inline-flex h-control-sm select-none items-center rounded-md border border-border-strong px-3 text-control-sm font-medium text-fg hover:bg-bg-hover ${small}`} data-testid="inbox-open-changes">

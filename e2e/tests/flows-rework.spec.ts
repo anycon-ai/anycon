@@ -175,12 +175,16 @@ test.describe.serial('返工交付', () => {
     await page.goto('/inbox')
     const row = reviewRow()
     await expect(row).toBeVisible(ready)
-    await expect(row.getByTestId('inbox-rework')).toHaveText(exactText('todos.reviewPage.rework'))
+    await expect(row.getByTestId('inbox-rework')).toHaveText(
+      exactText('todos.reviewPage.reworkInSession'),
+    )
     await expect(row.getByRole('button', { name: exactText('flows.rework.action') })).toHaveCount(0)
     await row.getByTestId('inbox-row-main').click()
     await expect(byId('inbox-detail-rework-run')).toBeEnabled(ready)
-    // 详情和摘要共享交付；读到以后再确认摘要没有返工入口。
-    await expect(row.getByTestId('inbox-rework')).toHaveText(exactText('todos.reviewPage.rework'))
+    // 详情和摘要共享交付；读到以后再确认发消息的文案一致，而且摘要没有返工入口。
+    await expect(row.getByTestId('inbox-rework')).toHaveText(
+      exactText('todos.reviewPage.reworkInSession'),
+    )
     await expect(row.getByRole('button', { name: exactText('flows.rework.action') })).toHaveCount(0)
     await expect(byId('inbox-detail-rework')).toHaveText(
       exactText('todos.reviewPage.reworkInSession'),

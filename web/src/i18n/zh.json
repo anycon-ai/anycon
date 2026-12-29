@@ -311,7 +311,7 @@
     "runLoadFailed": "无法读取流程运行。",
     "runOffline": "连接节点后可读取流程运行。",
     "dispatches": "已派发 {{used}} / {{limit}} 次",
-    "dispatchesShort": "{{used}}/{{limit}}",
+    "dispatchesShort": "派发 {{used}}/{{limit}}",
     "runDeadline": "截止于 {{time}}",
     "autoResume": "将于 {{time}} 自动恢复",
     "resumeShort": {

@@ -219,7 +219,7 @@ daemon                      hub                        新客户端
 
 ### 5.2 Workspace
 
-碰项目或临时会话目录的方法（这一节、§ 5.3、会话的 `create` / `send` / `git_status` 等）在目录所在的盘没有响应时返回 `busy`，`data.reason = "disk_not_responding"`；按名字找的项目在一个暂时不可用的根里时返回 `not_found`，`data.reason = "root_unavailable"`（[spec/daemon.md § 10.2](spec/daemon.md#102-盘掉线和无响应)）。
+碰项目或临时会话目录的方法（这一节、§ 5.3、会话的 `create` / `send` / `git_status` 等）在目录所在的盘没有响应时返回 `busy`，`data.reason = "disk_not_responding"`；按名字找的项目在一个暂时不可用的根里时返回 `not_found`，`data.reason = "root_unavailable"`；操作系统不让 daemon 读那个目录或文件时返回 `forbidden`，`data.reason = "permission_denied"`（[spec/daemon.md § 10.2](spec/daemon.md#102-盘掉线和无响应)）。
 
 | 方法 | 方向 | 说明 |
 |---|---|---|

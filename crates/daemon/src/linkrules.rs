@@ -131,8 +131,19 @@ fn deny_under_home() -> Vec<&'static str> {
     }
 }
 
-/// macOS 上第一次访问就会弹「隐私与安全性」授权的 home 下的目录；列 `~` 时不去探测它们里面有没有 `.git`。
-const TCC_UNDER_HOME: &[&str] = &["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Public"];
+/// macOS 上访问时要过「隐私与安全性」授权的 home 下的目录（云盘目录按 File Provider 授权）；从外面列到它们时不探测
+/// （[`LinkCtx::skips_probe`]）。
+const TCC_UNDER_HOME: &[&str] = &[
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Pictures",
+    "Movies",
+    "Music",
+    "Public",
+    "Library/CloudStorage",
+    "Library/Mobile Documents",
+];
 
 /// 路径参数的文本检查：非空、≤ 4096 字节、不含 NUL / 控制字符。
 pub fn check_path_text(raw: &str) -> RpcResult<()> {
@@ -539,7 +550,7 @@ pub struct LinkCtx {
     pub data_ids: Identities,
     /// 这台机器上的系统别名（`/var` → `/private/var`、firmlink …），词法比较前先换掉。
     pub aliases: PathAliases,
-    /// 列目录时不探测 `.git` 的目录（canonical）。
+    /// 从外面列到时不探测的目录（macOS 隐私授权；词法和 canonical 两种写法）。
     pub tcc: Vec<PathBuf>,
     /// 已关联的项目：名字 → 登记的路径。
     pub linked: Vec<(String, PathBuf)>,
@@ -848,7 +859,7 @@ impl LinkCtx {
             Ok(c) if self.roots.within(&c) => Ok(c),
             Ok(_) => Err(err(ErrorCode::Forbidden, OUTSIDE_ROOTS)),
             Err(e) => match e.kind() {
-                std::io::ErrorKind::PermissionDenied => Err(err(ErrorCode::Forbidden, permission_message())),
+                std::io::ErrorKind::PermissionDenied => Err(permission_error()),
                 _ => Err(err(ErrorCode::NotFound, NOT_A_DIRECTORY)),
             },
         }
@@ -872,22 +883,39 @@ impl LinkCtx {
         Ok(canon)
     }
 
-    /// 列目录时要不要跳过这个条目的 `.git` 探测（macOS 隐私授权目录和外接卷）。
-    pub fn skips_git_probe(&self, canon: &Path) -> bool {
-        self.tcc.iter().any(|t| t == canon) || canon.parent() == Some(Path::new("/Volumes"))
+    /// 列 `listed` 时要不要跳过条目 `canon` 的探测（能不能读、有没有 `.git`）：条目在一个隐私授权目录或外接卷里，
+    /// 而 `listed` 不在。这两种探测都要过 macOS 的隐私授权（`access(2)` 也是），授权没有答复时会卡住几十秒，
+    /// 拖垮整个列表。`listed` 自己就在里面时，列它已经过了同一个授权，照常探测。
+    pub fn skips_probe(&self, listed: &Path, canon: &Path) -> bool {
+        let enters = |zone: &Path| canon.starts_with(zone) && !listed.starts_with(zone);
+        self.tcc.iter().any(|zone| enters(zone)) || volume_of(canon).is_some_and(|volume| enters(&volume))
     }
 }
 
 /// `link` 里「不存在」和「不是目录」共用的消息（不让错误消息区分这两种）。
 pub const NOT_A_DIRECTORY: &str = "no such directory";
 
-/// 权限被拒（EACCES / EPERM）时的说明：macOS 的隐私授权要在那台机器上点一下。
-pub fn permission_message() -> &'static str {
-    concat!(
-        "permission denied; on macOS this is usually a privacy restriction: ",
-        "allow anycon in System Settings > Privacy & Security ",
-        "(Files and Folders, or Full Disk Access) on that machine",
-    )
+/// `/Volumes/<卷>/…` 所在的卷；不在 `/Volumes` 下面是 `None`。只看写法，不碰文件系统。
+fn volume_of(path: &Path) -> Option<PathBuf> {
+    let volumes = Path::new("/Volumes");
+    path.strip_prefix(volumes).ok()?.components().next().map(|name| volumes.join(name))
+}
+
+/// 权限被拒（EACCES / EPERM）：`forbidden`，`data.reason = "permission_denied"`，和「不在允许的范围里」的 `forbidden` 分开。
+/// macOS 的隐私授权要在那台机器上点一下。
+pub fn permission_error() -> RpcError {
+    let mut error = err(
+        ErrorCode::Forbidden,
+        concat!(
+            "permission denied; on macOS this is usually a privacy restriction: ",
+            "allow anycon in System Settings > Privacy & Security ",
+            "(Files and Folders, or Full Disk Access) on that machine",
+        ),
+    );
+    if let Some(data) = error.data.as_mut() {
+        data.reason = Some("permission_denied".into());
+    }
+    error
 }
 
 // 下面的测试用的是 unix 路径（`/h/.ssh`、`/etc`）；Windows 的规则在 `windows_tests`
@@ -988,6 +1016,23 @@ mod tests {
             linked: linked.iter().map(|(n, p)| (n.to_string(), PathBuf::from(p))).collect(),
             case_insensitive: false,
         }
+    }
+
+    #[test]
+    fn entries_behind_a_privacy_prompt_are_probed_only_from_inside_the_same_place() {
+        let c = ctx(&["/h", "/Volumes"], &[]);
+        let skips = |listed: &str, entry: &str| c.skips_probe(Path::new(listed), Path::new(entry));
+        for entry in
+            ["/h/Documents", "/h/Documents/repo", "/h/Library/CloudStorage/Drive", "/Volumes/USB", "/Volumes/USB/proj"]
+        {
+            assert!(skips("/h", entry), "{entry}");
+        }
+        assert!(skips("/Volumes", "/Volumes/USB"));
+        assert!(skips("/Volumes/USB", "/Volumes/Other/proj"), "another volume has its own prompt");
+        assert!(skips("/h/Documents", "/h/Desktop/repo"));
+        assert!(!skips("/h/Documents", "/h/Documents/repo"));
+        assert!(!skips("/Volumes/USB", "/Volumes/USB/proj"));
+        assert!(!skips("/h", "/h/code") && !skips("/h", "/h/DocumentsOld"));
     }
 
     #[test]

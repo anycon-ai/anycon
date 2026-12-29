@@ -43,7 +43,7 @@ use crate::diskgate::{DiskError, DiskEvent, DiskGate, DISK_OP_TIMEOUT};
 use crate::fsopen::OpenError;
 use crate::gitops;
 use crate::linkrules::{
-    check_path_text, deny_paths_with, expand_with_home, fold_path, lexical_clean, name_key, nfc, permission_message,
+    check_path_text, deny_paths_with, expand_with_home, fold_path, lexical_clean, name_key, nfc, permission_error,
     tcc_paths, DenyEntry, Identities, LinkCtx, LinkRoots, LinkedProblem, PathAliases,
 };
 use crate::mirror::serve::checks::Checks;
@@ -3350,9 +3350,7 @@ impl Workspace {
             OpenError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 err(ErrorCode::NotFound, format!("{rel} not found"))
             }
-            OpenError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                err(ErrorCode::Forbidden, permission_message())
-            }
+            OpenError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => permission_error(),
             OpenError::Io(e) => err(ErrorCode::Internal, e.to_string()),
         }
     }
@@ -4001,7 +3999,7 @@ fn path_string(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// 能不能进入并列出目录（[`crate::sys::can_read_dir`]：unix 上只看权限位，不打开目录）。
+/// 能不能进入并列出目录（[`crate::sys::can_read_dir`]：unix 上不打开目录，但 macOS 上照样要过隐私授权，可能卡住）。
 fn can_read_dir(p: &Path) -> bool {
     crate::sys::can_read_dir(p)
 }
@@ -4021,7 +4019,7 @@ fn browse_blocking(ctx: &LinkCtx, target: PathBuf, show_hidden: bool) -> RpcResu
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
     let rd = std::fs::read_dir(&target).map_err(|e| match e.kind() {
         // EACCES / EPERM：macOS 的「文件与文件夹」隐私授权还没给 anycon（弹窗在那台机器的屏幕上）
-        std::io::ErrorKind::PermissionDenied => err(ErrorCode::Forbidden, permission_message()),
+        std::io::ErrorKind::PermissionDenied => permission_error(),
         _ => err(ErrorCode::NotFound, "cannot read the directory"),
     })?;
     for e in rd.flatten() {
@@ -4045,7 +4043,9 @@ fn browse_blocking(ctx: &LinkCtx, target: PathBuf, show_hidden: bool) -> RpcResu
             continue;
         }
         let Ok(canon) = crate::sys::canonicalize(&p) else { continue };
-        if !ctx.roots.within(&canon) || !can_read_dir(&canon) {
+        // 要过隐私授权的条目不探测，照样列出来：能不能读，进到里面时才知道
+        let probe = !ctx.skips_probe(&target, &canon);
+        if !ctx.roots.within(&canon) || (probe && !can_read_dir(&canon)) {
             continue;
         }
         if entries.len() >= BROWSE_MAX_ENTRIES {
@@ -4056,8 +4056,7 @@ fn browse_blocking(ctx: &LinkCtx, target: PathBuf, show_hidden: bool) -> RpcResu
         let (linkable, blocked) = link_state(ctx, &canon, project.is_some());
         entries.push(BrowseEntry {
             name,
-            // `~/Documents` 之类里面有没有 `.git` 不探测：stat 里面的条目就会触发 macOS 的隐私授权
-            git: !ctx.skips_git_probe(&canon) && canon.join(".git").exists(),
+            git: probe && canon.join(".git").exists(),
             project,
             linkable,
             blocked,
@@ -6032,7 +6031,7 @@ mod tests {
     /// 列出 `~` 时不探测 `~/Documents` 之类里面有没有 `.git`（stat 里面的条目会触发 macOS 的隐私授权弹窗）；
     /// 别处照常探测。观察得到的只有结果：这些目录里明明有 `.git`，`git` 标记却是 false。
     #[tokio::test]
-    async fn listing_home_does_not_probe_git_inside_the_privacy_protected_directories() {
+    async fn listing_home_does_not_probe_the_privacy_protected_directories() {
         let f = link_fixture("[\"~\"]").await;
         for d in ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Public", "code"] {
             std::fs::create_dir_all(f.home.join(d).join(".git")).unwrap();
@@ -6047,10 +6046,52 @@ mod tests {
         std::fs::create_dir_all(f.home.join("Documents/repo/.git")).unwrap();
         let r = f.ws.browse(Some("~/Documents"), false).await.unwrap();
         assert!(r.entries.iter().find(|e| e.name == "repo").unwrap().git);
-        // /Volumes 下的卷同理（纯函数判断，机器上不一定有 /Volumes）
-        assert!(f.ws.link_ctx_lenient().skips_git_probe(Path::new("/Volumes/USB")));
-        assert!(!f.ws.link_ctx_lenient().skips_git_probe(Path::new("/Volumes/USB/proj")));
-        assert!(!f.ws.link_ctx_lenient().skips_git_probe(&f.home.join("code")));
+    }
+
+    /// 能不能读也不探测：`access(2)` 和打开目录一样要过隐私授权。用权限位代替授权被拒，看得出有没有探测过。
+    #[tokio::test]
+    async fn an_unreadable_privacy_protected_directory_is_listed_and_explained_when_opened() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid 没有前置条件。
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root 能读一切
+        }
+        let f = link_fixture("[\"~\"]").await;
+        let cloud = f.home.join("Library/CloudStorage/Drive");
+        let (documents, plain) = (f.home.join("Documents"), f.home.join("plain"));
+        for dir in [&cloud, &documents, &plain] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // 从 `~` 经符号链接指进授权目录里面的条目同理
+        std::fs::create_dir(documents.join("repo")).unwrap();
+        std::os::unix::fs::symlink(documents.join("repo"), f.home.join("repo-link")).unwrap();
+        std::os::unix::fs::symlink(&cloud, f.home.join("Drive")).unwrap();
+        let locked = [documents.join("repo"), cloud.clone(), plain.clone()];
+        let set_mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        locked.iter().for_each(|path| set_mode(path, 0o000));
+        let home = f.ws.browse(None, false).await;
+        let inside = f.ws.browse(Some("~/Documents"), false).await;
+        set_mode(&documents, 0o000);
+        let home_with_locked_documents = f.ws.browse(None, false).await;
+        let opened = f.ws.browse(Some("~/Documents"), false).await;
+        set_mode(&documents, 0o755);
+        locked.iter().for_each(|path| set_mode(path, 0o755));
+
+        let names = |r: RpcResult<WorkspaceBrowseResult>| -> Vec<String> {
+            r.unwrap().entries.into_iter().map(|e| e.name).collect()
+        };
+        let home = names(home);
+        for name in ["Documents", "Drive", "repo-link"] {
+            assert!(home.contains(&name.to_string()), "{name} is listed without being probed: {home:?}");
+        }
+        assert!(!home.contains(&"plain".to_string()), "other unreadable directories stay hidden: {home:?}");
+        assert!(names(inside).is_empty(), "inside the directory its entries are probed as usual");
+        assert!(names(home_with_locked_documents).contains(&"Documents".to_string()));
+        let error = opened.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("permission_denied"));
     }
 
     #[tokio::test]
@@ -8041,7 +8082,7 @@ mod tests {
         f.ws.link("~/work/proj-a", Some("healthy")).await.unwrap();
         let before = f.ws.link_ctx_lenient_async().await;
         assert!(before.lexical_block(&secret).is_some());
-        assert!(before.skips_git_probe(&media));
+        assert!(before.skips_probe(&f.home, &media));
         // 即使另有显式关联范围，无法复核的拒绝项也不能放行。
         let roots = serde_json::to_string(&[&f.home, &secret]).unwrap();
         crate::config::set_value(&f.paths, "workspace.link_roots", &roots).unwrap();
@@ -8061,12 +8102,12 @@ mod tests {
             assert!(context.lexical_block(path).is_some());
         }
         for path in [&movies, &media] {
-            assert!(context.skips_git_probe(path));
+            assert!(context.skips_probe(&f.home, path));
         }
         *f.ws.test_rule_lookups.lock().unwrap() = Some(Vec::new());
         let sync = f.ws.link_ctx_lenient();
         assert!(sync.lexical_block(&docker).is_some() && sync.lexical_block(&secret).is_some());
-        assert!(sync.skips_git_probe(&movies) && sync.skips_git_probe(&media));
+        assert!(sync.skips_probe(&f.home, &movies) && sync.skips_probe(&f.home, &media));
         let touched = f.ws.test_rule_lookups.lock().unwrap().take().unwrap();
         assert!(!touched.contains(&docker) && !touched.contains(&movies), "{touched:?}");
     }

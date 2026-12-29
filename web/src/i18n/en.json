@@ -3899,7 +3899,7 @@
       "invalid_settings": "The agent does not accept those options.",
       "agent_unavailable": "The agent is not available on the node.",
       "node_busy": "The node is at its session limit. Try again shortly.",
-      "busy": "The agent is busy with a turn. Try again when it finishes.",
+      "busy": "Something else is in progress on the node. Try again when it finishes.",
       "already_resolved": "That request was already answered.",
       "exists": "That name already exists.",
       "not_found": "Not found.",
@@ -3907,6 +3907,10 @@
       "unsupported": "This agent does not support that.",
       "protocol_mismatch": "The node uses an incompatible protocol version.",
       "internal": "Something went wrong on the node."
+    },
+    "reason": {
+      "disk_not_responding": "A folder on the node is not responding. Check the disk it is on. If the node is a Mac, the system’s privacy check may also be waiting for an answer: look for a prompt on that machine.",
+      "permission_denied": "The system does not let anycon read this location. If the node is a Mac, allow anycon in System Settings > Privacy & Security on that machine (Files and Folders, or Full Disk Access)."
     },
     "api": {
       "unauthorized": "Please sign in again.",

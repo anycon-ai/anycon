@@ -322,8 +322,8 @@ pub fn disk_free(p: &Path) -> Option<u64> {
     }
 }
 
-/// 当前用户能不能进入并列出目录 `p`。unix 用 `access(2)`，只看权限位、不打开目录（打开 `~/Documents` 之类会在 macOS 上
-/// 触发隐私授权弹窗）；Windows 没有这类弹窗，直接试着列一次。
+/// 当前用户能不能进入并列出目录 `p`。unix 用 `access(2)`，不打开目录。macOS 上 `access` 对 `~/Documents`、外接卷之类
+/// 同样要过隐私授权，授权没有答复时会卡住几十秒，调用方要自己避开（`LinkCtx::skips_probe`）。Windows 直接试着列一次。
 pub fn can_read_dir(p: &Path) -> bool {
     #[cfg(unix)]
     {

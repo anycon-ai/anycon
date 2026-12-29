@@ -486,6 +486,8 @@ pub struct Loaded {
     pub lanes: Vec<super::run_store::LaneRow>,
     /// 开始时清单项的标题和正文；升级前开始的运行没有。读法见 [`Loaded::goal_text`]。
     pub goal: Option<FlowGoal>,
+    /// 返工运行里人写的要改什么；总目标去到的每个地方它都跟着。
+    pub rework_note: Option<String>,
 }
 
 impl Loaded {
@@ -544,7 +546,8 @@ pub async fn load(c: &Ctx, run_id: &str) -> Result<Load, StoreError> {
     };
     let lanes = c.store.flow_lanes(run_id).await?;
     let goal = c.store.flow_run_goal(run_id).await?;
-    Ok(Load::Run(Box::new(Loaded { run, flow, overrides, execs, base_sha: base.base_sha, lanes, goal })))
+    let rework_note = if run.rework.is_some() { c.store.flow_run_rework_note(run_id).await? } else { None };
+    Ok(Load::Run(Box::new(Loaded { run, flow, overrides, execs, base_sha: base.base_sha, lanes, goal, rework_note })))
 }
 
 // ---------------------------------------------------------------- 定义里的 agent 步骤
@@ -840,7 +843,9 @@ fn remote_job(l: &Loaded, exec: &FlowExec, fresh: bool) -> Option<super::remote:
         project: target.project.clone(),
         local_project: run.project.clone(),
         name: name.clone(),
-        base_sha: l.base_sha.clone(),
+        // 返工运行的起点提交（较早那次的交付）没有推送过，C 上多半没有，会一直回 `base_missing`；
+        // 从整件工作开始时的提交算起，bundle 就带上了那之后的全部提交
+        base_sha: run.rework.as_ref().map_or_else(|| l.base_sha.clone(), |r| r.origin_sha.clone()),
         input_sha: exec.input_sha.clone()?,
         check_id: engine::check_id_gen(&run.id, exec.seq, exec.attempt, generation),
         fresh,
@@ -1975,7 +1980,7 @@ async fn start_step_in_lane(
                 start_sha: "",
             });
             let (title, body) = l.goal_text(&todo);
-            let req = super::judge::request(question, values, title, body, item, &inputs);
+            let req = super::judge::request(question, values, title, body, l.rework_note.as_deref(), item, &inputs);
             job = Some(Box::pin(super::judge::call(permit, req, values.clone())));
             FlowExecKind::Judge
         }
@@ -2329,6 +2334,7 @@ async fn create_inner(c: &Arc<Ctx>, l: &Loaded, execs: &[FlowExec], exec: &FlowE
             prompt: def.prompt,
             goal_title,
             goal_body,
+            rework_note: l.rework_note.as_deref(),
             item: item.as_ref().map(|i| ItemContext {
                 index: i.index,
                 count: i.count,

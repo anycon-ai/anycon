@@ -40,6 +40,20 @@ export function selectDelivery({ hasRuns, supportsFlow, history }: { hasRuns: bo
   return { kind: 'ordinary' }
 }
 
+/**
+ * 交付的是不是最近一次没有取消的运行（daemon 按它算 `activity`、记后续轮的 `result`，daemon.md § 30.11）。它之后的每一次都要能确认是取消了的：
+ * 「经过」里有它的 `flow_finished { cancelled }`；或者结论是一条后续 `result`、而它在那之后没有新开过（节点记那条结果时它只可能是取消了的）。
+ */
+export function isLatestUncancelled(runs: readonly string[], runId: string, events: readonly TodoEvent[], followUp?: FollowUpResult): boolean {
+  const at = runs.indexOf(runId)
+  if (at < 0) return false
+  return runs.slice(at + 1).every(
+    (id) =>
+      events.some((e) => e.kind === 'flow_finished' && e.run_id === id && e.outcome === 'cancelled') ||
+      (!!followUp && !events.some((e) => e.kind === 'flow_started' && e.run_id === id && e.seq > followUp.seq)),
+  )
+}
+
 export interface Conclusion {
   ts_ms: number
   text?: string
@@ -61,7 +75,7 @@ export interface DeliveryState {
   workedSince: boolean
   /** 流程交付，但结论是运行结束之后某个会话里最近一次的结果。 */
   followUp: boolean
-  /** 现在发给交付会话的话做完会记成新的结果、这一项回到处理中：节点支持（`flow_follow_up`），而且交付的是最近一次运行。 */
+  /** 现在发给交付会话的话做完会记成新的结果、这一项回到处理中：节点支持（`flow_follow_up`），而且交付的是最近一次没有取消的运行。 */
   followUpRecorded: boolean
   detail?: FlowRunGetResult
   /** 流程交付里最后一条不在车道里、有会话的执行。 */
@@ -175,7 +189,7 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
     stepActive,
     workedSince,
     followUp: status === 'flow' && !!followUp,
-    followUpRecorded: status === 'flow' && supportsFollowUp && item.runs?.at(-1) === runId,
+    followUpRecorded: status === 'flow' && supportsFollowUp && !!runId && isLatestUncancelled(item.runs ?? [], runId, history.events, followUp),
     detail,
     finalExec,
     sessionExec,

@@ -188,7 +188,7 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
         // `flow_name` 是用户写的内容：只当文字放进 React 节点，不经过 HTML
         return (
           <li key={e.seq} data-testid="history-row" data-kind="flow_started">
-            <HistoryCard icon={Play} tone="accent" time={when(e.ts_ms)} title={t('todos.history.flow.started', { name: cleanHintText(e.flow_name, 200) })} />
+            <HistoryCard icon={Play} tone="accent" time={when(e.ts_ms)} title={t(e.rework_of ? 'todos.history.flow.reworkStarted' : 'todos.history.flow.started', { name: cleanHintText(e.flow_name, 200) })} />
           </li>
         )
       case 'flow_waiting': {

@@ -48,6 +48,10 @@ pub struct NodeCapabilities {
     /// （docs/spec/daemon.md § 30.11）。旧节点缺省为 false：结束了的运行一直是 `review`。
     #[serde(default)]
     pub flow_follow_up: bool,
+    /// `flow.start` 认 `rework`：对结束了的运行的交付提出修改，从交付的提交开一次新的运行（docs/spec/daemon.md
+    /// § 30.6「返工」）。旧 daemon 没有这个字段，读作 false：它会忽略 `rework`、当作普通的开始，客户端按能力位才提供。
+    #[serde(default)]
+    pub flow_rework: bool,
     /// `todo.dispatch` 和 `flow.start` 认 `origin_session`：会话里的 agent 可以替用户派发和开始运行
     /// （docs/spec/daemon.md § 22.9）。旧 daemon 没有这个字段，读作 false：它会忽略 `origin_session`、不做那层检查，
     /// 所以 CLI 在 agent 里看到 false 就不发请求。
@@ -705,9 +709,16 @@ mod tests {
         value.as_object_mut().unwrap().remove("flow_routing");
         value.as_object_mut().unwrap().remove("flow_parallel");
         value.as_object_mut().unwrap().remove("flow_follow_up");
+        value.as_object_mut().unwrap().remove("flow_rework");
         value.as_object_mut().unwrap().remove("todo_run_guard");
         let mut caps: NodeCapabilities = serde_json::from_value(value).unwrap();
-        assert!(!caps.flow_routing && !caps.flow_parallel && !caps.flow_follow_up && !caps.todo_run_guard);
+        assert!(
+            !caps.flow_routing
+                && !caps.flow_parallel
+                && !caps.flow_follow_up
+                && !caps.todo_run_guard
+                && !caps.flow_rework
+        );
         caps.flow_parallel = true;
         let value = serde_json::to_value(&caps).unwrap();
         assert_eq!(value["flow_parallel"], true);

@@ -383,6 +383,8 @@ async fn missing_commits_are_bundled_uploaded_and_uploaded_again_when_the_bundle
     let request = rig.expect(methods::MIRROR_CHECK_START).await;
     let params = request.params.clone();
     assert_ne!(params["base_sha"], params["input_sha"]);
+    // 不是返工的运行：base 是运行开始时的提交
+    assert_eq!(params["base_sha"], rig.td.ctx.store.flow_run_base(&run).await.unwrap().unwrap().base_sha);
     refuse(request, ErrorCode::Invalid, "need_bundle");
     let first = receive_upload(&mut rig, "1".repeat(32).as_str()).await;
     let request = rig.expect(methods::MIRROR_CHECK_START).await;
@@ -826,4 +828,46 @@ async fn cancelling_during_an_upload_discards_it() {
         rig.silent().await;
         rig.td.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_rework_run_sends_the_commit_the_whole_work_started_from_as_the_base() {
+    let mut rig = Rig::new(1).await;
+    let ids = rig.put(vec![agent("a")]).await;
+    let first = rig.try_start(&ids, json!({})).await.unwrap().run.id;
+    rig.finish_agent(&first, "made.txt").await;
+    rig.finished(&first).await;
+    rig.td.ctx.flows.wait_idle().await;
+    let earlier = rig.td.ctx.store.flow_run_base(&first).await.unwrap().unwrap();
+    let row = rig.td.ctx.store.get_worktree(earlier.worktree_id.as_deref().unwrap()).await.unwrap().unwrap();
+    let delivery = rig.td.git(&rig.repo.join(row.rel_path), &["rev-parse", "HEAD"]);
+    assert_ne!(delivery, earlier.base_sha);
+
+    let (flow, _) = rig.put(vec![check("t")]).await;
+    let started: FlowStartResult = rig
+        .c
+        .call(
+            &rig.td,
+            methods::FLOW_START,
+            json!({"flow_id":flow,"todo_id":ids.1,"checks":remote(&["t"]),"roles":{"w":{"no_push":false}},
+                   "rework":{"run_id":first,"sha":delivery,"note":"again"}}),
+        )
+        .await
+        .unwrap();
+    let run = started.run.id;
+
+    // 交付提交只在 B 的本地分支上：C 按 `base_sha` 认得的是更早的提交，bundle 从那里算起
+    let request = rig.expect(methods::MIRROR_CHECK_START).await;
+    assert_eq!(request.params["base_sha"], earlier.base_sha);
+    assert_eq!(request.params["input_sha"], delivery);
+    refuse(request, ErrorCode::Invalid, "need_bundle");
+    let data = receive_upload(&mut rig, "1".repeat(32).as_str()).await;
+    let header_end = data.windows(2).position(|w| w == b"\n\n").unwrap();
+    let header = String::from_utf8_lossy(&data[..header_end]);
+    assert!(header.lines().any(|l| l.starts_with(&format!("-{}", earlier.base_sha))), "{header}");
+    let params = rig.accept().await;
+    assert_eq!(params["base_sha"], earlier.base_sha);
+    rig.done(&params, "pass");
+    rig.finished(&run).await;
+    rig.td.shutdown().await;
 }

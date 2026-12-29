@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle } from 'lucide-react'
-import type { AgentInfo, PromptSegment, SessionWorkspace } from '@/protocol'
+import type { AgentInfo, FlowRunGetResult, PromptSegment, SessionWorkspace } from '@/protocol'
 import { AgentPicker, MirrorAgentLocation } from '@/components/AgentPicker'
 import { mirrorAgentProblem, sessionAgentChoices } from '@/features/mirror/agent'
 import { DangerousDefaultHint, SettingsControls } from '@/components/SettingsControls'
@@ -12,6 +12,7 @@ import { useBranches } from '@/features/worktree/useBranches'
 import { refreshProjects } from '@/features/sync/notifications'
 import { FlowStartForm } from '@/features/flows/FlowStartForm'
 import { FlowPicker } from '@/features/flows/FlowPicker'
+import { MAX_RUNS_PER_TODO, noteSendable, reworkError } from '@/features/flows/rework'
 import { RecentFlow } from '@/features/flows/RecentFlow'
 import { useLibraries } from '@/features/flows/library/store'
 import { BUILTIN_FLOW } from '@/features/flows/labels'
@@ -27,10 +28,14 @@ import { Dialog } from '@/ui/Overlay'
 import { countRules, declaresNoPush, describeDispatchError, dispatchTodo, previewDispatch, previewRules } from '../dispatch'
 import { useRules } from '@/features/rules/store'
 import { useTodoHistory, historyKey } from '../history'
+import type { ReworkPhase } from '../reworkDialog'
+import { useRunReworkNote } from '../reworkDraft'
 import { RpcCallError } from '@/transport/rpcClient'
+import { ReworkSent } from './ReworkSent'
 import { isHumanSource } from '../source'
 import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
+import { ReworkFields, useDeliveryCommit } from './ReworkFields'
 import { PromptSegments } from './StateBits'
 import { Select, SelectOption } from '@/ui/Select'
 
@@ -43,6 +48,25 @@ interface Attempt {
   base: string | null
 }
 
+/** 返工模式：对这次做完的运行提修改，开一次新的运行。 */
+export interface DispatchRework {
+  detail: FlowRunGetResult
+  /** 交付的会话。 */
+  sessionId?: string
+  /** 页面读改动时的 HEAD；现在读到的不一样就按结果变了处理。 */
+  reviewedSha?: string
+  /** 请求走到哪一步了（`reworkDialog.ts`）。 */
+  phase: ReworkPhase
+  /** 表单可改时：交付换了，或有了别处开的运行，关掉重看之前不能发。 */
+  changed: boolean
+  /** 这会儿为什么不能发（重读中、读失败、节点不再支持、清单项关了）。 */
+  hold?: string
+  holdAction?: ReactNode
+  refreshDetail: () => void
+  submit: NonNullable<Parameters<typeof FlowStartForm>[0]['rework']>['submit']
+  resend: () => void
+}
+
 /** 缺了哪个条件就不能派发：给按钮旁边的说明用。 */
 export type DispatchBlock = 'offline' | 'noAgent' | 'mirrorUnavailable' | 'noProject' | 'gitPending' | 'noPushUnsupported' | 'rulesLoading'
 
@@ -52,7 +76,7 @@ export type DispatchBlock = 'offline' | 'noAgent' | 'mirrorUnavailable' | 'noPro
  * 没有隔离」）、新 worktree 的起点（普通派发和流程共用一个选择）、「不 push、不开 PR」（缺省勾上；所选 agent 做不到时说明，取消勾选才能派发）、能展开看 daemon 将要发出的完整第一条消息。
  * 派发要节点在线（不进待发队列）。带着同一个 `message_id` 重试不会开第二个会话。
  */
-export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarted, onCloseAutoFocus }: {
+export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFlow, onStarted, onCloseAutoFocus, rework }: {
   item: ViewTodo
   open: boolean
   onOpenChange: (o: boolean) => void
@@ -62,7 +86,10 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
   onStarted?: () => void
   /** 关掉时的焦点归还，同 `Dialog`。 */
   onCloseAutoFocus?: (e: Event) => void
+  /** 给了就只开返工运行：流程预选较早那次的，项目和起点固定。 */
+  rework?: DispatchRework
 }) {
+  const initialFlow = rework ? rework.detail.run.flow_id : wantedFlow
   const { t } = useTranslation()
   const nodeId = item.node_id
   const entry = useNodes((s) => s.byId[nodeId])
@@ -78,6 +105,13 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
   const routing = entry?.info?.capabilities.flow_routing === true
   const selected = useLibraries(s => s.nodes[nodeId]?.items?.find(item => item.id === flowId))
   const useFlow = flowSupported && !!flowId && (routing || flowId === BUILTIN_FLOW)
+
+  // 较早那次的流程在节点上已经没有了：让人另选
+  const libraryItems = useLibraries(s => s.nodes[nodeId]?.items)
+  const flowGone = !!rework && (routing ? !!libraryItems && !libraryItems.some(f => f.id === rework.detail.run.flow_id) : rework.detail.run.flow_id !== BUILTIN_FLOW)
+  useEffect(() => {
+    if (open && flowGone && flowId === rework?.detail.run.flow_id) setFlowId('')
+  }, [open, flowGone, flowId, rework?.detail.run.flow_id])
 
   const flowPicker = useRef<HTMLButtonElement | HTMLSelectElement>(null)
   // 快捷按钮点完就消失：焦点放到它改了的那个下拉上
@@ -95,7 +129,8 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
   const { selection, setSelection, dangerousDefault } = useNewSessionSelection(entry, agent)
 
   const projects = (entry?.projects ?? []).filter((p) => p.missing !== true)
-  const [project, setProject] = useState(item.project ?? '')
+  const [pickedProject, setProject] = useState(item.project ?? '')
+  const project = rework ? rework.detail.run.project : pickedProject
   useEffect(() => {
     if (open) setProject(item.project ?? '')
   }, [open, item.id, item.project])
@@ -125,7 +160,7 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
   const chooseBase = (next: string | null): void => setBaseChoice(next === null ? null : { project, base: next })
   // 流程总是开新 worktree，条件和传给 `FlowStartForm` 的一致
   const flowWorktreeReady = worktreeReady && !gitPending && projectMeta?.missing !== true
-  const startShown = useFlow ? flowWorktreeReady : worktreeReady && !gitPending && mode === 'worktree'
+  const startShown = rework ? false : useFlow ? flowWorktreeReady : worktreeReady && !gitPending && mode === 'worktree'
   // 节点说起点不存在之后加一，让分支列表重读：删掉的分支不再列在可选项里
   const [branchReload, setBranchReload] = useState(0)
   const reloadBranches = (): void => setBranchReload((n) => n + 1)
@@ -180,6 +215,21 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
   // 会注入的规则还没取到：先别发（发出去的和对话框里写的不一定是同一份）。取失败了不挡：失败原因就写在那一块里
   const rulesWaiting = !useFlow && rulesSupported && receivesRules && !offline && project !== '' && open && rules.error === null && (rules.text === null || rules.project !== project)
   const block: DispatchBlock | null = baseBlock ?? (rulesWaiting ? 'rulesLoading' : null)
+
+  // ---- 返工 ----
+  // 写的话按项记着：关掉、离开页面再回来都还在，开始成功才清
+  const [note, setNote] = useRunReworkNote(nodeId, item.id)
+  const commit = useDeliveryCommit({ nodeId, detail: rework?.detail, sessionId: rework?.sessionId, open: open && !!rework, online: !offline })
+  const phase = rework?.phase
+  const sha = commit.commit.state === 'ok' ? commit.commit.sha : undefined
+  // 节点说过 `moved`，或读到的提交不是页面上看过的那个：这个对话框里不能再发。发出去之后不再说
+  const stale = !!rework && phase?.kind === 'editing' && (rework.changed || phase.moved || (!!sha && !!rework.reviewedSha && sha !== rework.reviewedSha))
+  const hold = phase?.kind === 'editing' ? rework?.hold : undefined
+  const reworkParams = rework && sha && !stale && !hold && !commit.working && noteSendable(note) && entry?.info?.capabilities.flow_rework === true
+    ? { run_id: rework.detail.run.id, sha, note }
+    : undefined
+  // 请求发出去而结果还没定：只显示发出去的那一份，不给改
+  const frozen = !!phase && (phase.kind === 'unknown' || phase.kind === 'changed' || phase.kind === 'refused' || (phase.kind === 'succeeded' && phase.frozen))
 
   // ---- 发送：`message_id` ----
   // 只有「回执丢了」（链路断了 / 超时，不知道这次派发有没有成功）之后的重试才沿用上一次的 id（同一个 id 不会开第二个会话）。
@@ -279,15 +329,15 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
   )
 
   const dialog = (content: ReactNode) => (
-    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t('dispatch.title')} description={cleanOneLine(item.title, 80)} closeLabel={t('common.close')} testId="dispatch-dialog" size="lg" onCloseAutoFocus={onCloseAutoFocus}>
+    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t(rework ? 'flows.rework.title' : 'dispatch.title')} description={cleanOneLine(item.title, 80)} closeLabel={t('common.close')} testId="dispatch-dialog" size="lg" onCloseAutoFocus={onCloseAutoFocus}>
       <div className="space-y-3 text-sm">
-        {unreviewed ? (
+        {unreviewed && !frozen ? (
           <p className="rounded-md border border-border bg-bg-subtle p-2 text-fg-muted" data-testid="dispatch-accepts-note">
             {t('dispatch.acceptsNote')}
           </p>
         ) : null}
 
-        {item.unsynced || item.failed ? (
+        {(item.unsynced || item.failed) && !frozen ? (
           // 单次会话和流程都由节点用它存着的文字组装消息
           <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle p-2" role="note" data-testid="dispatch-unsaved">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
@@ -295,8 +345,8 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
           </p>
         ) : null}
 
-        {flowSupported && <FlowPicker ref={flowPicker} node={nodeId} routing={routing} flowId={flowId} change={setFlowId} busy={busy} />}
-        {flowSupported && <RecentFlow node={nodeId} project={project} routing={routing} flowId={flowId} change={chooseRecentFlow} busy={busy} />}
+        {flowSupported && !rework && <FlowPicker ref={flowPicker} node={nodeId} routing={routing} flowId={flowId} change={setFlowId} busy={busy} />}
+        {flowSupported && !rework && <RecentFlow node={nodeId} project={project} routing={routing} flowId={flowId} change={chooseRecentFlow} busy={busy} />}
 
         {content}
       </div>
@@ -341,6 +391,44 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
         )}
       </div>
     ) : null
+
+  if (rework) {
+    if (frozen) {
+      return dialog(<ReworkSent phase={rework.phase} offline={offline ? unreachableText(t, entry?.conn, 'dispatch.blocked.offline') : undefined} unsupported={entry?.info?.capabilities.flow_rework !== true} onResend={rework.resend} onClose={() => onOpenChange(false)} />)
+    }
+    return dialog(
+      <>
+        <ReworkFields nodeId={nodeId} detail={rework.detail} delivery={commit} note={note} onNote={setNote} runsLeft={MAX_RUNS_PER_TODO - (item.runs?.length ?? 0)} disabled={busy} onRecheck={() => { commit.reload(); rework.refreshDetail() }} />
+        {stale ? <p role="alert" className="text-warning" data-testid="rework-changed">{t('flows.rework.changed')}</p> : null}
+        {hold ? (
+          <div className="flex flex-wrap items-center gap-2 text-fg-muted" role="status" data-testid="rework-hold">
+            <p>{hold}</p>
+            {rework.holdAction}
+          </div>
+        ) : null}
+        {flowGone ? <p role="alert" className="text-warning" data-testid="rework-flow-gone">{t('flows.rework.flowGone')}</p> : null}
+        <FlowPicker node={nodeId} routing={routing} flowId={flowId} change={setFlowId} busy={busy} emptyLabel={t('flows.rework.pickFlow')} />
+        {rulesField(true)}
+        {!useFlow || (routing && (!selected || selected.errors?.length)) ? (
+          <div className="flex justify-end">
+            <Button onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
+          </div>
+        ) : (
+          <FlowStartForm
+            key={JSON.stringify([nodeId, flowId, selected?.updated_ms])}
+            flowId={flowId}
+            item={item}
+            project={project}
+            worktreeReady={flowWorktreeReady}
+            busy={busy}
+            setBusy={setBusy}
+            onClose={() => onOpenChange(false)}
+            rework={{ params: reworkParams, submit: rework.submit, errorText: (cause) => reworkError(cause, t) }}
+          />
+        )}
+      </>,
+    )
+  }
 
   if (useFlow) {
     return dialog(

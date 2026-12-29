@@ -2433,6 +2433,7 @@ async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
         started_by: TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None, session_id: None },
         started_ms: 1,
         finished_ms: None,
+        rework: None,
     };
     let new = NewRun {
         run: run.clone(),
@@ -2441,6 +2442,7 @@ async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
         base_sha: "0".repeat(40),
         definition: crate::flows::store::encode_definition(flow.format, &flow.roles, &flow.body).unwrap(),
         goal: None,
+        rework_note: None,
     };
     let mut conn = td.ctx.store.pool().acquire().await.unwrap();
     flow_run_insert_on(&mut conn, &new).await.unwrap();

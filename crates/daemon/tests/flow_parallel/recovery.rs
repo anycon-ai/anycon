@@ -814,3 +814,72 @@ async fn readonly_retry_refs_cleanup_cancel() {
 async fn readonly_retry_refs_delete() {
     readonly_retry_refs("delete").await;
 }
+
+#[tokio::test]
+async fn deleting_the_item_of_a_rework_run_with_only_lanes_keeps_the_saved_work() {
+    let f = Fx::new().await;
+    let first = start(&f, vec![agent("x")], 3).await;
+    wait(&f, &first, |_, es| es.iter().any(|e| e.exec.session_id.is_some())).await;
+    let x = execs(&f, &first).await[0].exec.clone();
+    f.wait_turn_delivered(x.session_id.as_ref().unwrap()).await;
+    std::fs::write(run_dir(&f, &first).await.join("made.txt"), "delivery").unwrap();
+    handle(&f, x.session_id.as_ref().unwrap()).release();
+    wait(&f, &first, |r, _| r.status == FlowRunStatus::Done).await;
+    f.td.ctx.flows.wait_idle().await;
+    let sha = f.td.git(&run_dir(&f, &first).await, &["rev-parse", "HEAD"]);
+    let todo = f.td.ctx.store.flow_run_get(&first).await.unwrap().unwrap().todo_id;
+
+    let mut a = agent("a");
+    a["changes"] = json!("discard");
+    a["retries"] = json!(1);
+    let flow = uuid::Uuid::new_v4().to_string();
+    let mut c = f.td.local_cli_client();
+    let _: Flow = c
+        .call(
+            &f.td,
+            methods::FLOW_PUT,
+            json!({"flow":{"id":flow,"name":"Lanes","format":1,"roles":{"w":{}},"body":branches(vec![a], vec![agent("b")])}}),
+        )
+        .await
+        .unwrap();
+    let started: FlowStartResult = c
+        .call(
+            &f.td,
+            methods::FLOW_START,
+            json!({"flow_id":flow,"todo_id":todo,"roles":{"w":{"no_push":false}},"limits":{"max_dispatches":20},
+                   "rework":{"run_id":first,"sha":sha,"note":"again"}}),
+        )
+        .await
+        .unwrap();
+    let run = started.run.id;
+    let lane = running(&f, &run, 1).await;
+    running(&f, &run, 2).await;
+    let lanes = f.td.ctx.store.flow_lanes(&run).await.unwrap();
+    let row = f.td.ctx.store.get_worktree(lanes[0].worktree_id.as_ref().unwrap()).await.unwrap().unwrap();
+    std::fs::write(f.repo.join(&row.rel_path).join("retry.txt"), "saved before retry").unwrap();
+    handle(&f, lane.session_id.as_ref().unwrap())
+        .inject(anycon_agent_api::AgentEvent::Event(Event::TurnDone {
+            turn_id: 0,
+            reason: TurnDoneReason::Error,
+            usage: None,
+        }))
+        .await;
+    wait(&f, &run, |_, es| {
+        es.iter().any(|e| e.exec.lane == Some(1) && e.exec.attempt == 2 && e.exec.session_id.is_some())
+    })
+    .await;
+    assert!(f.td.ctx.store.flow_run_base(&run).await.unwrap().unwrap().worktree_id.is_none());
+    let prefix = format!("refs/anycon/flows/{run}/");
+    let refs = || f.td.git(&f.repo, &["for-each-ref", "--format=%(refname)", &prefix]);
+    let pin = format!("{prefix}start");
+    let before = refs();
+    let saved: Vec<&str> = before.lines().filter(|name| *name != pin).collect();
+    assert!(before.lines().any(|name| name == pin) && !saved.is_empty(), "{before}");
+
+    let _: Empty = c.call(&f.td, methods::TODO_DELETE, json!({"id":todo})).await.unwrap();
+    assert!(eventually(T, || async { !refs().lines().any(|name| name == pin) }).await, "{}", refs());
+    f.td.ctx.flows.wait_idle().await;
+    assert_eq!(f.td.ctx.store.get_worktree(&row.id).await.unwrap().unwrap().state, WorktreeState::Active);
+    assert_eq!(refs().lines().collect::<Vec<_>>(), saved);
+    f.td.shutdown().await;
+}

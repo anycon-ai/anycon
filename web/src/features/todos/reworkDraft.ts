@@ -12,7 +12,7 @@ interface ReworkDraftState {
 
 const key = (nodeId: string, todoId: string): string => `${nodeId}:${todoId}`
 
-export const useReworkDrafts = create<ReworkDraftState>()((set) => ({
+const createDrafts = () => create<ReworkDraftState>()((set) => ({
   byKey: {},
   set: (nodeId, todoId, text) =>
     set((s) => {
@@ -33,8 +33,18 @@ export const useReworkDrafts = create<ReworkDraftState>()((set) => ({
   reset: () => set({ byKey: {} }),
 }))
 
+export const useReworkDrafts = createDrafts()
+/** 「返工（开新运行）」对话框里写的要改什么：和上面的「再改改」分开记，待处理的行、详情和验收页共用，开始成功才清。 */
+export const useRunReworkNotes = createDrafts()
+
 /** 这一项的草稿、改它的函数、清掉它的函数。 */
 export function useReworkDraft(nodeId: string, todoId: string): [string, (text: string) => void, () => void] {
   const text = useReworkDrafts((s) => s.byKey[key(nodeId, todoId)] ?? '')
   return [text, (t) => useReworkDrafts.getState().set(nodeId, todoId, t), () => useReworkDrafts.getState().clear(nodeId, todoId)]
+}
+
+/** 这一项的返工要求、改它的函数、清掉它的函数。 */
+export function useRunReworkNote(nodeId: string, todoId: string): [string, (text: string) => void, () => void] {
+  const text = useRunReworkNotes((s) => s.byKey[key(nodeId, todoId)] ?? '')
+  return [text, (t) => useRunReworkNotes.getState().set(nodeId, todoId, t), () => useRunReworkNotes.getState().clear(nodeId, todoId)]
 }

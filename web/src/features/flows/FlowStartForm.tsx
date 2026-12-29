@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from '@tanstack/react-router'
-import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowConfigGetResult, type FlowStartParams, type NodeInfo } from '@/protocol'
+import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowConfigGetResult, type FlowReworkStart, type FlowStartParams, type NodeInfo } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
@@ -19,7 +19,7 @@ import type { ViewTodo } from '@/features/todos/types'
 import { dueFromInput } from '@/features/todos/ui/CaptureForm'
 import { usePrerequisites } from './Prerequisites'
 import { InvalidFlow } from './FlowPicker'
-import { roleLabel } from './labels'
+import { flowName, roleLabel } from './labels'
 import { startFlow } from './service'
 import { flowError } from './errors'
 import { agentKind, defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
@@ -46,7 +46,7 @@ function agentFor(name: string, roles: Flow['roles'], choices: Record<string, Ro
   return defaultRoleAgent(agents)
 }
 
-export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBadBase, busy, setBusy, onClose, onStarted }: {
+export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBadBase, busy, setBusy, onClose, onStarted, rework }: {
   flowId: string
   item: ViewTodo
   project: string
@@ -60,6 +60,14 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
   onClose: () => void
   /** 开始成功之后（取消不调）。 */
   onStarted?: () => void
+  /** 返工运行（daemon.md § 30.6「返工」）：带着它开始，不带 `base`。请求交给返工对话框发（回执丢了时它保管原样再发的那一份）。 */
+  rework?: {
+    /** 要改的话没填好、起点提交没读到时没有：这时不能开始。 */
+    params?: FlowReworkStart
+    /** 节点明确拒绝时抛出那个错误。 */
+    submit: (params: FlowStartParams & { rework: FlowReworkStart }, flowName: string) => Promise<void>
+    errorText: (cause: unknown) => string | undefined
+  }
 }) {
   const { t } = useTranslation()
   const entry = useNodes((s) => s.byId[item.node_id])
@@ -126,7 +134,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
   const needsConfirmation = roles.some((role) => !role.noPush && !role.allowPush)
   const blocked = !online ? unreachableText(t, entry?.conn, 'dispatch.blocked.offline') : !project ? t('dispatch.blocked.noProject') : !worktreeReady ? t('flows.worktreeRequired') : !agents.length ? t('dispatch.blocked.noAgent') : null
   const requirements = usePrerequisites(item.node_id, flow, project, online, !!rejectedJudge && rejectedJudge === entry?.info, links, busy)
-  const canStart = flow && requirements.ready && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid
+  const canStart = flow && requirements.ready && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid && (!rework || !!rework.params)
 
   async function send() {
     if (!canStart || busy) return
@@ -138,30 +146,35 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
       todo_id: item.id,
       flow_id: flowId,
       project,
-      ...(base ? { base } : {}),
+      ...(base && !rework ? { base } : {}),
       roles: Object.fromEntries(roles.map(({ name, agent, model, noPush }): [string, FlowRole] => [
         name, { agent: agent?.id, ...(model.trim() ? { model: model.trim() } : {}), no_push: noPush },
       ])),
       ...(Object.keys(requirements.checks).length ? { checks: requirements.checks } : {}),
       limits: { max_dispatches: max, ...(deadline === undefined ? {} : { deadline_ms: deadline }) },
     }
-    const signature = JSON.stringify(params)
-    const id = attempt.current?.signature === signature ? attempt.current.id : uuid()
-    attempt.current = { signature, id }
     setBusy(true)
     setError(null)
     try {
-      await startFlow(item.node_id, { ...params, run_id: id })
-      attempt.current = null
-      toast.success(t('flows.started'))
-      onClose()
-      onStarted?.()
+      if (rework) {
+        // `canStart` 保证带返工时有 `params`
+        if (rework.params) await rework.submit({ ...params, rework: rework.params }, flowName(t, flowId, flow.name))
+      } else {
+        const signature = JSON.stringify(params)
+        const id = attempt.current?.signature === signature ? attempt.current.id : uuid()
+        attempt.current = { signature, id }
+        await startFlow(item.node_id, { ...params, run_id: id })
+        attempt.current = null
+        toast.success(t('flows.started'))
+        onClose()
+        onStarted?.()
+      }
     } catch (cause) {
       if (cause instanceof RpcCallError && cause.kind === 'rpc') attempt.current = null
       // 节点按存着的 `mirror.status` 拒绝了选的节点：重读一次，选项跟着更新
       if (cause instanceof RpcCallError && cause.field?.startsWith('checks.')) bumpMirrorLinks(item.node_id)
       if (cause instanceof RpcCallError && cause.field === 'judge' && cause.reason === 'not_configured') setRejectedJudge(entry?.info)
-      else setError(flowError(cause, t))
+      else setError(rework?.errorText(cause) ?? flowError(cause, t))
       if (cause instanceof RpcCallError && cause.reason === 'bad_base') onBadBase?.()
     } finally {
       setBusy(false)

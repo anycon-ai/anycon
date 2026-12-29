@@ -272,3 +272,22 @@ it('shows the branch and path the run works in, with copy buttons, only when the
   act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, worktree: null } }))
   expect(screen.queryByTestId('flow-run-worktree')).toBeNull()
 })
+
+it('a rework run says where it starts from and keeps the note folded', async () => {
+  const user = userEvent.setup()
+  const run = flowRun({ rework: { run_id: 'r0', sha: 'f'.repeat(40), origin_sha: 'a'.repeat(40) } })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow, execs: [], has_more: false, rework_note: 'Keep **this**\nas typed' })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  const toggle = await screen.findByTestId('flow-rework-toggle')
+  expect(screen.getByText(`Rework of an earlier run, starting from ${'f'.repeat(12)}.`)).toHaveAttribute('title', 'f'.repeat(40))
+  expect(screen.queryByTestId('flow-rework-note')).toBeNull()
+  await user.click(toggle)
+  expect(screen.getByTestId('flow-rework-note').textContent).toBe('Keep **this**\nas typed')
+})
+
+it('an ordinary run has no rework line', async () => {
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run: flowRun(), flow, execs: [], has_more: false })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  await screen.findByRole('list', { name: 'Flow outline' })
+  expect(screen.queryByTestId('flow-rework')).toBeNull()
+})

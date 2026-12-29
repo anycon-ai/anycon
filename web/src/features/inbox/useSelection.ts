@@ -24,6 +24,22 @@ export function detailFocusable(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[data-inbox-detail] :is(button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]))')
 }
 
+/**
+ * 打开一个盖在页面上的对话框时记下 `key` 这一条在它那一段里的位置；返回的函数在对话框关掉、打开它的按钮已经不在时放焦点：
+ * 那一条还在就回到它的行上，不在了放到同一段的下一条（没有就上一条），再没有就选中的那一行、「没有等你的事」的标题。
+ */
+export function inboxFocusReturn(key: string): () => void {
+  const row = document.querySelector(`[data-inbox-row="${CSS.escape(key)}"]`)
+  const keys = [...(row?.closest('section')?.querySelectorAll('[data-inbox-row]') ?? [])].map((el) => el.getAttribute('data-inbox-row') ?? '')
+  const at = keys.indexOf(key)
+  const order = at < 0 ? [key] : [...keys.slice(at), ...keys.slice(0, at).reverse()]
+  return () => {
+    const next = order.map(rowButton).find((el) => el !== null)
+    const fallback = next ?? document.querySelector<HTMLElement>('[data-inbox-row][data-selected] [data-inbox-focus]') ?? document.querySelector<HTMLElement>('[data-testid="inbox-empty"] h2')
+    fallback?.focus()
+  }
+}
+
 function clamp(i: number, len: number): number {
   return Math.min(Math.max(i, 0), len - 1)
 }

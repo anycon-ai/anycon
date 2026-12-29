@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use anycon_protocol::{
     FlowAt, FlowConfig, FlowExec, FlowExecError, FlowExecStatus, FlowGateWait, FlowGoal, FlowLimits, FlowNode,
-    FlowPause, FlowRemoteCheck, FlowReport, FlowRun, FlowRunRole, FlowRunStatus, TodoActor,
+    FlowPause, FlowRemoteCheck, FlowReport, FlowRework, FlowRun, FlowRunRole, FlowRunStatus, TodoActor,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -27,7 +27,7 @@ macro_rules! select_runs {
     ($($rest:literal),* $(,)?) => {
         concat!(
             "SELECT id, todo_id, flow_id, flow_name, project, status, pause, roles, checks, limits, dispatches, last_seq, \
-             started_by, started_ms, finished_ms, worktree_id FROM flow_runs ",
+             started_by, started_ms, finished_ms, worktree_id, rework FROM flow_runs ",
             $($rest),*
         )
     };
@@ -71,6 +71,16 @@ pub struct NewRun {
     pub definition: String,
     /// 开始时清单项的标题和正文。`flow.start` 总是给；`None` 只用来造升级前开始的运行。
     pub goal: Option<FlowGoal>,
+    /// 返工运行里人写的要改什么；和 `run.rework` 一起给或一起不给。
+    pub rework_note: Option<String>,
+}
+
+/// `flow_runs.rework` 列：线路上的 [`FlowRework`] 加上只在 `flow.run_get` 里给的原话。
+#[derive(serde::Serialize)]
+struct StoredRework<'a> {
+    #[serde(flatten)]
+    rework: &'a FlowRework,
+    note: &'a str,
 }
 
 /// 运行加它的快照（`flow.run_get`）。
@@ -193,7 +203,13 @@ fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
         Some(p) => Some(from_json(&p)?),
         None => None,
     };
+    // 列里还有 `note`，这里不读（见 [`Store::flow_run_rework_note`]）
+    let rework: Option<FlowRework> = match r.get::<Option<String>, _>("rework") {
+        Some(x) => Some(from_json(&x)?),
+        None => None,
+    };
     Ok(FlowRun {
+        rework,
         lanes: vec![],
         id: r.get("id"),
         todo_id: r.get("todo_id"),
@@ -309,6 +325,27 @@ impl Store {
         goal.flatten().map(|g| from_json(&g)).transpose()
     }
 
+    /// 返工运行里人写的要改什么。`None`：运行不存在，或者不是返工。
+    pub async fn flow_run_rework_note(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let note: Option<Option<String>> =
+            sqlx::query_scalar("SELECT json_extract(rework, '$.note') FROM flow_runs WHERE id = ?")
+                .bind(id)
+                .fetch_optional(self.pool())
+                .await?;
+        Ok(note.flatten())
+    }
+
+    /// 这一项上还没有根 worktree 的返工运行（id, 项目）：它们的起点引用不会随根 worktree 的移除被删。
+    /// 其中可能有车道 worktree 和存下的引用，所以调用方只能删起点引用。
+    pub(crate) async fn flow_rework_pins(&self, todo_id: &str) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT id, project FROM flow_runs WHERE todo_id = ? AND rework IS NOT NULL AND worktree_id IS NULL",
+        )
+        .bind(todo_id)
+        .fetch_all(self.pool())
+        .await?)
+    }
+
     pub async fn flow_run_get(&self, id: &str) -> Result<Option<FlowRun>, StoreError> {
         let r = sqlx::query(select_runs!("WHERE id = ?")).bind(id).fetch_optional(self.pool()).await?;
         match r {
@@ -386,23 +423,27 @@ impl Store {
         Ok(r.map(|r| (parse_status(&r.get::<String, _>(0)), r.get::<Option<i64>, _>(1).map(|v| v as u64))))
     }
 
-    /// 这一项最近一次运行的 id 和状态（`activity` 用）。
-    pub async fn flow_latest_run(&self, todo_id: &str) -> Result<Option<(String, FlowRunStatus)>, StoreError> {
-        let r =
-            sqlx::query("SELECT id, status FROM flow_runs WHERE todo_id = ? ORDER BY started_ms DESC, id DESC LIMIT 1")
-                .bind(todo_id)
-                .fetch_optional(self.pool())
-                .await?;
+    /// 决定这一项 `activity` 和后续 `result` 的那次运行（id, 状态）：最近一次没有取消的。取消的运行什么都没交付，
+    /// 等人看的仍是更早那次的交付。全部取消时返回 `None`（docs/spec/daemon.md § 30.11）。
+    pub async fn flow_deciding_run(&self, todo_id: &str) -> Result<Option<(String, FlowRunStatus)>, StoreError> {
+        let r = sqlx::query(
+            "SELECT id, status FROM flow_runs WHERE todo_id = ? AND status != 'cancelled' \
+                         ORDER BY started_ms DESC, id DESC LIMIT 1",
+        )
+        .bind(todo_id)
+        .fetch_optional(self.pool())
+        .await?;
         Ok(r.map(|r| (r.get::<String, _>(0), parse_status(&r.get::<String, _>(1)))))
     }
 
     /// 这个会话里做完的一轮要不要记成这一项的 `result`（docs/spec/daemon.md § 30.11）：它属于运行的主线
-    /// （`main_line!`），运行已经 `done`、而且是它那一项最近的一次运行。
+    /// （`main_line!`），运行已经 `done`、而且是它那一项最近一次没有取消的运行（同 [`Store::flow_deciding_run`]）。
     pub async fn flow_takes_follow_ups(&self, run_id: &str, session_id: &str) -> Result<bool, StoreError> {
         let sql = concat!(
             "SELECT 1 FROM sessions s JOIN flow_runs r ON r.id = s.flow_run_id \
              WHERE s.id = ? AND r.id = ? AND r.status = 'done' AND r.id = \
-             (SELECT l.id FROM flow_runs l WHERE l.todo_id = r.todo_id ORDER BY l.started_ms DESC, l.id DESC LIMIT 1) \
+             (SELECT l.id FROM flow_runs l WHERE l.todo_id = r.todo_id AND l.status != 'cancelled' \
+             ORDER BY l.started_ms DESC, l.id DESC LIMIT 1) \
              AND ",
             main_line!()
         );
@@ -851,7 +892,7 @@ pub async fn flow_run_insert_on(conn: &mut SqliteConnection, n: &NewRun) -> Resu
     sqlx::query(
         "INSERT INTO flow_runs (id, todo_id, flow_id, flow_name, project, base, base_display, base_sha, definition, roles, \
          status, pause, limits, dispatches, overrides, worktree_id, last_seq, started_by, started_ms, finished_ms, checks, \
-         goal) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{}',NULL,?,?,?,?,?,?)",
+         goal, rework) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{}',NULL,?,?,?,?,?,?,?)",
     )
     .bind(&r.id)
     .bind(&r.todo_id)
@@ -873,6 +914,12 @@ pub async fn flow_run_insert_on(conn: &mut SqliteConnection, n: &NewRun) -> Resu
     .bind(r.finished_ms.map(|v| v as i64))
     .bind(if r.checks.is_empty() { None } else { Some(json_of(&r.checks)?) })
     .bind(n.goal.as_ref().map(json_of).transpose()?)
+    .bind(
+        r.rework
+            .as_ref()
+            .map(|rework| json_of(&StoredRework { rework, note: n.rework_note.as_deref().unwrap_or_default() }))
+            .transpose()?,
+    )
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -1514,5 +1561,23 @@ mod tests {
         let goal: Option<String> =
             sqlx::query_scalar("SELECT goal FROM flow_runs WHERE id='r'").fetch_one(&mut db).await.unwrap();
         assert_eq!(goal, None);
+    }
+
+    #[tokio::test]
+    async fn rework_migration_leaves_existing_runs_without_a_rework() {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0032_flow_runs.sql")).execute(&mut db).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO flow_runs (id, todo_id, flow_id, flow_name, project, base, base_display, base_sha, definition, \
+             roles, status, limits, started_by, started_ms) \
+             VALUES ('r','t','f','n','p','b','b','s','{}','{}','done','{}','{}',1)",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0039_flow_rework.sql")).execute(&mut db).await.unwrap();
+        let rework: Option<String> =
+            sqlx::query_scalar("SELECT rework FROM flow_runs WHERE id='r'").fetch_one(&mut db).await.unwrap();
+        assert_eq!(rework, None);
     }
 }

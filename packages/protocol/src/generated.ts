@@ -1333,6 +1333,10 @@ export type TodoEvent1 =
       flow_id: string;
       flow_name: string;
       kind: "flow_started";
+      /**
+       * 返工运行：对哪一次运行的交付提出的修改（§ 30.6「返工」）。
+       */
+      rework_of?: string | null;
       run_id: string;
     }
   | {
@@ -1478,6 +1482,10 @@ export type TodoEventData =
       flow_id: string;
       flow_name: string;
       kind: "flow_started";
+      /**
+       * 返工运行：对哪一次运行的交付提出的修改（§ 30.6「返工」）。
+       */
+      rework_of?: string | null;
       run_id: string;
     }
   | {
@@ -3231,6 +3239,10 @@ export interface FlowRun {
   pause?: FlowPause | null;
   project: string;
   /**
+   * 返工运行（§ 30.6「返工」）才有。要改什么的原话不在这里，见 [`FlowRunGetResult::rework_note`]。
+   */
+  rework?: FlowRework | null;
+  /**
    * 开始时解析好的角色。
    */
   roles: {
@@ -3314,6 +3326,23 @@ export interface SessionWorktree {
   state: WorktreeState;
 }
 /**
+ * 一次返工运行从哪里来（§ 30.5）。
+ */
+export interface FlowRework {
+  /**
+   * 整件工作的比较起点：较早那次运行自己也是返工时沿用它的 `origin_sha`，否则是它开始时的提交。
+   */
+  origin_sha: string;
+  /**
+   * 对哪一次已经结束的运行的交付提出修改。
+   */
+  run_id: string;
+  /**
+   * 人看过的那个交付提交：这次运行的分支从它开始。
+   */
+  sha: string;
+}
+/**
  * 开始时解析好的角色（§ 30.5 `FlowRun.roles`）。
  */
 export interface FlowRunRole {
@@ -3359,6 +3388,10 @@ export interface FlowRunGetResult {
    */
   goal?: FlowGoal | null;
   has_more: boolean;
+  /**
+   * 返工运行里人写的要改什么（§ 30.6「返工」）。和 `goal` 一样不放在 [`FlowRun`] 里；别的运行不带。
+   */
+  rework_note?: string | null;
   run: FlowRun;
 }
 /**
@@ -3467,6 +3500,11 @@ export interface FlowStartParams {
    */
   project?: string | null;
   /**
+   * 对一次已经结束的运行的交付提出修改：开一次新的运行，分支从那次交付的提交开始。和 `base` 不能同时给。
+   * 节点公布 `capabilities.flow_rework` 时才认，旧节点会忽略它、当作普通的开始，所以客户端按能力位才提供。
+   */
+  rework?: FlowReworkStart | null;
+  /**
    * 按角色名覆盖流程里写的角色设置。
    */
   roles?: {
@@ -3477,6 +3515,23 @@ export interface FlowStartParams {
    */
   run_id?: string | null;
   todo_id: string;
+}
+/**
+ * `flow.start` 的 `rework`（§ 30.6「返工」）。
+ */
+export interface FlowReworkStart {
+  /**
+   * 要改什么：去掉首尾空白后非空，不超过 4 KiB。原样存下来，随总目标发给 agent。
+   */
+  note: string;
+  /**
+   * 同一项上已经 `done` 的运行。
+   */
+  run_id: string;
+  /**
+   * 人看过的交付提交，40 或 64 位十六进制。
+   */
+  sha: string;
 }
 /**
  * `flow.start` 的结果。
@@ -4796,6 +4851,11 @@ export interface NodeCapabilities {
    */
   flow_remote_check?: boolean;
   /**
+   * `flow.start` 认 `rework`：对结束了的运行的交付提出修改，从交付的提交开一次新的运行（docs/spec/daemon.md
+   * § 30.6「返工」）。旧 daemon 没有这个字段，读作 false：它会忽略 `rework`、当作普通的开始，客户端按能力位才提供。
+   */
+  flow_rework?: boolean;
+  /**
    * 支持流程路由、检查、判断和起草（§ 30.12）。
    */
   flow_routing?: boolean;
@@ -5825,6 +5885,10 @@ export interface RpcErrorData {
    * `invalid_settings` 时的字段名等补充信息。
    */
   field?: string | null;
+  /**
+   * `flow.start` 的返工被拒、`reason = "moved"` 时（§ 30.6「返工」），交付现在所在的提交。
+   */
+  head?: string | null;
   /**
    * 被拒的 `flow.put` 的全部校验错误（`data.reason` 只是第一个的 `code`）。
    */

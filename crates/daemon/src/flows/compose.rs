@@ -42,6 +42,8 @@ pub struct ComposeInput<'a> {
     pub prompt: &'a str,
     pub goal_title: &'a str,
     pub goal_body: &'a str,
+    /// 返工运行里人写的要改什么（§ 30.6「返工」）。
+    pub rework_note: Option<&'a str>,
     pub item: Option<ItemContext<'a>>,
     pub run_start_sha: &'a str,
     pub parallel_sha: Option<&'a str>,
@@ -55,6 +57,7 @@ pub struct ComposeInput<'a> {
 pub enum SegmentKind {
     Prompt,
     Goal,
+    Rework,
     Item,
     Commits,
     Parallel,
@@ -70,6 +73,7 @@ impl SegmentKind {
         match self {
             SegmentKind::Prompt => "prompt",
             SegmentKind::Goal => "goal",
+            SegmentKind::Rework => "rework",
             SegmentKind::Item => "item",
             SegmentKind::Commits => "commits",
             SegmentKind::Parallel => "parallel",
@@ -117,6 +121,14 @@ fn value_text(v: Option<&Value>) -> String {
 /// 不能有哪种换行让 agent 看到一行没有前缀的文字。
 fn quoted_lines(text: &str) -> Vec<String> {
     normalize_newlines(text).split('\n').map(|l| format!("> {l}")).collect()
+}
+
+/// 返工运行里跟在总目标后面的那一段：固定的一行，加人写的原话（去掉末尾空白，§ 31.2 有登记）。
+pub(super) fn rework_segment(note: &str) -> String {
+    format!(
+        "Requested changes (written by the user after reviewing the previous result; this run's branch starts from that result):\n{}",
+        note.trim_end()
+    )
 }
 
 pub(super) fn item_segment(item: &ItemContext) -> String {
@@ -241,6 +253,9 @@ pub fn compose_segments(input: &ComposeInput) -> Vec<Segment> {
         goal.push_str(input.goal_body.trim_end());
     }
     out.push(seg(SegmentKind::Goal, goal));
+    if let Some(note) = input.rework_note {
+        out.push(seg(SegmentKind::Rework, rework_segment(note)));
+    }
 
     if let Some(item) = &input.item {
         out.push(seg(SegmentKind::Item, item_segment(item)));
@@ -341,6 +356,7 @@ mod tests {
             prompt: "Review the change.\n\n",
             goal_title: "Fix login",
             goal_body: "",
+            rework_note: None,
             item: None,
             run_start_sha: "aaa111",
             inputs: vec![],
@@ -348,6 +364,30 @@ mod tests {
             no_push: false,
             outputs,
         }
+    }
+
+    #[test]
+    fn requested_changes_are_their_own_segment_between_the_goal_and_the_item() {
+        let outs = BTreeMap::new();
+        let value = json!({"title": "t"});
+        let fields = vec!["title".to_string()];
+        let item = || ItemContext { index: 1, count: 1, fields: &fields, value: &value, start_sha: "bbb" };
+        let without = compose_segments(&ComposeInput { item: Some(item()), ..base(&outs) });
+        let with = compose_segments(&ComposeInput {
+            item: Some(item()),
+            rework_note: Some("  fix it\nand that \n\n"),
+            ..base(&outs)
+        });
+        let kinds: Vec<_> = with.iter().map(|s| s.kind.as_str()).collect();
+        assert_eq!(kinds[..5], ["prompt", "goal", "rework", "item", "commits"]);
+        assert_eq!(
+            with[2].text,
+            "Requested changes (written by the user after reviewing the previous result; this run's branch starts from \
+             that result):\n  fix it\nand that"
+        );
+        let mut rest = with.clone();
+        rest.remove(2);
+        assert_eq!(rest, without);
     }
 
     #[test]

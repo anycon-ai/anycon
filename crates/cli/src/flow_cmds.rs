@@ -528,6 +528,7 @@ fn start_params(todo_id: String, args: FlowRunArgs) -> FlowStartParams {
         roles.entry(name).or_default().no_push = Some(false);
     }
     FlowStartParams {
+        rework: None,
         todo_id,
         flow_id: args.flow,
         run_id: None,

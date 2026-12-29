@@ -548,3 +548,65 @@ async fn a_process_exit_during_an_agent_turn_keeps_the_state_use_of_the_deferred
     })
     .await;
 }
+
+/// 在这一项上开一次停在 agent 步骤里的运行，确认这一项是 `working`，再取消它。
+async fn started_and_cancelled(r: &mut Rig, todo: &str, extra: Value) -> String {
+    let flow = r.put(vec![agent("x", json!({ "prompt": "STEP:other hold" }))]).await;
+    let mut p = json!({ "todo_id": todo, "flow_id": flow, "roles": { "w": { "no_push": false } } });
+    for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+        p[k] = v;
+    }
+    let mut c = r.td().local_cli_client();
+    let started: FlowStartResult = c.call(r.td(), methods::FLOW_START, p).await.unwrap();
+    // 开始返回时运行已经决定这一项的 `activity`
+    assert_eq!(started.todo.activity, Some(TodoActivity::Working));
+    let run = started.run.id;
+    r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
+    let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    r.f.wait_turn_delivered(&sid).await;
+    wait_activity(r, todo, Some(TodoActivity::Working)).await;
+    let _: FlowRun = c.call(r.td(), methods::FLOW_RUN_CANCEL, json!({ "id": run })).await.unwrap();
+    r.f.wait(&sid, "the cancelled turn", |s| s.status == SessionStatus::Idle).await;
+    run
+}
+
+#[tokio::test]
+async fn a_cancelled_run_leaves_the_earlier_delivery_waiting_for_review() {
+    for rework in [false, true] {
+        let mut r = Rig::new().await;
+        let (run, todo, _, last) = finished(&mut r).await;
+        wait_activity(&r, &todo, Some(TodoActivity::Review)).await;
+        let extra = if rework {
+            let (dir, _) = r.wt(&run).await;
+            let sha = r.git(&dir, &["rev-parse", "HEAD"]);
+            json!({ "rework": { "run_id": run, "sha": sha, "note": "change it" } })
+        } else {
+            json!({})
+        };
+        started_and_cancelled(&mut r, &todo, extra).await;
+        wait_activity(&r, &todo, Some(TodoActivity::Review)).await;
+
+        // 较早那次的会话又和开始第二次运行之前一样：记 `result`，决定 `activity`
+        turn(&mut r, &last, "plain").await;
+        assert!(eventually(T, || async { !results(&r, &todo).await.is_empty() }).await);
+        let recorded = results(&r, &todo).await;
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!((&recorded[0].0, recorded[0].2.as_deref()), (&last, Some(run.as_str())));
+        wait_activity(&r, &todo, Some(TodoActivity::Review)).await;
+        turn(&mut r, &last, "raise an error").await;
+        wait_activity(&r, &todo, Some(TodoActivity::Waiting)).await;
+        r.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn an_item_whose_runs_were_all_cancelled_has_no_activity() {
+    let mut r = Rig::new().await;
+    script(&r);
+    let todo = r.todo().await;
+    started_and_cancelled(&mut r, &todo, json!({})).await;
+    wait_activity(&r, &todo, None).await;
+    started_and_cancelled(&mut r, &todo, json!({})).await;
+    wait_activity(&r, &todo, None).await;
+    r.finish().await;
+}

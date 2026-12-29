@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { reworkSegment, shortSha } from '@/features/flows/rework'
 import { Button } from '@/ui/Button'
-import type { ReworkPhase } from '../reworkDialog'
+import type { ReworkPhase, SentRework } from '../reworkDialog'
 
 export function ReworkSent({ phase, offline, unsupported, onResend, onClose }: {
   phase: ReworkPhase
@@ -18,8 +18,7 @@ export function ReworkSent({ phase, offline, unsupported, onResend, onClose }: {
   const resend = useRef<HTMLButtonElement>(null)
   // 表单卸掉之后焦点落到「原样再发」上
   useEffect(() => resend.current?.focus(), [])
-  if (phase.kind === 'editing' || phase.kind === 'sending') return null
-  const { params, flowName } = phase.request
+  if (phase.kind === 'editing' || phase.kind === 'sending' || phase.kind === 'moved' || phase.kind === 'changed') return null
   const waiting = phase.kind === 'unknown' || phase.kind === 'succeeded'
   return (
     <div className="space-y-3" data-testid="rework-unknown" data-state={phase.kind}>
@@ -29,23 +28,13 @@ export function ReworkSent({ phase, offline, unsupported, onResend, onClose }: {
           <p>{t('flows.rework.unknownClosed')}</p>
         </div>
       ) : null}
-      {phase.kind === 'changed' ? <p role="alert" className="text-warning" data-testid="rework-changed">{t('flows.rework.changed')}</p> : null}
       {phase.kind === 'refused' ? (
         <div className="space-y-1" role="alert" data-testid="rework-refused">
           <p className="text-danger">{phase.error}</p>
           <p className="text-fg-muted">{t('flows.rework.reopen')}</p>
         </div>
       ) : null}
-      <div className="space-y-1 rounded-md border border-border bg-bg-subtle p-2 [overflow-wrap:anywhere]" data-testid="rework-request">
-        <p className="font-medium">{t('flows.rework.requestFlow', { flow: flowName })}</p>
-        <p title={params.rework.sha}>{t('flows.rework.from', { sha: shortSha(params.rework.sha) })}</p>
-      </div>
-      <div className="space-y-1">
-        <p className="font-medium">{t('flows.rework.sentTitle')}</p>
-        <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="rework-sent">
-          {reworkSegment(params.rework.note)}
-        </pre>
-      </div>
+      <ReworkRequestDetails request={phase.request} />
       {phase.kind === 'unknown' && phase.error ? <p role="alert" className="text-danger" data-testid="rework-resend-error">{phase.error}</p> : null}
       {phase.kind === 'unknown' && unsupported ? <p role="status" className="text-fg-muted" data-testid="rework-hold">{t('flows.rework.unsupported')}</p> : null}
       {phase.kind === 'unknown' && offline ? <p role="status" className="text-fg-muted">{offline}</p> : null}
@@ -58,5 +47,24 @@ export function ReworkSent({ phase, offline, unsupported, onResend, onClose }: {
         ) : null}
       </div>
     </div>
+  )
+}
+
+/** 只读的已发请求，供回执丢失和交付变更时核对。 */
+export function ReworkRequestDetails({ request: { params, flowName } }: { request: SentRework }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <div className="space-y-1 rounded-md border border-border bg-bg-subtle p-2 [overflow-wrap:anywhere]" data-testid="rework-request">
+        <p className="font-medium">{t('flows.rework.requestFlow', { flow: flowName })}</p>
+        <p title={params.rework.sha}>{t('flows.rework.requestFrom', { sha: shortSha(params.rework.sha) })}</p>
+      </div>
+      <div className="space-y-1">
+        <p className="font-medium">{t('flows.rework.requestText')}</p>
+        <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="rework-sent">
+          {reworkSegment(params.rework.note)}
+        </pre>
+      </div>
+    </>
   )
 }

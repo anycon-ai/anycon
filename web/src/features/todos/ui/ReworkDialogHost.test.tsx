@@ -88,25 +88,19 @@ function accept(): void {
   }
 }
 
-describe.each([
-  ['row', (row: HTMLElement) => within(row).getByTestId('inbox-rework-run')],
-  ['detail', () => screen.getByTestId('inbox-detail-rework-run')],
-])('opened from the %s button', (where, button) => {
-  async function open(user: ReturnType<typeof userEvent.setup>) {
-    const first = rows()[0]!
-    const key = first.getAttribute('data-inbox-row')!
-    const second = rows()[1]!.getAttribute('data-inbox-row')!
-    if (where === 'detail') await user.click(within(first).getByTestId('inbox-row-main'))
-    await settle()
-    const opener = button(first)
-    await user.click(opener)
-    return { key, second, opener }
-  }
+async function openDetail(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(within(rows()[0]!).getByTestId('inbox-row-main'))
+  await settle()
+  const opener = screen.getByTestId('inbox-detail-rework-run')
+  await user.click(opener)
+  return opener
+}
 
+describe('opened from the expanded inbox card', () => {
   it('closing puts the focus back on the button', async () => {
     const user = userEvent.setup()
     await mount()
-    const { opener } = await open(user)
+    const opener = await openDetail(user)
     await user.click(await screen.findByRole('button', { name: 'Close' }))
     await settle()
     expect(opener).toHaveFocus()
@@ -116,7 +110,8 @@ describe.each([
     accept()
     const user = userEvent.setup()
     await mount()
-    const { second } = await open(user)
+    const second = rows()[1]!.getAttribute('data-inbox-row')
+    await openDetail(user)
     fireEvent.change(await screen.findByTestId('rework-note'), { target: { value: 'x' } })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start flow' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: 'Start flow' }))
@@ -130,7 +125,7 @@ describe.each([
 describe('leaving the page', () => {
   async function open(user: ReturnType<typeof userEvent.setup>) {
     const router = await mount()
-    await user.click(within(rows()[0]!).getByTestId('inbox-rework-run'))
+    await openDetail(user)
     fireEvent.change(await screen.findByTestId('rework-note'), { target: { value: 'keep me' } })
     return router
   }

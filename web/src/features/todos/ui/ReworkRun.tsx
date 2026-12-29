@@ -5,7 +5,7 @@ import type { FlowRunGetResult } from '@/protocol'
 import { MAX_RUNS_PER_TODO } from '@/features/flows/rework'
 import { latestActiveRun, useFlowRuns } from '@/features/flows/service'
 import { useNodes } from '@/stores/nodes'
-import { Button, type ButtonProps } from '@/ui/Button'
+import { Button } from '@/ui/Button'
 import type { DeliveryState } from '../delivery'
 import { useReworkDialog } from '../reworkDialog'
 import type { ViewTodo } from '../types'
@@ -24,7 +24,7 @@ export function useReworkRun(item: ViewTodo, delivery: DeliveryState, online: bo
   return { source }
 }
 
-export function ReworkRunAction({ item, rework, online, reviewedSha, onReload, onSending, onFailed, focusFallback, ...button }: {
+export function ReworkRunAction({ item, rework, online, reviewedSha, onReload, onSending, onFailed, focusFallback, 'data-testid': testId }: {
   item: ViewTodo
   rework: ReturnType<typeof useReworkRun>
   online: boolean
@@ -37,7 +37,8 @@ export function ReworkRunAction({ item, rework, online, reviewedSha, onReload, o
   onFailed?: () => void
   /** 点开对话框时调，返回关掉时这个按钮已经不在了该做什么。 */
   focusFallback?: () => () => void
-} & Pick<ButtonProps, 'size' | 'variant' | 'className'> & { 'data-testid': string }) {
+  'data-testid': string
+}) {
   const { t } = useTranslation()
   const active = useFlowRuns((s) => latestActiveRun(s.nodes[item.node_id], item.id) !== undefined)
   const { source } = rework
@@ -46,7 +47,7 @@ export function ReworkRunAction({ item, rework, online, reviewedSha, onReload, o
   return (
     <>
       <Button
-        {...button}
+        data-testid={testId}
         disabled={!online || full || active}
         onClick={(e) => {
           useReworkDialog.getState().show({ nodeId: item.node_id, todoId: item.id, ...source, reviewedSha, knownRuns: item.runs ?? [], opener: e.currentTarget, focusFallback: focusFallback?.(), onReload, onSending, onFailed })

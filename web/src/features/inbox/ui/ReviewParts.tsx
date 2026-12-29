@@ -105,9 +105,9 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
   const delivery = useDelivery(item.todo, online)
+  const reworkRun = useReworkRun(item.todo, delivery, online)
   const { session, resolving } = delivery
   const busy = !!session && isSessionActive(session)
-  const reworkRun = useReworkRun(item.todo, delivery, online)
   return (
     <div className="flex flex-wrap gap-2 px-3 pb-2.5 pl-10">
       <Button size="sm" variant="primary" className={small} disabled={!online || !canApprove(item.todo, delivery)} onClick={() => approve(item.todo)} data-testid="inbox-approve">
@@ -126,7 +126,6 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
       >
         {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
       </Button>
-      <ReworkRunAction item={item.todo} rework={reworkRun} online={online} size="sm" variant="secondary" className={small} onReload={() => useReviewUi.getState().reload(`${item.nodeId}:${item.todo.id}`)} onSending={() => holdHandled(item.key)} onFailed={() => unmarkHandled(item.key)} focusFallback={() => inboxFocusReturn(item.key)} data-testid="inbox-rework-run" />
       {session ? (
         <Link to="/n/$node/s/$session" params={{ node: shortNodeId(item.nodeId, order), session: session.id }} search={{ view: 'changes' } as never} className={`inline-flex h-control-sm select-none items-center rounded-md border border-border-strong px-3 text-control-sm font-medium text-fg hover:bg-bg-hover ${small}`} data-testid="inbox-open-changes">
           {t('inbox.openChanges')}

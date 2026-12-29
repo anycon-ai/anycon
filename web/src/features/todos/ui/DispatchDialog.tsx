@@ -35,7 +35,7 @@ import { ReworkSent } from './ReworkSent'
 import { isHumanSource } from '../source'
 import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
-import { ReworkFields, useDeliveryCommit } from './ReworkFields'
+import { ReworkChanged, ReworkFields, useDeliveryCommit } from './ReworkFields'
 import { PromptSegments } from './StateBits'
 import { Select, SelectOption } from '@/ui/Select'
 
@@ -223,13 +223,17 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
   const phase = rework?.phase
   const sha = commit.commit.state === 'ok' ? commit.commit.sha : undefined
   // 节点说过 `moved`，或读到的提交不是页面上看过的那个：这个对话框里不能再发。发出去之后不再说
-  const stale = !!rework && phase?.kind === 'editing' && (rework.changed || phase.moved || (!!sha && !!rework.reviewedSha && sha !== rework.reviewedSha))
+  const reviewed = rework?.reviewedSha
+  const mismatched = !!sha && !!reviewed && sha !== reviewed
+  const stale = phase?.kind === 'moved' || phase?.kind === 'changed' ||
+    (phase?.kind === 'editing' && (rework?.changed || mismatched))
   const hold = phase?.kind === 'editing' ? rework?.hold : undefined
   const reworkParams = rework && sha && !stale && !hold && !commit.working && noteSendable(note) && entry?.info?.capabilities.flow_rework === true
     ? { run_id: rework.detail.run.id, sha, note }
     : undefined
   // 请求发出去而结果还没定：只显示发出去的那一份，不给改
-  const frozen = !!phase && (phase.kind === 'unknown' || phase.kind === 'changed' || phase.kind === 'refused' || (phase.kind === 'succeeded' && phase.frozen))
+  const frozen = phase?.kind === 'unknown' || phase?.kind === 'refused' || (phase?.kind === 'succeeded' && phase.frozen)
+  const showDispatchNotes = !stale && !frozen
 
   // ---- 发送：`message_id` ----
   // 只有「回执丢了」（链路断了 / 超时，不知道这次派发有没有成功）之后的重试才沿用上一次的 id（同一个 id 不会开第二个会话）。
@@ -331,13 +335,13 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
   const dialog = (content: ReactNode) => (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t(rework ? 'flows.rework.title' : 'dispatch.title')} description={cleanOneLine(item.title, 80)} closeLabel={t('common.close')} testId="dispatch-dialog" size="lg" onCloseAutoFocus={onCloseAutoFocus}>
       <div className="space-y-3 text-sm">
-        {unreviewed && !frozen ? (
+        {unreviewed && showDispatchNotes ? (
           <p className="rounded-md border border-border bg-bg-subtle p-2 text-fg-muted" data-testid="dispatch-accepts-note">
             {t('dispatch.acceptsNote')}
           </p>
         ) : null}
 
-        {(item.unsynced || item.failed) && !frozen ? (
+        {(item.unsynced || item.failed) && showDispatchNotes ? (
           // 单次会话和流程都由节点用它存着的文字组装消息
           <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle p-2" role="note" data-testid="dispatch-unsaved">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
@@ -393,13 +397,23 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
     ) : null
 
   if (rework) {
+    if (stale) {
+      const moved = phase?.kind === 'moved' ? phase : phase?.kind === 'changed' ? phase.moved : undefined
+      return dialog(<ReworkChanged
+        note={note}
+        reviewed={moved?.reviewed ?? reviewed}
+        head={moved ? moved.head : mismatched ? sha : undefined}
+        refusal={phase?.kind === 'moved' ? 'first' : moved ? 'resend' : undefined}
+        request={phase?.kind === 'changed' ? phase.request : undefined}
+        onClose={() => onOpenChange(false)}
+      />)
+    }
     if (frozen) {
       return dialog(<ReworkSent phase={rework.phase} offline={offline ? unreachableText(t, entry?.conn, 'dispatch.blocked.offline') : undefined} unsupported={entry?.info?.capabilities.flow_rework !== true} onResend={rework.resend} onClose={() => onOpenChange(false)} />)
     }
     return dialog(
       <>
         <ReworkFields nodeId={nodeId} detail={rework.detail} delivery={commit} note={note} onNote={setNote} runsLeft={MAX_RUNS_PER_TODO - (item.runs?.length ?? 0)} disabled={busy} onRecheck={() => { commit.reload(); rework.refreshDetail() }} />
-        {stale ? <p role="alert" className="text-warning" data-testid="rework-changed">{t('flows.rework.changed')}</p> : null}
         {hold ? (
           <div className="flex flex-wrap items-center gap-2 text-fg-muted" role="status" data-testid="rework-hold">
             <p>{hold}</p>

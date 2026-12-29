@@ -1,10 +1,10 @@
-// 开着的那个返工对话框和它发出的请求（spec/web.md § 17.3）。放在页面之外：打开它的那一行、那一页会因为重读、或这一项离开「待验收」而卸掉，
+// 开着的那个返工对话框和它发出的请求（spec/web.md § 17.3）。放在页面之外：打开它的待验收详情、验收页会因为重读、或这一项离开「待验收」而卸掉，
 // 对话框不能跟着没。打开时把当时看到的运行固定下来，到关掉为止不换。只在内存里，关掉就丢。
 import { create } from 'zustand'
 import i18n from '@/i18n'
 import type { FlowRunGetResult, FlowStartParams } from '@/protocol'
 import { flowError } from '@/features/flows/errors'
-import { reworkError } from '@/features/flows/rework'
+import { isFullSha, reworkError } from '@/features/flows/rework'
 import { rememberLastFlow, startFlow } from '@/features/flows/service'
 import { uuid } from '@/lib/ids'
 import { toast } from '@/stores/ui'
@@ -18,15 +18,21 @@ export interface SentRework {
   flowName: string
 }
 
+interface MovedDelivery {
+  reviewed: string
+  head?: string
+}
+
 export type ReworkPhase =
-  /** 表单可改。`moved`：节点说结果变了，这个对话框不能再发。 */
-  | { kind: 'editing'; moved: boolean }
+  | { kind: 'editing' }
+  /** 节点说结果变了：记下核对的提交，只能关闭。 */
+  | ({ kind: 'moved' } & MovedDelivery)
   /** 第一次发出，还没回。 */
   | { kind: 'sending'; request: SentRework }
   /** 回执没到，不知道成没成：表单冻结，只能原样再发或关掉。 */
   | { kind: 'unknown'; request: SentRework; resending: boolean; error: string | null }
-  /** 结果不知道的时候出现了别的运行：不能再发，关掉重看。 */
-  | { kind: 'changed'; request: SentRework }
+  /** 回执丢了之后交付变了；带 `moved` 表示重发确认没有找到这条请求的运行。 */
+  | { kind: 'changed'; request: SentRework; moved?: MovedDelivery }
   /** 原样再发被节点明确拒绝：只能关掉，重新打开从头来。 */
   | { kind: 'refused'; request: SentRework; error: string }
   /** `frozen`：是从结果不知道的状态走到这里的（对话框收起的那一下不换回表单）。 */
@@ -36,25 +42,28 @@ export type ReworkEvent =
   | { type: 'send'; request: SentRework }
   | { type: 'resend' }
   | { type: 'accepted' }
-  | { type: 'refused'; message: string; moved: boolean }
+  | { type: 'refused'; message: string; moved?: MovedDelivery }
   | { type: 'lost'; message: string }
   /** 这一项现在有的、对话框打开时没有的运行。 */
   | { type: 'runs'; ids: readonly string[] }
 
-export const EDITING: ReworkPhase = { kind: 'editing', moved: false }
+export const EDITING: ReworkPhase = { kind: 'editing' }
 
 export function reworkReducer(phase: ReworkPhase, event: ReworkEvent): ReworkPhase {
   const resending = phase.kind === 'unknown' && phase.resending
   switch (event.type) {
     case 'send':
-      return phase.kind === 'editing' && !phase.moved ? { kind: 'sending', request: event.request } : phase
+      return phase.kind === 'editing' ? { kind: 'sending', request: event.request } : phase
     case 'resend':
       return phase.kind === 'unknown' && !phase.resending ? { ...phase, resending: true, error: null } : phase
     case 'accepted':
       return phase.kind === 'sending' || resending ? { kind: 'succeeded', request: phase.request, frozen: resending } : phase
     case 'refused':
-      if (phase.kind === 'sending') return { kind: 'editing', moved: event.moved }
-      return resending ? { kind: 'refused', request: phase.request, error: event.message } : phase
+      if (phase.kind === 'sending') return event.moved ? { kind: 'moved', ...event.moved } : EDITING
+      if (!resending) return phase
+      return event.moved
+        ? { kind: 'changed', request: phase.request, moved: event.moved }
+        : { kind: 'refused', request: phase.request, error: event.message }
     case 'lost':
       return phase.kind === 'sending' || resending ? { kind: 'unknown', request: phase.request, resending: false, error: event.message } : phase
     case 'runs': {
@@ -140,19 +149,24 @@ function succeed(target: ReworkDialogTarget, request: SentRework): void {
 }
 
 /** 发出请求，按回执推进状态。只有节点明确拒绝时返回错误。 */
-async function deliver(target: ReworkDialogTarget, request: SentRework): Promise<RpcCallError | undefined> {
+async function deliver(target: ReworkDialogTarget, request: SentRework, retry = false): Promise<RpcCallError | undefined> {
   target.onSending?.()
   try {
     await startFlow(target.nodeId, request.params)
   } catch (cause) {
     const message = reworkError(cause, i18n.t) ?? flowError(cause, i18n.t)
-    // 回了 RPC 错误才是确定没开；断线、超时都不知道
+    // 节点串行处理返工开始，在核对交付前先按 run_id 返回已有运行。重发收到 moved 表示当时没有找到这条请求的运行，也没有开始新的。
     if (cause instanceof RpcCallError && cause.kind === 'rpc') {
       target.onFailed?.()
-      const moved = cause.reason === 'moved'
+      const head = cause.rpc?.data?.head
+      const moved = cause.field === 'rework.sha' && cause.reason === 'moved'
+        ? { reviewed: target.reviewedSha ?? request.params.rework.sha, head: head && isFullSha(head) ? head : undefined }
+        : undefined
       if (isCurrent(target)) {
         dispatch(target, { type: 'refused', message, moved })
         if (moved) target.onReload()
+      } else if (moved && retry) {
+        toast.error(i18n.t('flows.rework.resendMoved'))
       } else toast.error(message)
       return cause
     }
@@ -168,7 +182,7 @@ async function deliver(target: ReworkDialogTarget, request: SentRework): Promise
 /** 第一次发出：每次都是新的 `run_id`。节点明确拒绝时抛出那个错误，表单自己写说明。 */
 export async function submitRework(params: FlowStartParams & { rework: NonNullable<FlowStartParams['rework']> }, flowName: string): Promise<void> {
   const { target, phase, open } = useReworkDialog.getState()
-  if (!open || !target || phase.kind !== 'editing' || phase.moved) return
+  if (!open || !target || phase.kind !== 'editing') return
   const request: SentRework = { params: { ...params, run_id: uuid() }, flowName }
   dispatch(target, { type: 'send', request })
   const refused = await deliver(target, request)
@@ -180,7 +194,7 @@ export async function resendRework(): Promise<void> {
   const { target, phase, open } = useReworkDialog.getState()
   if (!open || !target || phase.kind !== 'unknown' || phase.resending) return
   dispatch(target, { type: 'resend' })
-  await deliver(target, phase.request)
+  await deliver(target, phase.request, true)
 }
 
 /** 页面看到这一项有了打开时没有的运行。 */

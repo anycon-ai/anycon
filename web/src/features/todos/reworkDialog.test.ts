@@ -12,7 +12,7 @@ const send: ReworkEvent = { type: 'send', request: request('own') }
 const lost: ReworkEvent = { type: 'lost', message: 'timeout' }
 const resend: ReworkEvent = { type: 'resend' }
 const accepted: ReworkEvent = { type: 'accepted' }
-const refused: ReworkEvent = { type: 'refused', message: 'no', moved: false }
+const refused: ReworkEvent = { type: 'refused', message: 'no' }
 const runs = (...ids: string[]): ReworkEvent => ({ type: 'runs', ids })
 
 describe('the first request', () => {
@@ -27,8 +27,8 @@ describe('the first request', () => {
   })
 
   it('refused with “moved”: nothing more can be sent', () => {
-    const moved = run(send, { type: 'refused', message: 'moved', moved: true })
-    expect(moved).toEqual({ kind: 'editing', moved: true })
+    const moved = run(send, { type: 'refused', message: 'moved', moved: { reviewed: 'old', head: 'new' } })
+    expect(moved).toEqual({ kind: 'moved', reviewed: 'old', head: 'new' })
     expect(reworkReducer(moved, send)).toBe(moved)
   })
 
@@ -75,6 +75,14 @@ describe('unknown', () => {
     const closed = run(send, lost, resend, refused)
     expect(closed).toMatchObject({ kind: 'refused', error: 'no' })
     for (const event of [send, resend, accepted, lost, runs('other'), runs('own')]) expect(reworkReducer(closed, event)).toBe(closed)
+  })
+
+  it('resend refused with “moved”: keeps the original request and still recognizes its run', () => {
+    const moved = { reviewed: 'old', head: 'new' }
+    const changed = run(send, lost, resend, { ...refused, moved })
+    expect(changed).toEqual({ kind: 'changed', request: send.request, moved })
+    expect(reworkReducer(changed, resend)).toBe(changed)
+    expect(reworkReducer(changed, runs('own'))).toMatchObject({ kind: 'succeeded', frozen: true })
   })
 
   it('resend lost again: still unknown', () => {

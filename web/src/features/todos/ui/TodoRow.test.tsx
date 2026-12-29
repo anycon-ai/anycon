@@ -98,6 +98,7 @@ describe('TodoRow with an unfinished flow run', () => {
   const row = () => render(<TodoRow item={{ ...item(), id: 't1', project: 'proj' }} selected={false} multi={false} checked={false} {...handlers()} />)
   const put = (over: Parameters<typeof flowRun>[0]) => handleFlowRunChanged('n1', { run: flowRun({ dispatches: 3, ...over }) })
   const name = '3 of 74 dispatches used · Plan, build, review'
+  const shortName = '3/74 dispatches · Plan, build, review'
   const shown = () => screen.getByTestId('todo-flow').querySelector('[aria-hidden]')!.textContent
   beforeEach(() => {
     resetFlowRuns()
@@ -107,8 +108,11 @@ describe('TodoRow with an unfinished flow run', () => {
   it('a running run shows its name and dispatch count before the project', () => {
     put({})
     row()
-    expect(screen.getByTestId('todo-flow').textContent).toBe(name)
-    expect(screen.getByTestId('todo-flow').parentElement).toHaveTextContent(`${name} · proj`)
+    expect(shown()).toBe(shortName)
+    const flow = screen.getByTestId('todo-flow')
+    expect(flow).toHaveAttribute('title', name)
+    expect(flow.nextSibling?.textContent).toBe(' · ')
+    expect(flow.nextSibling?.nextSibling?.textContent).toMatch(/^proj(?:$| · )/)
   })
 
   it.each([
@@ -118,7 +122,7 @@ describe('TodoRow with an unfinished flow run', () => {
   ] as const)('a %s pause that resumes by itself says why first, and keeps the full sentence in title and for screen readers', (reason, short) => {
     put({ status: 'paused', pause: { reason, resume_at_ms: at } })
     row()
-    expect(shown()).toBe(`${short} · resumes ${formatShortDateTime(at, 'en')} · ${name}`)
+    expect(shown()).toBe(`${short} · resumes ${formatShortDateTime(at, 'en')} · ${shortName}`)
     const line = screen.getByTestId('todo-flow')
     const full = line.getAttribute('title')!
     expect(full.startsWith(`Resumes automatically at ${formatDateTime(at, 'en')} · `)).toBe(true)
@@ -127,21 +131,32 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(line.querySelector('.sr-only')!.textContent).toBe(full)
   })
 
+  const today = new Date(2026, 11, 30, 9, 0)
+  const tomorrow = new Date(2026, 11, 31, 9, 0)
+  const nextYear = new Date(2027, 0, 2, 9, 0)
   it.each([
-    ['en', new Date(2026, 11, 29, 16, 0), 'Usage limit · resumes 4:00 PM'],
-    ['en', new Date(2026, 11, 30, 16, 0), 'Usage limit · resumes Dec 30 4:00 PM'],
-    ['en', new Date(2027, 0, 2, 16, 0), 'Usage limit · resumes Jan 2, 2027 4:00 PM'],
-    ['zh', new Date(2026, 11, 29, 16, 0), '用量限额 · 16:00 自动恢复'],
-    ['zh', new Date(2026, 11, 30, 16, 0), '用量限额 · 12/30 16:00 自动恢复'],
-    ['zh', new Date(2027, 0, 2, 16, 0), '用量限额 · 2027/1/2 16:00 自动恢复'],
-  ])('writes the resume time short (%s, %s)', async (lang, when, expected) => {
+    ['en', 'running', undefined, '12/74 dispatches · Plan, build, review'],
+    ['en', 'waiting', undefined, 'Waiting for an answer · 12/74 dispatches · Plan, build, review'],
+    ['en', 'paused', today, 'Usage limit · resumes 9:00 AM · 12/74 dispatches · Plan, build, review'],
+    ['en', 'paused', tomorrow, 'Usage limit · resumes Dec 31 9:00 AM · 12/74 dispatches · Plan, build, review'],
+    ['en', 'paused', nextYear, 'Usage limit · resumes Jan 2, 2027 9:00 AM · 12/74 dispatches · Plan, build, review'],
+    ['zh', 'running', undefined, '派发 12/74 · 规划、实现、审查'],
+    ['zh', 'waiting', undefined, '等你答复 · 派发 12/74 · 规划、实现、审查'],
+    ['zh', 'paused', today, '用量限额 · 09:00 自动恢复 · 派发 12/74 · 规划、实现、审查'],
+    ['zh', 'paused', tomorrow, '用量限额 · 12/31 09:00 自动恢复 · 派发 12/74 · 规划、实现、审查'],
+    ['zh', 'paused', nextYear, '用量限额 · 2027/1/2 09:00 自动恢复 · 派发 12/74 · 规划、实现、审查'],
+  ] as const)('labels the compact dispatch count (%s, %s, %s)', async (lang, status, when, expected) => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 11, 29, 9, 0))
+    vi.setSystemTime(new Date(2026, 11, 30, 8, 0))
     await i18next.changeLanguage(lang)
     try {
-      put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: when.getTime() } })
+      put({ status, dispatches: 12, pause: when ? { reason: 'usage_limit', resume_at_ms: when.getTime() } : undefined })
       row()
-      expect(shown()!.startsWith(`${expected} · `)).toBe(true)
+      expect(shown()).toBe(expected)
+      const line = screen.getByTestId('todo-flow')
+      const full = line.getAttribute('title')
+      expect(full).toContain(lang === 'en' ? '12 of 74 dispatches used' : '已派发 12 / 74 次')
+      expect(line.querySelector('.sr-only')!.textContent).toBe(full)
     } finally {
       await i18next.changeLanguage('en')
       vi.useRealTimers()
@@ -162,7 +177,7 @@ describe('TodoRow with an unfinished flow run', () => {
   ] as const)('a run that needs a person says so: %o', (over, status) => {
     put(over)
     row()
-    expect(screen.getByTestId('todo-flow').textContent).toBe(`${status} · ${name}`)
+    expect(shown()).toBe(`${status} · ${shortName}`)
   })
 
   it('shows no line on a closed row, even while the run is still in the list (a close queued offline)', () => {
@@ -175,21 +190,21 @@ describe('TodoRow with an unfinished flow run', () => {
     put({ id: 'old', started_ms: 1, status: 'paused', pause: { reason: 'user' } })
     put({ id: 'new', started_ms: 2 })
     row()
-    expect(screen.getByTestId('todo-flow').textContent).toBe(name)
+    expect(shown()).toBe(shortName)
   })
 
   it('says it waits for a decision before the resume time when the item is waiting', () => {
     const later = Date.now() + 3_600_000
     put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: later } })
     render(<TodoRow item={{ ...item(), id: 't1', activity: 'waiting' as never }} selected={false} multi={false} checked={false} {...handlers()} />)
-    expect(shown()).toBe(`Waiting for your decision · Usage limit · resumes ${formatShortDateTime(later, 'en')} · ${name}`)
+    expect(shown()).toBe(`Waiting for your decision · Usage limit · resumes ${formatShortDateTime(later, 'en')} · ${shortName}`)
     expect(screen.getByTestId('todo-flow').getAttribute('title')).toBe(`Waiting for your decision · Resumes automatically at ${formatDateTime(later, 'en')} · the agent hit its usage limit · ${name}`)
   })
 
   it('does not promise a resume when the item is waiting and the time has passed', () => {
     put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: at } })
     render(<TodoRow item={{ ...item(), id: 't1', activity: 'waiting' as never }} selected={false} multi={false} checked={false} {...handlers()} />)
-    expect(screen.getByTestId('todo-flow').textContent).toBe(`Paused · the agent hit its usage limit · ${name}`)
+    expect(shown()).toBe(`Paused · the agent hit its usage limit · ${shortName}`)
   })
 
   it('shows nothing new without a run, after the run finished, or on a node without flows', () => {

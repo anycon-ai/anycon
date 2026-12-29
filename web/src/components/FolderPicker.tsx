@@ -80,7 +80,8 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
         setUnavailable(false)
       } catch (e) {
         if (n !== seq.current) return
-        const forbidden = e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'forbidden'
+        // 系统不让 anycon 读这个目录（`permission_denied`，macOS 的隐私授权）是另一回事：目录在允许的范围里
+        const forbidden = e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'forbidden' && e.reason !== 'permission_denied'
         if (path === undefined && forbidden) {
           // 不带路径的 browse 被拒：link_roots 是空的，这个功能整体不可用
           setUnavailable(true)

@@ -13,6 +13,17 @@ export function isDangerousModeRejection(e: unknown, requestedDangerous: boolean
   return (e.code === 'invalid_settings' && e.field === 'mode') || (e.code === 'forbidden' && requestedDangerous)
 }
 
+/**
+ * 和具体操作无关的 `data.reason`：节点碰不到那个目录。错误码（`busy` / `forbidden`）各操作另有自己的意思
+ * （agent 在跑、不在允许的范围里），所以先看原因，不能按错误码的说法解释。
+ */
+const PLACE_REASONS: ReadonlySet<string> = new Set(['disk_not_responding', 'permission_denied'])
+
+/** 上面这些原因的说法；不是这些原因就返回 null。 */
+export function describePlaceError(e: unknown, t: TFunction): string | null {
+  return e instanceof RpcCallError && e.kind === 'rpc' && e.reason !== undefined && PLACE_REASONS.has(e.reason) ? t(`errors.reason.${e.reason}`) : null
+}
+
 /** 把任何错误翻成给用户看的一句话（走 i18n，按稳定错误码）。 */
 export function describeError(e: unknown, t: TFunction): string {
   if (e instanceof RpcCallError) {
@@ -30,6 +41,8 @@ export function describeError(e: unknown, t: TFunction): string {
       case 'too_large':
         return t('errors.tooLarge')
       case 'rpc': {
+        const place = describePlaceError(e, t)
+        if (place) return place
         const code = e.code ?? 'internal'
         const key = `errors.rpc.${code}`
         const text = t(key, { defaultValue: '' })
@@ -49,6 +62,8 @@ export function describeError(e: unknown, t: TFunction): string {
  * 先查 `${prefix}.${code}` 这一条专门的说法，没有再走通用的 `describeError`。`suffix` 非空时先查带后缀的那一条（同一个错误按节点版本给不同的说法）。
  */
 export function describeErrorIn(e: unknown, t: TFunction, prefix: string, suffix = ''): string {
+  const place = describePlaceError(e, t)
+  if (place) return place
   if (e instanceof RpcCallError && e.kind === 'rpc' && e.code) {
     const text = (suffix ? t(`${prefix}.${e.code}${suffix}`, { defaultValue: '' }) : '') || t(`${prefix}.${e.code}`, { defaultValue: '' })
     if (text) return text

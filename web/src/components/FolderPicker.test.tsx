@@ -319,6 +319,59 @@ describe('FolderPicker', () => {
     expect(await screen.findByTestId('folder-list')).toBeInTheDocument()
   })
 
+  it.each([
+    ['en', 'A folder on the node is not responding', /agent|turn/],
+    ['zh', '节点上的目录没有响应', /agent|一轮/],
+  ])('a folder that does not respond is not explained as a busy agent (%s)', async (lang, text, wrong) => {
+    await i18n.changeLanguage(lang)
+    try {
+      let fail = true
+      install({
+        onBrowse: () => {
+          if (fail) throw rpcError('busy', undefined, 'disk_not_responding')
+        },
+      })
+      const user = userEvent.setup()
+      render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+      // 第一次就失败
+      const first = await screen.findByTestId('folder-picker-error')
+      expect(first).toHaveTextContent(text)
+      expect(first).not.toHaveTextContent(wrong)
+      // 列出来之后，点进一个没有响应的目录：留在原地
+      fail = false
+      await user.click(within(first).getByRole('button'))
+      await screen.findByTestId('folder-list')
+      fail = true
+      await user.click(within(row('code')).getByTestId('folder-enter'))
+      expect(await screen.findByTestId('folder-error')).toHaveTextContent(text)
+      expect(names()).toContain('code')
+    } finally {
+      await i18n.changeLanguage('en')
+    }
+  })
+
+  it('a folder the system does not let anycon read is explained as a system permission, not as outside the allowed folders', async () => {
+    let fail = false
+    install({
+      onBrowse: () => {
+        if (fail) throw rpcError('forbidden', undefined, 'permission_denied')
+      },
+    })
+    const user = userEvent.setup()
+    const { unmount } = render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+    await screen.findByTestId('folder-list')
+    fail = true
+    await user.click(within(row('notes')).getByTestId('folder-enter'))
+    const err = await screen.findByTestId('folder-error')
+    expect(err).toHaveTextContent('Privacy & Security')
+    expect(err).not.toHaveTextContent('outside the folders')
+    unmount()
+    // 缺省目录就读不了：这个功能没有关，不能说成 link_roots 是空的
+    render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+    expect(await screen.findByTestId('folder-picker-error')).toHaveTextContent('Privacy & Security')
+    expect(screen.queryByTestId('folder-picker-unavailable')).toBeNull()
+  })
+
   it('switches between several roots', async () => {
     install({ roots: [HOME, '/srv'] })
     TREE['/srv'] = [entry('/srv', 'www')]

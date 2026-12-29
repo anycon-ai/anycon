@@ -6,6 +6,7 @@ import { ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 import { Markdown } from '@/components/Markdown'
+import { MarkdownPreview } from '@/components/MarkdownPreview'
 import { GoalNote } from '@/features/flows/GoalNote'
 import { sendMessage } from '@/features/session/actions'
 import { setTodoState } from '@/features/todos/actions'
@@ -15,7 +16,6 @@ import { useReworkDraft } from '@/features/todos/reworkDraft'
 import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
 import { ReworkRunAction, useReworkRun } from '@/features/todos/ui/ReworkRun'
 import type { ViewTodo } from '@/features/todos/types'
-import { cleanOneLine } from '@/features/todos/validate'
 import { shortNodeId } from '@/lib/ids'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
@@ -86,16 +86,16 @@ export function useReviewBrief(todo: ViewTodo, detailed = false): ReviewBrief {
 /** 有运行的项要等交付定下来（流程交付还要读到结论）才能在这里直接通过，那一步的会话在干活时也不行；没有运行的项只要节点在线。 */
 const canApprove = (todo: ViewTodo, b: DeliveryState): boolean => !todo.runs?.length || b.status === 'ordinary' || (b.status === 'flow' && !b.stepActive)
 
-/** 行上的一行字：结果的第一行 + 改了几个文件和行数。都读不到时什么都不画。 */
+/** 行上的一行字：结果开头的一段（去掉 Markdown 记号）+ 改了几个文件和行数。都读不到时什么都不画。 */
 export function ReviewBriefLine({ todo }: { todo: ViewTodo }) {
   const { t } = useTranslation()
   const b = useReviewBrief(todo)
-  const first = b.conclusion?.text?.split('\n').find((l) => l.trim() !== '')
+  const text = b.conclusion?.text?.trim()
   const counts = b.summary ? (b.summary.files.length === 0 ? t('todos.reviewPage.noChanges') : `${t('todos.reviewPage.changes', { count: b.summary.files.length })} +${b.summary.additions} −${b.summary.deletions}`) : undefined
-  if (!first && !counts) return null
+  if (!text && !counts) return null
   return (
     <span className="mt-0.5 block truncate text-xs text-fg-muted" data-testid="inbox-review-brief">
-      {[first ? cleanOneLine(first, 120) : undefined, counts].filter(Boolean).join(' · ')}
+      {text ? <MarkdownPreview text={text} max={120} suffix={counts} /> : counts}
     </span>
   )
 }

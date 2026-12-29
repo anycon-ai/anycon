@@ -11,7 +11,7 @@ import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { resetViewport, setViewport } from '@/test/viewport'
 import { setRpc } from '@/transport/instance'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatShortDateTime } from '@/lib/format'
 import { inboxNowCount } from '@/features/inbox/derive'
 import { getInboxSnapshot, inboxNowCountFromStores } from '@/features/inbox/model'
 import { useReviewUi } from '@/features/inbox/ui/ReviewParts'
@@ -622,6 +622,8 @@ describe('In progress: an item whose flow run resumes by itself', () => {
     const el = await row()
     expect(el).toHaveTextContent(`Resumes automatically at ${formatDateTime(at, 'en')} · the agent hit its usage limit`)
     expect(el).not.toHaveTextContent('Agent is working')
+    // 看得见的是短句：原因在前
+    expect(el.querySelector('[aria-hidden]:not(svg)')!.textContent).toMatch(new RegExp(`^Usage limit · resumes ${formatShortDateTime(at, 'en')} · `))
   })
 
   it.each(['item', 'run'] as const)('keeps “Agent is working” while a session of the %s is still busy', async (whose) => {

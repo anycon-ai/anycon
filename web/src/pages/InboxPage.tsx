@@ -354,12 +354,22 @@ function PendingTarget({ target, nodeId, onDismiss }: { target: InboxLocate; nod
   )
 }
 
-/** 「进行中」里清单项那一行的第二行。运行停在自己会恢复的暂停上时，写恢复时刻和原因，不写「agent 在处理」。 */
+/**
+ * 「进行中」里清单项那一行的第二行。运行停在自己会恢复的暂停上时，写原因和恢复时刻，不写「agent 在处理」：
+ * 这一行会截断，这句短写并排在项目前面；带完整日期时间的整句在悬停提示和读屏里。
+ */
 function InProgressTodoMeta({ todo, nodeName }: { todo: ViewTodo; nodeName: string | undefined }) {
   const { t, i18n } = useTranslation()
   const resume = useResumeNotice(todo, t, i18n.language)
-  const state = resume ? `${resume.when} · ${resume.reason}` : t('todos.activity.working')
-  return <span className="block truncate text-xs text-fg-subtle">{[todo.project, nodeName, state, formatRelative(todo.updated_ms, i18n.language)].filter(Boolean).join(' · ')}</span>
+  const line = (parts: (string | null | undefined)[]): string => [...parts, formatRelative(todo.updated_ms, i18n.language)].filter(Boolean).join(' · ')
+  if (!resume) return <span className="block truncate text-xs text-fg-subtle">{line([todo.project, nodeName, t('todos.activity.working')])}</span>
+  const full = line([todo.project, nodeName, resume.when, resume.reason])
+  return (
+    <span className="block truncate text-xs text-fg-subtle" title={full}>
+      <span aria-hidden>{line([resume.short, todo.project, nodeName])}</span>
+      <span className="sr-only">{full}</span>
+    </span>
+  )
 }
 
 /** 「进行中」：平时折叠成一行（数量），不和等用户的事抢位置；展开列出还在跑的会话。标了「完成后提醒」的写明。 */

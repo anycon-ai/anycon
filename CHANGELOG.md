@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- On narrow screens, to-do flow details and the inbox’s timed-resume notices can wrap between details across two lines, keeping the resume time together.
+- On narrow screens, four review actions appear in two equal-width columns, with the two ways to request changes on the first row.
 - The one-line result summary on the inbox’s ready-for-review items now shows plain text instead of Markdown marks such as backticks and asterisks.
 - On a narrow screen, the to-do list and the inbox’s in-progress list no longer cut off why a paused flow run will resume by itself: the line now starts with the reason and a short time (for example “Usage limit · resumes 4:00 PM”), and the full date and time are in the tooltip. The to-do list shows a compact dispatch count, such as “1/74 dispatches”, before the flow’s name, with the full phrase in the tooltip and for screen readers.
 - Signing in to the web app as a different account now also clears what the browser remembered per node outside its local database: the last-used agent settings, workspace and flow, custom model names, the sidebar's node choices and today's count of answered requests. Before, only the local database was cleared, so a second account that could reach the same node saw the first account's choices. Theme, language and other interface preferences are kept. The privacy notes now say exactly what is cleared.

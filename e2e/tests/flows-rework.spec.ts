@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import type {
   FlowRun,
   FlowRunGetResult,
@@ -19,8 +19,8 @@ import { cliJson } from '../helpers/twin.js'
 import { CONNECT_TIMEOUT, chooseOption, pairNewBrowser, type PairedBrowser } from '../helpers/ui.js'
 
 const suffix = randomBytes(3).toString('hex')
-const project = `e2e-rework-${suffix}`
-const flow = `Update a file ${suffix}`
+const project = `rw-${suffix}`
+const flow = `Write ${suffix}`
 const title = `e2e-${suffix} update the repository`
 const nextTitle = `e2e-${suffix} second delivery`
 const note = 'Keep the query string.\nCover empty values.'
@@ -52,6 +52,91 @@ const cleanupWarning =
   (error: unknown): void => {
     console.warn(`Flow rework cleanup failed (${step})`, error)
   }
+
+async function checkGrid(page: Page, ids: readonly string[]) {
+  await page
+    .getByTestId(ids[0]!)
+    .evaluate((el) => el.parentElement?.scrollIntoView({ block: 'center', behavior: 'instant' }))
+  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  const boxes = await Promise.all(
+    ids.map((id) =>
+      page.getByTestId(id).evaluate((el) => {
+        const box = el.getBoundingClientRect()
+        return {
+          left: box.left,
+          right: box.right,
+          top: box.top,
+          bottom: box.bottom,
+          width: box.width,
+          fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+        }
+      }),
+    ),
+  )
+  expect(boxes.map(({ top }) => top)).toEqual([
+    boxes[0]!.top,
+    boxes[0]!.top,
+    boxes[2]!.top,
+    boxes[2]!.top,
+  ])
+  expect(boxes[2]!.top).toBeGreaterThan(boxes[0]!.top)
+  expect(boxes[1]!.left).toBeGreaterThan(boxes[0]!.left)
+  expect(boxes[3]!.left).toBeGreaterThan(boxes[2]!.left)
+  for (const box of boxes) {
+    expect(Math.abs(box.width - boxes[0]!.width)).toBeLessThanOrEqual(1)
+    expect(box.left).toBeGreaterThanOrEqual(0)
+    expect(box.right).toBeLessThanOrEqual(viewport.width)
+    expect(box.top).toBeGreaterThanOrEqual(0)
+    expect(Math.round(box.bottom)).toBeLessThanOrEqual(viewport.height)
+    expect(box.fits).toBe(true)
+  }
+  return boxes.map(({ top, width }) => ({ top, width }))
+}
+
+async function measureLine(line: Locator, fixture?: readonly string[], width?: number) {
+  return line.evaluate(
+    (element, { fixture, width }) => {
+      let sample = element
+      if (fixture) {
+        // 只克隆已渲染的排版节点，测长文案时不伪造 daemon 的运行状态。
+        const probe = element.cloneNode(false) as HTMLElement
+        probe.style.cssText = `position: fixed; width: ${width ?? element.getBoundingClientRect().width}px; visibility: hidden`
+        const template = element.querySelector('span')!
+        for (const [index, text] of fixture.entries()) {
+          const part = template.cloneNode(false)
+          part.textContent = index ? ` · ${text}` : text
+          if (index) probe.append(document.createElement('wbr'))
+          probe.append(part)
+        }
+        element.after(probe)
+        sample = probe
+      }
+      const rect = sample.getBoundingClientRect()
+      const result = {
+        height: rect.height,
+        lineHeight: parseFloat(getComputedStyle(sample).lineHeight),
+        parts: Array.from(sample.querySelectorAll('span')).map((part) => {
+          const box = part.getBoundingClientRect()
+          return {
+            text: part.textContent?.trim(),
+            row:
+              Math.round((box.top - rect.top) / parseFloat(getComputedStyle(sample).lineHeight)) +
+              1,
+            fits:
+              box.left >= rect.left &&
+              box.right <= rect.right &&
+              box.top >= rect.top &&
+              box.bottom <= rect.bottom &&
+              part.scrollWidth <= part.clientWidth,
+          }
+        }),
+      }
+      if (fixture) sample.remove()
+      return result
+    },
+    { fixture, width },
+  )
+}
 
 test.describe.serial('返工交付', () => {
   test.describe.configure({ timeout: 120_000 })
@@ -146,7 +231,7 @@ test.describe.serial('返工交付', () => {
       ...projectArgs,
     ]).catch(cleanupWarning('list project worktrees'))
     for (const worktree of worktreeList?.worktrees ?? [])
-      await clean(['worktrees', 'remove', worktree.id, '--delete-branch', '--yes'])
+      await clean(['worktrees', 'remove', worktree.id, '--force', '--delete-branch', '--yes'])
   })
 
   test('a. 交付后只有验收页和展开的卡片提供返工入口', async () => {
@@ -317,6 +402,21 @@ test.describe.serial('返工交付', () => {
     }
   })
 
+  async function finishAfterPermission(id: string) {
+    let requests: PermissionListResult['requests'] = []
+    await expect
+      .poll(async () => {
+        const sessions = (await detail(id)).execs.map((exec) => exec.session_id)
+        requests = (await cliJson<PermissionListResult>(readState(), ['pending'])).requests.filter(
+          (request) => sessions.includes(request.session_id),
+        )
+        return requests.length
+      }, ready)
+      .toBe(1)
+    await cli(['approve', requests[0]!.request_id])
+    await delivery(id)
+  }
+
   test('f. 对话框内链接关闭对话框并导航，Escape 和完成后归还焦点', async () => {
     const untracked = join(latest.directory, 'untracked.txt')
     writeFile(untracked, 'Uncommitted content\n')
@@ -353,17 +453,179 @@ test.describe.serial('返工交付', () => {
     await expect.poll(() => next.evaluate((el) => document.activeElement === el)).toBe(true)
 
     const id = await runAt(primary(), 4)
-    let requests: PermissionListResult['requests'] = []
-    await expect
-      .poll(async () => {
-        const sessions = (await detail(id)).execs.map((exec) => exec.session_id)
-        requests = (await cliJson<PermissionListResult>(readState(), ['pending'])).requests.filter(
-          (request) => sessions.includes(request.session_id),
-        )
-        return requests.length
-      }, ready)
-      .toBe(1)
-    await cli(['approve', requests[0]!.request_id])
-    await delivery(id)
+    await finishAfterPermission(id)
+  })
+
+  test('g. 英文和中文的手机验收动作与清单流程行', async ({ browser }) => {
+    await showReview()
+    await openReviewDialog()
+    // 工具审批让 mock 保持在运行中，直到完成测量。
+    await runNote().fill('Check permission handling.')
+    await startButton().click()
+    await expect(dialog()).toHaveCount(0, ready)
+    const active = await runAt(primary(), 5)
+    expect((await detail(active)).run.status).toBe('running')
+
+    try {
+      for (const locale of ['en-US', 'zh-CN']) {
+        const phone = await pairNewBrowser(browser, readState(), {
+          deviceName: `e2e-flow-phone-${locale}`,
+          contextOptions: {
+            locale,
+            viewport: { width: 390, height: 844 },
+            hasTouch: true,
+            isMobile: true,
+          },
+        })
+        try {
+          const mobile = phone.page
+          mobile.setDefaultTimeout(8000)
+          expect(
+            await mobile.evaluate(() => [innerWidth, matchMedia('(pointer: coarse)').matches]),
+          ).toEqual([390, true])
+          await mobile.goto('/inbox')
+          const row = mobile
+            .getByTestId('inbox-section-review')
+            .getByTestId('inbox-row')
+            .filter({ hasText: nextTitle })
+          await row.getByTestId('inbox-row-main').click()
+          await expect(mobile.getByTestId('inbox-detail-rework-run')).toBeEnabled(ready)
+          const inbox = await checkGrid(mobile, [
+            'inbox-detail-rework',
+            'inbox-detail-rework-run',
+            'inbox-detail-open-changes',
+            'inbox-detail-approve',
+          ])
+          await mobile.getByTestId('inbox-detail-review-page').click()
+          await expect(mobile.getByTestId('review-rework-run')).toBeEnabled(ready)
+          await expect(mobile.getByTestId('review-approve')).toHaveText(
+            locale === 'en-US' ? 'Approve' : '通过',
+          )
+          const review = await checkGrid(mobile, [
+            'review-rework',
+            'review-rework-run',
+            'review-drop',
+            'review-approve',
+          ])
+
+          await mobile.goto('/todos')
+          const flow = mobile
+            .getByTestId('todo-row')
+            .filter({ hasText: title })
+            .getByTestId('todo-flow')
+          await expect(flow).toBeVisible(ready)
+          const line = flow.locator('[aria-hidden="true"]')
+          const narrow = await measureLine(line)
+          expect(narrow.height).toBeLessThanOrEqual(2 * narrow.lineHeight + 1)
+          const count = narrow.parts.find(({ text }) =>
+            text?.match(locale === 'en-US' ? /1\/\d+ dispatches$/ : /派发 1\/\d+$/),
+          )
+          expect(count?.fits).toBe(true)
+          const resumeParts =
+            locale === 'en-US'
+              ? [
+                  'Usage limit · resumes Dec 31 9:00 AM',
+                  '12/74 dispatches',
+                  'Plan, build, review',
+                  'upload-service',
+                ]
+              : [
+                  '用量限额 · 12/31 09:00 自动恢复',
+                  '派发 12/74',
+                  '规划、实现、审查',
+                  'upload-service',
+                ]
+          const resume = await measureLine(line, resumeParts)
+          expect(resume.height).toBeLessThanOrEqual(2 * resume.lineHeight + 1)
+          expect(resume.parts.slice(0, 2).every((part) => part.fits)).toBe(true)
+
+          // 等审批的流程归在「现在」，用另一项正在执行的普通派发测「进行中」行。
+          const progressTitle = `Inspect slow tasks ${suffix} ${locale}`
+          const { id } = await cliJson<{ id: string }>(readState(), [
+            'todo',
+            'add',
+            progressTitle,
+            '--project',
+            project,
+          ])
+          todoIds.push(id)
+          await mobile.goto('/inbox')
+          await expect(mobile.getByTestId('inbox-page')).toBeVisible()
+          await cli(['todo', 'run', id, '--agent', 'mock', '--mode', 'plan'])
+          await mobile.getByTestId('inbox-in-progress-toggle').click()
+          const progress = mobile
+            .getByTestId('inbox-in-progress-todo')
+            .filter({ hasText: progressTitle })
+          await expect(progress).toBeVisible(ready)
+          // 在真实行的宽度和字体下测量自动恢复短句的排版，不改动运行状态。
+          const inboxLine = await progress
+            .locator('span.truncate')
+            .last()
+            .evaluate(
+              (element, text) => {
+                const probe = element.cloneNode(false) as HTMLElement
+                const width = element.getBoundingClientRect().width
+                probe.style.cssText = `position: fixed; width: ${width}px; visibility: hidden`
+                probe.textContent = text
+                element.after(probe)
+                const lengths = {
+                  width,
+                  textWidth: probe.scrollWidth,
+                  runningWidth: element.scrollWidth,
+                }
+                probe.remove()
+                return lengths
+              },
+              locale === 'en-US'
+                ? 'Usage limit · resumes Dec 31 9:00 AM · upload-service · 7 min. ago'
+                : '用量限额 · 12/31 09:00 自动恢复 · upload-service · 7 分钟前',
+            )
+          await mobile.goto('/todos')
+          await expect(flow).toBeVisible(ready)
+          const inboxResume = await measureLine(
+            line,
+            [resumeParts[0]!, 'upload-service', locale === 'en-US' ? '7 min. ago' : '7 分钟前'],
+            inboxLine.width,
+          )
+          expect(inboxResume.height).toBeLessThanOrEqual(2 * inboxResume.lineHeight + 1)
+          expect(inboxResume.parts.every((part) => part.fits)).toBe(true)
+          console.log(
+            JSON.stringify({ locale, inbox, review, narrow, resume, inboxLine, inboxResume }),
+          )
+
+          const finished = mobile
+            .getByTestId('todos-group-review')
+            .getByTestId('todo-row')
+            .filter({ hasText: progressTitle })
+          await expect(finished).toBeVisible(ready)
+
+          if (locale === 'zh-CN') {
+            const desktop = await pairNewBrowser(browser, readState(), {
+              deviceName: 'e2e-flow-wide-zh',
+              contextOptions: { locale, viewport: { width: 1280, height: 844 } },
+            })
+            try {
+              await desktop.page.goto('/todos')
+              const wideFlow = desktop.page
+                .getByTestId('todo-row')
+                .filter({ hasText: title })
+                .getByTestId('todo-flow')
+              await expect(wideFlow).toBeVisible(ready)
+              expect(await desktop.page.evaluate(() => innerWidth)).toBe(1280)
+              const wide = await measureLine(wideFlow.locator('[aria-hidden="true"]'))
+              console.log(JSON.stringify({ locale, wide }))
+              expect(Math.abs(wide.height - wide.lineHeight)).toBeLessThanOrEqual(1)
+              expect(wide.parts.every((part) => part.fits)).toBe(true)
+            } finally {
+              await desktop.context.close()
+            }
+          }
+        } finally {
+          await phone.context.close()
+        }
+      }
+    } finally {
+      await finishAfterPermission(active)
+    }
   })
 })

@@ -14,9 +14,10 @@ import { execStepLabel, useDelivery, type DeliveryState } from '@/features/todos
 import { isSessionActive, loadChangeSummary, readAfterHead, type ChangeSummary } from '@/features/todos/review'
 import { useReworkDraft } from '@/features/todos/reworkDraft'
 import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
-import { ReworkRunAction, useReworkRun } from '@/features/todos/ui/ReworkRun'
+import { reviewActionGrid, ReworkRunAction, ReworkRunHint, useReworkRun } from '@/features/todos/ui/ReworkRun'
 import type { ViewTodo } from '@/features/todos/types'
 import { shortNodeId } from '@/lib/ids'
+import { useIsWide } from '@/lib/useMediaQuery'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
@@ -152,6 +153,8 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   const canRework = online && !!session && session.archived !== true && !busy && !resolving
   const reworkKey = useReviewUi((s) => s.reworkKey)
   const reworkRun = useReworkRun(item.todo, b, online)
+  const wide = useIsWide()
+  const gridActions = !wide && !!reworkRun.source && !!session
   const [text, setText, clearText] = useReworkDraft(item.nodeId, item.todo.id)
   const [sending, setSending] = useState(false)
   // 写了一半的话还在（切到别的条目再回来）时输入框也开着
@@ -187,6 +190,31 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
       setSending(false)
     }
   }
+  const approveButton = (
+    <Button key="approve" variant="primary" disabled={!online || !canApprove(item.todo, b)} onClick={() => approve(item.todo)} data-testid="inbox-detail-approve">
+      {t('todos.reviewPage.approve')}
+    </Button>
+  )
+  const ask = (
+    <Button key="ask" disabled={!online || !session || session.archived === true || busy || resolving} onClick={() => useReviewUi.getState().open(open && text.trim() === '' ? null : item.key)} aria-expanded={open} data-testid="inbox-detail-rework">
+      {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
+    </Button>
+  )
+  const rerun = (
+    <ReworkRunAction key="rerun" item={item.todo} rework={reworkRun} online={online} reviewedSha={b.head} onReload={() => useReviewUi.getState().reload(`${item.nodeId}:${item.todo.id}`)} onSending={() => holdHandled(item.key)} onFailed={() => unmarkHandled(item.key)} focusFallback={() => inboxFocusReturn(item.key)} data-testid="inbox-detail-rework-run" />
+  )
+  const changes = session ? (
+    <Link key="changes" to="/n/$node/s/$session" params={{ node, session: session.id }} search={{ view: 'changes' } as never} className="inline-flex min-h-control items-center gap-1 rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="inbox-detail-open-changes">
+      {t('inbox.openChanges')}
+      <ExternalLink className="size-3.5" aria-hidden />
+    </Link>
+  ) : null
+  const reviewPage = (
+    <Link key="reviewPage" to="/todos/$node/$todo/review" params={{ node, todo: item.todo.id }} className="inline-flex min-h-control items-center text-sm font-medium text-accent-text hover:underline max-md:min-h-11" data-testid="inbox-detail-review-page">
+      {t('inbox.openReviewPage')}
+    </Link>
+  )
+
   return (
     <div className="space-y-3" data-testid="inbox-review-detail">
       {b.status === 'flow' && detail ? <GoalNote goal={detail.goal} nodeId={item.nodeId} todoId={item.todo.id} finished /> : null}
@@ -238,24 +266,11 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
           </p>
         ) : null}
       </section>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" disabled={!online || !canApprove(item.todo, b)} onClick={() => approve(item.todo)} data-testid="inbox-detail-approve">
-          {t('todos.reviewPage.approve')}
-        </Button>
-        <Button disabled={!online || !session || session.archived === true || busy || resolving} onClick={() => useReviewUi.getState().open(open && text.trim() === '' ? null : item.key)} aria-expanded={open} data-testid="inbox-detail-rework">
-          {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
-        </Button>
-        <ReworkRunAction item={item.todo} rework={reworkRun} online={online} reviewedSha={b.head} onReload={() => useReviewUi.getState().reload(`${item.nodeId}:${item.todo.id}`)} onSending={() => holdHandled(item.key)} onFailed={() => unmarkHandled(item.key)} focusFallback={() => inboxFocusReturn(item.key)} data-testid="inbox-detail-rework-run" />
-        {session ? (
-          <Link to="/n/$node/s/$session" params={{ node, session: session.id }} search={{ view: 'changes' } as never} className="inline-flex min-h-control items-center gap-1 rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="inbox-detail-open-changes">
-            {t('inbox.openChanges')}
-            <ExternalLink className="size-3.5" aria-hidden />
-          </Link>
-        ) : null}
-        <Link to="/todos/$node/$todo/review" params={{ node, todo: item.todo.id }} className="inline-flex min-h-control items-center text-sm font-medium text-accent-text hover:underline max-md:min-h-11" data-testid="inbox-detail-review-page">
-          {t('inbox.openReviewPage')}
-        </Link>
+      <ReworkRunHint blocked={reworkRun.blocked} />
+      <div className={gridActions ? reviewActionGrid : 'flex flex-wrap items-center gap-2'}>
+        {gridActions ? [ask, rerun, changes, approveButton] : [approveButton, ask, rerun, changes, reviewPage]}
       </div>
+      {gridActions ? reviewPage : null}
       {!online || resolving || flowNoSession || busy || session?.archived === true ? (
         <p className="text-xs text-fg-muted" role="status" data-testid="inbox-rework-why">
           {!online ? t('todos.reviewPage.reworkOffline') : resolving ? t('todos.reviewPage.resolving') : flowNoSession ? t('todos.reviewPage.flowNoSession') : session?.archived === true ? t('session.archivedHint') : b.stepActive ? t('todos.reviewPage.stepActive') : t('todos.reviewPage.reworkActive')}

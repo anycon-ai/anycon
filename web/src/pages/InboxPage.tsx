@@ -1,3 +1,4 @@
+import { RowLineParts } from '@/ui/RowLineParts'
 import { useResumeNotice } from '@/features/flows/resume'
 import { syncTwin } from '@/features/twin/service'
 import { Button } from '@/ui/Button'
@@ -356,17 +357,18 @@ function PendingTarget({ target, nodeId, onDismiss }: { target: InboxLocate; nod
 
 /**
  * 「进行中」里清单项那一行的第二行。运行停在自己会恢复的暂停上时，写原因和恢复时刻，不写「agent 在处理」：
- * 这一行会截断，这句短写并排在项目前面；带完整日期时间的整句在悬停提示和读屏里。
+ * 这句短写排在项目前面，窄屏最多换两行；带完整日期时间的整句在悬停提示和读屏里。
  */
 function InProgressTodoMeta({ todo, nodeName }: { todo: ViewTodo; nodeName: string | undefined }) {
   const { t, i18n } = useTranslation()
   const resume = useResumeNotice(todo, t, i18n.language)
-  const line = (parts: (string | null | undefined)[]): string => [...parts, formatRelative(todo.updated_ms, i18n.language)].filter(Boolean).join(' · ')
-  if (!resume) return <span className="block truncate text-xs text-fg-subtle">{line([todo.project, nodeName, t('todos.activity.working')])}</span>
-  const full = line([todo.project, nodeName, resume.when, resume.reason])
+  const time = formatRelative(todo.updated_ms, i18n.language)
+  const project = [todo.project, nodeName].filter((part): part is string => !!part)
+  if (!resume) return <span className="block truncate text-xs text-fg-subtle">{[...project, t('todos.activity.working'), time].join(' · ')}</span>
+  const full = [...project, resume.when, resume.reason, time].join(' · ')
   return (
-    <span className="block truncate text-xs text-fg-subtle" title={full}>
-      <span aria-hidden>{line([resume.short, todo.project, nodeName])}</span>
+    <span className="block text-xs text-fg-subtle" title={full}>
+      <RowLineParts parts={[resume.short, ...project, time]} />
       <span className="sr-only">{full}</span>
     </span>
   )

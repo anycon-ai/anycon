@@ -11,6 +11,7 @@ import { builtinFlow, flowExec, flowRun, gitStatus, mockAgent, nodeEntry, nodeIn
 import { FakeRpc } from '@/test/fakeRpc'
 import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
+import { resetViewport, setViewport } from '@/test/viewport'
 import { setRpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { useNodes } from '@/stores/nodes'
@@ -138,7 +139,10 @@ beforeEach(async () => {
   forgetLibrary()
   useGit.setState({ bySession: {} })
 })
-afterEach(() => setRpc(null))
+afterEach(() => {
+  resetViewport()
+  setRpc(null)
+})
 
 it('the label sent to agents is, byte for byte, the one the daemon writes', () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
@@ -158,6 +162,45 @@ describe('the entry', () => {
     await mount()
     expect(await screen.findByTestId('review-rework-run')).toHaveTextContent('Rework in a new run…')
     expect(screen.getByTestId('review-rework')).toHaveTextContent('Ask in the session…')
+  })
+
+  it.each([
+    ['phone', ['review-rework', 'review-rework-run', 'review-drop', 'review-approve']],
+    ['desktop', ['review-approve', 'review-rework', 'review-rework-run', 'review-drop']],
+  ] as const)('keeps review actions in reading order on %s', async (viewport, order) => {
+    setViewport(viewport)
+    await mount()
+    const approve = screen.getByTestId('review-approve')
+    const bar = approve.parentElement!
+    expect([...bar.children].map((child) => child.getAttribute('data-testid'))).toEqual(order)
+    expect(bar).toHaveClass(viewport === 'phone' ? 'grid-cols-2' : 'flex-wrap')
+    act(() => handleFlowRunChanged(N, { run: flowRun({ id: 'r7', todo_id: 't1', status: 'paused' }) }))
+    expect(screen.getByTestId('rework-active')).toBe(bar.previousElementSibling)
+    expect(bar.children).toHaveLength(4)
+  })
+
+  it('keeps a single flex row when rework is unavailable on a phone', async () => {
+    setViewport('phone')
+    capabilities({ flow_rework: false })
+    await mount()
+    const bar = screen.getByTestId('review-approve').parentElement!
+    expect(bar).toHaveClass('flex-wrap')
+    expect([...bar.children].map((child) => child.getAttribute('data-testid'))).toEqual([
+      'review-approve', 'review-rework', 'review-drop',
+    ])
+  })
+
+  it('groups the inbox changes actions before approval on a phone', async () => {
+    setViewport('phone')
+    await seed()
+    render(<Inbox />)
+    await settle()
+    const bar = screen.getByTestId('inbox-detail-approve').parentElement!
+    expect(bar).toHaveClass('grid-cols-2')
+    expect([...bar.children].map((child) => child.getAttribute('data-testid'))).toEqual([
+      'inbox-detail-rework', 'inbox-detail-rework-run', 'inbox-detail-open-changes', 'inbox-detail-approve',
+    ])
+    expect(screen.getByTestId('inbox-detail-review-page')).toBe(bar.nextElementSibling)
   })
 
   it('is disabled while the node is not reachable', async () => {

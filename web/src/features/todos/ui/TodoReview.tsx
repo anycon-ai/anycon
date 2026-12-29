@@ -13,6 +13,7 @@ import { loadDiffPatch } from '@/features/worktree/diff'
 import { describeGitError } from '@/features/worktree/errors'
 import { formatDateTime } from '@/lib/format'
 import { shortNodeId } from '@/lib/ids'
+import { useIsWide } from '@/lib/useMediaQuery'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
@@ -32,14 +33,14 @@ import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
 import { CleanupDialog } from './CleanupDialog'
 import { FlowFinished, ReviewChecks } from './FlowDeliveryParts'
-import { ReworkRunAction, useReworkRun } from './ReworkRun'
+import { reviewActionGrid, ReworkRunAction, ReworkRunHint, useReworkRun } from './ReworkRun'
 import { SessionRef } from './TodoHistory'
 
 const DiffView = lazy(() => import('@/features/session/ui/DiffView').then((m) => ({ default: m.DiffView })))
 
 /**
  * 验收页的内容（`/todos/:node/:todo/review`，spec/web.md § 4.12）：先给结论（agent 最后一段话、改了几个文件和行数、审查器拒绝过几次），
- * 然后是文件列表，点开看 diff；三个动作固定在底部：通过、再改改…、不要了。通过之后可以让 agent 提交、推送并开 PR——那一步要先把这个会话的
+ * 然后是文件列表，点开看 diff；验收动作固定在底部：通过、再改改…、不要了。通过之后可以让 agent 提交、推送并开 PR——那一步要先把这个会话的
  * 「不 push」关掉，必须由用户明确确认。手机上一个文件一屏，左右切换。
  */
 export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }) {
@@ -62,6 +63,8 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const resume = useResumeNotice(item, t, i18n.language)
   const closed = item.state === 'done' || item.state === 'dropped'
   const reworkRun = useReworkRun(item, delivery, online)
+  const wide = useIsWide()
+  const gridActions = !wide && !!reworkRun.source
 
   // ---- 改动统计 ----
   const sessionId = session?.id
@@ -213,6 +216,25 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
 
   const node = shortNodeId(nodeId, order)
   const title = cleanOneLine(item.title)
+
+  const approve = (
+    <Button key="approve" variant="primary" disabled={closed} onClick={() => void setTodoState(item, 'done')} data-testid="review-approve">
+      {t('todos.reviewPage.approve')}
+    </Button>
+  )
+  const ask = (
+    <Button key="ask" disabled={!canRework} onClick={() => setReworking((r) => !r)} aria-expanded={reworking} data-testid="review-rework">
+      {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
+    </Button>
+  )
+  const rerun = (
+    <ReworkRunAction key="rerun" item={item} rework={reworkRun} online={online} reviewedSha={changes.head} onReload={() => setRefreshTick((n) => n + 1)} data-testid="review-rework-run" />
+  )
+  const dropAction = (
+    <Button key="dropAction" variant="outline-danger" disabled={closed} onClick={() => void drop()} data-testid="review-drop">
+      {t('todos.reviewPage.drop')}
+    </Button>
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="todo-review">
@@ -411,7 +433,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
         </div>
       </div>
 
-      {/* 三个动作固定在底部，手机上一直在 */}
+      {/* 验收动作固定在底部，手机上一直在 */}
       <div className="shrink-0 border-t border-border bg-bg px-3 pt-2 pb-safe-2" data-testid="review-actions">
         <div className="mx-auto max-w-page-narrow space-y-2">
           {reworking ? (
@@ -448,17 +470,9 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
               {reworkWhy}
             </p>
           ) : null}
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button variant="primary" disabled={closed} onClick={() => void setTodoState(item, 'done')} data-testid="review-approve">
-              {t('todos.reviewPage.approve')}
-            </Button>
-            <Button disabled={!canRework} onClick={() => setReworking((r) => !r)} aria-expanded={reworking} data-testid="review-rework">
-              {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
-            </Button>
-            <ReworkRunAction item={item} rework={reworkRun} online={online} reviewedSha={changes.head} onReload={() => setRefreshTick((n) => n + 1)} data-testid="review-rework-run" />
-            <Button variant="outline-danger" disabled={closed} onClick={() => void drop()} data-testid="review-drop">
-              {t('todos.reviewPage.drop')}
-            </Button>
+          <ReworkRunHint blocked={reworkRun.blocked} />
+          <div className={gridActions ? reviewActionGrid : 'flex flex-wrap items-center justify-end gap-2'}>
+            {gridActions ? [ask, rerun, dropAction, approve] : [approve, ask, rerun, dropAction]}
           </div>
         </div>
       </div>

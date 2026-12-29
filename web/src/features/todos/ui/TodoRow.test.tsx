@@ -99,7 +99,8 @@ describe('TodoRow with an unfinished flow run', () => {
   const put = (over: Parameters<typeof flowRun>[0]) => handleFlowRunChanged('n1', { run: flowRun({ dispatches: 3, ...over }) })
   const name = '3 of 74 dispatches used · Plan, build, review'
   const shortName = '3/74 dispatches · Plan, build, review'
-  const shown = () => screen.getByTestId('todo-flow').querySelector('[aria-hidden]')!.textContent
+  const parts = () => screen.getByTestId('todo-flow').querySelector('[aria-hidden]')!
+  const shown = () => parts().textContent?.replace(/ · proj$/, '')
   beforeEach(() => {
     resetFlowRuns()
     node(true)
@@ -111,8 +112,12 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(shown()).toBe(shortName)
     const flow = screen.getByTestId('todo-flow')
     expect(flow).toHaveAttribute('title', name)
-    expect(flow.nextSibling?.textContent).toBe(' · ')
-    expect(flow.nextSibling?.nextSibling?.textContent).toMatch(/^proj(?:$| · )/)
+    expect([...parts().querySelectorAll('span')].map((part) => part.textContent)).toEqual([
+      '3/74 dispatches', ' · Plan, build, review', ' · proj',
+    ])
+    expect(parts()).toHaveClass('max-md:max-h-[2lh]')
+    expect(parts().firstElementChild).toHaveClass('max-md:whitespace-pre')
+    expect(flow.querySelector('.sr-only')!.textContent).toBe(`${name} · proj`)
   })
 
   it.each([
@@ -128,7 +133,7 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(full.startsWith(`Resumes automatically at ${formatDateTime(at, 'en')} · `)).toBe(true)
     expect(full.endsWith(name)).toBe(true)
     expect(full).not.toContain('Paused')
-    expect(line.querySelector('.sr-only')!.textContent).toBe(full)
+    expect(line.querySelector('.sr-only')!.textContent).toBe(`${full} · proj`)
   })
 
   const today = new Date(2026, 11, 30, 9, 0)
@@ -153,10 +158,16 @@ describe('TodoRow with an unfinished flow run', () => {
       put({ status, dispatches: 12, pause: when ? { reason: 'usage_limit', resume_at_ms: when.getTime() } : undefined })
       row()
       expect(shown()).toBe(expected)
+      if (when === tomorrow) {
+        const chunks = [...parts().querySelectorAll('span')].map((part) => part.textContent)
+        expect(chunks).toEqual(lang === 'en'
+          ? ['Usage limit · resumes Dec 31 9:00 AM', ' · 12/74 dispatches', ' · Plan, build, review', ' · proj']
+          : ['用量限额 · 12/31 09:00 自动恢复', ' · 派发 12/74', ' · 规划、实现、审查', ' · proj'])
+      }
       const line = screen.getByTestId('todo-flow')
       const full = line.getAttribute('title')
       expect(full).toContain(lang === 'en' ? '12 of 74 dispatches used' : '已派发 12 / 74 次')
-      expect(line.querySelector('.sr-only')!.textContent).toBe(full)
+      expect(line.querySelector('.sr-only')!.textContent).toBe(`${full} · proj`)
     } finally {
       await i18next.changeLanguage('en')
       vi.useRealTimers()

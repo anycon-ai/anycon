@@ -21,7 +21,23 @@ export function useReworkRun(item: ViewTodo, delivery: DeliveryState, online: bo
   if (offered && delivery.detail) kept.current = { detail: delivery.detail, sessionId: delivery.session?.id }
   const usable = supported && item.state !== 'done' && item.state !== 'dropped'
   const source = usable && (offered || (delivery.status === 'pending' && !online)) ? kept.current : undefined
-  return { source }
+  const active = useFlowRuns((s) => latestActiveRun(s.nodes[item.node_id], item.id) !== undefined)
+  const full = (item.runs?.length ?? 0) >= MAX_RUNS_PER_TODO
+  const blocked = source ? (full ? 'full' : active ? 'active' : undefined) : undefined
+  return { source, blocked }
+}
+
+// 窄屏的四个动作按 DOM 顺序放两行；按钮文字可折行。
+export const reviewActionGrid = 'grid grid-cols-2 gap-2 [&>*]:h-auto [&>*]:min-h-control [&>*]:min-w-0 [&>*]:justify-center [&>*]:py-1 [&>*]:text-center [&>*]:whitespace-normal [&>*]:[overflow-wrap:anywhere]'
+
+export function ReworkRunHint({ blocked }: Pick<ReturnType<typeof useReworkRun>, 'blocked'>) {
+  const { t } = useTranslation()
+  if (!blocked) return null
+  return (
+    <p className="text-right text-xs text-fg-muted" data-testid={blocked === 'full' ? 'rework-full' : 'rework-active'}>
+      {t(blocked === 'full' ? 'flows.rework.full' : 'flows.rework.error.runActive')}
+    </p>
+  )
 }
 
 export function ReworkRunAction({ item, rework, online, reviewedSha, onReload, onSending, onFailed, focusFallback, 'data-testid': testId }: {
@@ -40,24 +56,18 @@ export function ReworkRunAction({ item, rework, online, reviewedSha, onReload, o
   'data-testid': string
 }) {
   const { t } = useTranslation()
-  const active = useFlowRuns((s) => latestActiveRun(s.nodes[item.node_id], item.id) !== undefined)
-  const { source } = rework
+  const { source, blocked } = rework
   if (!source) return null
-  const full = (item.runs?.length ?? 0) >= MAX_RUNS_PER_TODO
   return (
-    <>
-      <Button
-        data-testid={testId}
-        disabled={!online || full || active}
-        onClick={(e) => {
-          useReworkDialog.getState().show({ nodeId: item.node_id, todoId: item.id, ...source, reviewedSha, knownRuns: item.runs ?? [], opener: e.currentTarget, focusFallback: focusFallback?.(), onReload, onSending, onFailed })
-          onReload()
-        }}
-      >
-        {t('flows.rework.action')}
-      </Button>
-      {full ? <p className="w-full text-right text-xs text-fg-muted" data-testid="rework-full">{t('flows.rework.full')}</p> : null}
-      {active && !full ? <p className="w-full text-right text-xs text-fg-muted" data-testid="rework-active">{t('flows.rework.error.runActive')}</p> : null}
-    </>
+    <Button
+      data-testid={testId}
+      disabled={!online || !!blocked}
+      onClick={(e) => {
+        useReworkDialog.getState().show({ nodeId: item.node_id, todoId: item.id, ...source, reviewedSha, knownRuns: item.runs ?? [], opener: e.currentTarget, focusFallback: focusFallback?.(), onReload, onSending, onFailed })
+        onReload()
+      }}
+    >
+      {t('flows.rework.action')}
+    </Button>
   )
 }

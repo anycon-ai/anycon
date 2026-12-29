@@ -47,6 +47,11 @@ async function runAt(todo: string, count: number) {
 
 const cli = (args: string[]) => runCli(readState(), args)
 const repo = (cwd: string, ...args: string[]) => git(readState(), cwd, ...args)
+const cleanupWarning =
+  (step: string) =>
+  (error: unknown): void => {
+    console.warn(`Flow rework cleanup failed (${step})`, error)
+  }
 
 test.describe.serial('返工交付', () => {
   test.describe.configure({ timeout: 120_000 })
@@ -118,10 +123,10 @@ test.describe.serial('返工交付', () => {
   })
 
   test.afterAll(async () => {
-    await device?.context.close().catch(() => undefined)
-    const clean = (args: string[]) => cli(args).catch(() => undefined)
+    await device?.context.close().catch(cleanupWarning('close browser context'))
+    const clean = (args: string[]) => cli(args).catch(cleanupWarning(args.join(' ')))
     for (const todo of todoIds) {
-      const ownRuns = await runs(todo).catch(() => undefined)
+      const ownRuns = await runs(todo).catch(cleanupWarning(`list runs for ${todo}`))
       for (const run of ownRuns ?? []) {
         if (run.status !== 'done' && run.status !== 'cancelled')
           await clean(['flow', 'cancel', run.id])
@@ -134,12 +139,12 @@ test.describe.serial('返工交付', () => {
     const sessionList = await cliJson<{ sessions: { id: string }[] }>(readState(), [
       'ls',
       ...projectArgs,
-    ]).catch(() => undefined)
+    ]).catch(cleanupWarning('list project sessions'))
     for (const session of sessionList?.sessions ?? []) await clean(['delete', session.id, '--yes'])
     const worktreeList = await cliJson<{ worktrees: { id: string }[] }>(readState(), [
       'worktrees',
       ...projectArgs,
-    ]).catch(() => undefined)
+    ]).catch(cleanupWarning('list project worktrees'))
     for (const worktree of worktreeList?.worktrees ?? [])
       await clean(['worktrees', 'remove', worktree.id, '--delete-branch', '--yes'])
   })

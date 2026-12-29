@@ -396,6 +396,25 @@ describe('an open dialog', () => {
     expect(screen.getByTestId('rework-close')).toHaveFocus()
   })
 
+  it('keeps Close focused across a draft update and a further run', async () => {
+    const user = userEvent.setup()
+    await mount()
+    await fill(user)
+    act(() => handleFlowRunChanged(N, { run: flowRun({ id: 'r7', todo_id: 't1', status: 'running' }) }))
+    expect(screen.getByTestId('rework-changed')).toHaveFocus()
+    await user.tab()
+    const close = screen.getByTestId('rework-close')
+    expect(close).toHaveFocus()
+
+    act(() => useRunReworkNotes.getState().set(N, 't1', 'Updated draft'))
+    expect(screen.getByText('Updated draft', { selector: 'pre' })).toBeVisible()
+    expect(close).toHaveFocus()
+
+    await newerFinished('r8')
+    expect(screen.getByTestId('rework-close')).toBe(close)
+    expect(close).toHaveFocus()
+  })
+
   it.each([
     ['unknown', () => ({ events: [], has_more: true, next_before_seq: 1 })],
     ['error', () => { throw linkError() }],
@@ -551,6 +570,9 @@ async function loseReply(user: ReturnType<typeof userEvent.setup>): Promise<Flow
   return starts()[0]!
 }
 
+const resendMovedMessage = 'The result has changed. The node found no run for this request and did not start one. Check the to-do and review the result again before starting another rework.'
+const earlierRequestUnknown = 'The earlier request may still have started a run. If it did, the to-do will show it.'
+
 describe('a reply that never came', () => {
   it('freezes the dialog to exactly what was sent, and resends it byte for byte', async () => {
     const link = losingStart()
@@ -610,7 +632,7 @@ describe('a reply that never came', () => {
     expect(useReworkDialog.getState().target).toBeUndefined()
   })
 
-  it.each(['foreign run', 'moved during resend'] as const)('keeps the sent request and its uncertain outcome after %s', async (reason) => {
+  it.each(['foreign run', 'moved during resend'] as const)('shows the sent request and what is known after %s', async (reason) => {
     losingStart()
     const user = userEvent.setup()
     const sent = await loseReply(user)
@@ -625,19 +647,40 @@ describe('a reply that never came', () => {
       expect(starts()[1]).toEqual(sent)
     }
     const warning = screen.getByTestId('rework-changed')
-    expect(warning).toHaveTextContent('Close this dialog')
-    expect(warning).toHaveTextContent('The earlier request may still have started a run. If it did, the to-do will show it.')
-    expect(warning).not.toHaveTextContent('Nothing was started.')
     if (reason === 'moved during resend') {
-      expect(warning).toHaveTextContent('The node refused the resend because the result changed.')
+      expect(warning).toHaveTextContent(resendMovedMessage)
+      expect(warning).not.toHaveTextContent(earlierRequestUnknown)
       expect(warning).toHaveTextContent(`You looked at ${HEAD.slice(0, 12)}. The result is now at ${'e'.repeat(12)}.`)
+    } else {
+      expect(warning).toHaveTextContent('Close this dialog')
+      expect(warning).toHaveTextContent(earlierRequestUnknown)
+      expect(warning).not.toHaveTextContent(resendMovedMessage)
     }
+    expect(screen.getByText('Text sent in the request')).toBeVisible()
+    expect(screen.queryByText('What the agents receive')).toBeNull()
     expect(screen.getByTestId('rework-request')).toHaveTextContent('Flow: Plan, build, review')
     expect(screen.getByTestId('rework-request')).toHaveTextContent(`Start commit sent: ${HEAD.slice(0, 12)}`)
     expect(screen.getByTestId('rework-sent').textContent).toBe(`${REWORK_LABEL}\nKeep the query string`)
     expect(screen.queryByTestId('rework-note')).toBeNull()
     expect(screen.queryByTestId('rework-resend')).toBeNull()
     expect(screen.getByTestId('rework-close')).toBeEnabled()
+  })
+
+  it('shows the resolved outcome in a toast when the dialog closed before the moved reply', async () => {
+    losingStart()
+    const user = userEvent.setup()
+    const sent = await loseReply(user)
+    const reply = Promise.withResolvers<void>()
+    rpc.handlers[METHODS.FLOW_START] = () => reply.promise.then(() => refuse('invalid', 'rework.sha', 'moved', 'e'.repeat(40)))
+
+    await user.click(resend())
+    expect(starts()[1]).toEqual(sent)
+    await user.click(screen.getByTestId('rework-close'))
+    expect(screen.queryByTestId('dispatch-dialog')).toBeNull()
+    expect(useUi.getState().toasts).toHaveLength(0)
+
+    await act(async () => reply.resolve())
+    expect(useUi.getState().toasts).toMatchObject([{ kind: 'error', text: resendMovedMessage }])
   })
 
   it('the resend is refused: says why, and only closing is left; reopening starts over', async () => {

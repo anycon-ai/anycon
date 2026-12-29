@@ -142,10 +142,10 @@ export function ReworkChanged({ note, reviewed, head, refusal, request, onClose 
   return (
     <>
       <div className="space-y-1 rounded-md border border-warning/40 bg-warning-subtle p-2" ref={warning} tabIndex={-1} role="alert" data-testid="rework-changed">
-        <p>{t('flows.rework.changed')}</p>
+        <p>{t(refusal === 'resend' ? 'flows.rework.resendMoved' : 'flows.rework.changed')}</p>
         {reviewed && head ? <p>{t('flows.rework.changedCommits', { reviewed: shortSha(reviewed), head: shortSha(head) })}</p> : null}
-        {refusal ? <p>{t(refusal === 'first' ? 'flows.rework.nothingStarted' : 'flows.rework.resendMoved')}</p> : null}
-        {request ? <p>{t('flows.rework.earlierRequestUnknown')}</p> : null}
+        {refusal === 'first' ? <p>{t('flows.rework.nothingStarted')}</p> : null}
+        {request && refusal !== 'resend' ? <p>{t('flows.rework.earlierRequestUnknown')}</p> : null}
       </div>
       {request ? <ReworkRequestDetails request={request} /> : null}
       {note ? (

@@ -31,7 +31,7 @@ export type ReworkPhase =
   | { kind: 'sending'; request: SentRework }
   /** 回执没到，不知道成没成：表单冻结，只能原样再发或关掉。 */
   | { kind: 'unknown'; request: SentRework; resending: boolean; error: string | null }
-  /** 回执丢了之后交付变了，可能已开始第一次发送的运行。 */
+  /** 回执丢了之后交付变了；带 `moved` 表示重发确认没有找到这条请求的运行。 */
   | { kind: 'changed'; request: SentRework; moved?: MovedDelivery }
   /** 原样再发被节点明确拒绝：只能关掉，重新打开从头来。 */
   | { kind: 'refused'; request: SentRework; error: string }
@@ -155,7 +155,7 @@ async function deliver(target: ReworkDialogTarget, request: SentRework, retry = 
     await startFlow(target.nodeId, request.params)
   } catch (cause) {
     const message = reworkError(cause, i18n.t) ?? flowError(cause, i18n.t)
-    // RPC 错误只说明这一次发送被拒绝；第一次的回执丢了时，仍不知道它成没成。
+    // 节点串行处理返工开始，在核对交付前先按 run_id 返回已有运行。重发收到 moved 表示当时没有找到这条请求的运行，也没有开始新的。
     if (cause instanceof RpcCallError && cause.kind === 'rpc') {
       target.onFailed?.()
       const head = cause.rpc?.data?.head
@@ -166,7 +166,7 @@ async function deliver(target: ReworkDialogTarget, request: SentRework, retry = 
         dispatch(target, { type: 'refused', message, moved })
         if (moved) target.onReload()
       } else if (moved && retry) {
-        toast.error(`${i18n.t('flows.rework.resendMoved')} ${i18n.t('flows.rework.earlierRequestUnknown')}`)
+        toast.error(i18n.t('flows.rework.resendMoved'))
       } else toast.error(message)
       return cause
     }

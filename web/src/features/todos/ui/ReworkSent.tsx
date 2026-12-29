@@ -60,7 +60,7 @@ export function ReworkRequestDetails({ request: { params, flowName } }: { reques
         <p title={params.rework.sha}>{t('flows.rework.requestFrom', { sha: shortSha(params.rework.sha) })}</p>
       </div>
       <div className="space-y-1">
-        <p className="font-medium">{t('flows.rework.sentTitle')}</p>
+        <p className="font-medium">{t('flows.rework.requestText')}</p>
         <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="rework-sent">
           {reworkSegment(params.rework.note)}
         </pre>

@@ -289,6 +289,30 @@
     "chooseLoop": "Choose an action",
     "again": "Run one more round",
     "proceed": "Leave the loop and continue",
+    "gateEstimate": {
+      "range_one": "Approving this step will take {{min}} to {{max}} more dispatches; the last one is the overall check.",
+      "range_other": "Approving these {{count}} steps will take {{min}} to {{max}} more dispatches; the last one is the overall check.",
+      "none": "No steps are left: approving takes 1 more dispatch, the overall check.",
+      "excluded": "Any step that has to be run again (for example after a failure, a node restart or a takeover) and rounds you add later are not included.",
+      "runLimit": "This run: {{used}} of {{max}} used, {{left}} left.",
+      "dayLimit": "Today on this node, all runs: {{left}} of {{cap}} left.",
+      "run": {
+        "short": "This run’s limit: not enough left even if every step passes first time. The run will pause when the limit is reached; you can raise it when you resume.",
+        "maybe": "This run’s limit: the run may pause if steps need more than one round.",
+        "finalOnly": "This run’s limit: not enough left for the overall check. The run will pause instead of starting it; you can raise the limit when you resume."
+      },
+      "day": {
+        "short": "Today’s limit on this node: not enough left even if every step passes first time. The run will pause if it reaches the limit today, and will not resume by itself.",
+        "maybe": "Today’s limit on this node: the run may pause if steps need more than one round, and will not resume by itself.",
+        "finalOnly": "Today’s limit on this node: not enough left for the overall check. If it is still used up when the check is due, the run will pause and will not resume by itself."
+      },
+      "node": {
+        "short": "{{name}}: its share of these dispatches is {{min}} to {{max}}, and it does not have enough turns left even if every step passes first time. When it refuses a step the run pauses, tries again a few times, then waits for you.",
+        "shortFixed": "{{name}}: its share of these dispatches is {{min}}, and it does not have enough turns left. When it refuses a step the run pauses, tries again a few times, then waits for you.",
+        "maybe": "{{name}}: its share of these dispatches is {{min}} to {{max}}; the run may pause if steps need more than one round."
+      },
+      "otherNode": "An agent on another node also has that node’s own limits, which are not included."
+    },
     "approveGate": "Approve and continue",
     "stopGate": "Stop flow",
     "loadingDraft": "Loading the draft…",

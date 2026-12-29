@@ -102,6 +102,16 @@ it('approves a review gate with the edited and pruned draft', async () => {
   })
 })
 
+it('shows the dispatch estimate at the plan approval gate', async () => {
+  const user = userEvent.setup()
+  rpc.handlers[METHODS.FLOW_CONFIG_GET] = () => ({ config: { paused: false, daily_dispatches: 100, max_sessions: 2 }, today: { dispatches: 40 }, active_sessions: 0 })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  await user.click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(await screen.findByTestId('flow-gate-estimate')).toHaveTextContent('these 2 steps will take 5 to 13 more dispatches')
+  expect(await screen.findByTestId('flow-gate-day-limit')).toHaveTextContent('60 of 100 left.')
+})
+
 it('stops a gate without submitting the draft', async () => {
   const user = userEvent.setup()
   rpc.handlers[METHODS.FLOW_GATE_ANSWER] = () => flowRun({ status: 'cancelled' })

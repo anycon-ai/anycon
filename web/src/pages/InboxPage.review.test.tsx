@@ -11,6 +11,7 @@ import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { resetViewport, setViewport } from '@/test/viewport'
 import { setRpc } from '@/transport/instance'
+import { formatDateTime } from '@/lib/format'
 import { inboxNowCount } from '@/features/inbox/derive'
 import { getInboxSnapshot, inboxNowCountFromStores } from '@/features/inbox/model'
 import { useReviewUi } from '@/features/inbox/ui/ReviewParts'
@@ -584,5 +585,37 @@ describe('focus after confirming, while the dialog is still animating out', () =
     await flush()
     await confirmWhileOpen('inbox-dismiss', 'a', 'dropped')
     expect(document.activeElement).toBe(rowMain('later b'))
+  })
+})
+
+describe('In progress: an item whose flow run resumes by itself', () => {
+  const at = Date.UTC(2030, 0, 2, 3, 4)
+  const row = async (): Promise<HTMLElement> => {
+    await userEvent.setup().click(screen.getByTestId('inbox-in-progress-toggle'))
+    return screen.getByTestId('inbox-in-progress-todo')
+  }
+  const item = todoItem({ id: 'w1', title: 'Work item', activity: 'working' as never, sessions: ['s1'] as never })
+  const paused = { status: 'paused' as const, pause: { reason: 'usage_limit' as const, resume_at_ms: at } }
+  afterEach(() => endRuns())
+
+  it('says when it resumes and why, not that the agent is working', async () => {
+    startRun(A, 'w1', paused)
+    await load(item)
+    const el = await row()
+    expect(el).toHaveTextContent(`Resumes automatically at ${formatDateTime(at, 'en')} · the agent hit its usage limit`)
+    expect(el).not.toHaveTextContent('Agent is working')
+  })
+
+  it.each(['item', 'run'] as const)('keeps “Agent is working” while a session of the %s is still busy', async (whose) => {
+    startRun(A, 'w1', paused)
+    const extra = whose === 'item' ? { id: 's1', todo_id: 'w1' } : { id: 's2', flow_run: { run_id: 'run-w1' } }
+    useSessions.setState({ list: { [extra.id]: { ...summary({ status: 'running', ...extra } as never), node_id: A, cached_seq: 0 } as never }, pending: {}, open: {} })
+    await load(item)
+    expect(await row()).toHaveTextContent('Agent is working')
+  })
+
+  it('keeps “Agent is working” when the browser has no run summary', async () => {
+    await load(item)
+    expect(await row()).toHaveTextContent('Agent is working')
   })
 })

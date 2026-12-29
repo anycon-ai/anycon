@@ -24,6 +24,7 @@ use tokio::sync::Notify;
 
 use crate::clients::{Caller, Clients};
 use crate::daemon::Ctx;
+use crate::flows::exec::auto_resume_at;
 use crate::sessions::Sessions;
 use crate::store::{Store, StoreError};
 use crate::util::now_ms;
@@ -311,7 +312,7 @@ pub async fn compute_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<T
     let local = if todo.sessions.is_empty() { None } else { Some(Box::pin(local_activity(sessions, todo)).await) };
     let remote = Box::pin(remote_activity(sessions, todo)).await;
     let run = if todo.runs.is_empty() { None } else { run_activity(sessions, todo).await };
-    let merged = [local, remote, run].into_iter().flatten().reduce(merge_activity);
+    let merged = merge_with_run(local, remote, run);
     // 只有被取消的运行、没有会话和远程项：没有 activity
     if todo.sessions.is_empty() && todo.remote.is_empty() {
         return merged;
@@ -319,31 +320,87 @@ pub async fn compute_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<T
     merged.or(Some(TodoActivity::Waiting))
 }
 
+/// 自动恢复的时刻过了多久还没恢复，这次暂停就不再算「自己会恢复」（docs/spec/daemon.md § 30.11）。恢复失败时调度器每
+/// [`RETRY_MS`](crate::flows::sched::RETRY_MS)（5 秒）再试，几分钟里已经试过几十次；过了这么久还停着，说明自己好不了
+/// （快照解析不出来、恢复一直报错等），要人看一眼。这个时刻不发通知：`activity` 是读的时候算的，下一次读清单或这一项
+/// 有别的变化时才看得到。
+const RESUME_OVERDUE_GRACE_MS: u64 = 5 * 60 * 1000;
+
+/// 定在 `resume_at_ms` 的自动恢复在 `now_ms` 还指望得上：没到点，或者刚过点不久。
+fn resume_still_expected(resume_at_ms: Option<u64>, now_ms: u64) -> bool {
+    resume_at_ms.is_some_and(|at| now_ms <= at.saturating_add(RESUME_OVERDUE_GRACE_MS))
+}
+
+/// 最近一次流程运行对这一项 `activity` 的贡献。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunActivity {
+    /// 和别的来源一样按 [`merge_activity`] 合并。
+    Plain(TodoActivity),
+    /// 暂停着、daemon 到点自己恢复（[`auto_resume_at`]），当前会话也没有在等审批：没有事要人做，但让位于别处等人的事。
+    Resuming,
+}
+
+/// 本机会话、远程项和流程运行合起来。自己会恢复的暂停不按普通的 `working` 合并：`working` 会盖过别处的 `waiting`，而那是
+/// 人还没做的决定。别处先照常合并（本机和远程之间仍是 `working` 优先），合出来是 `waiting` 就是 `waiting`，否则是
+/// `working`：有没有这次运行，都不会让这一项比没有它时更偏向 `waiting`。
+fn merge_with_run(
+    local: Option<TodoActivity>,
+    remote: Option<TodoActivity>,
+    run: Option<RunActivity>,
+) -> Option<TodoActivity> {
+    let others = [local, remote].into_iter().flatten();
+    match run {
+        None => others.reduce(merge_activity),
+        Some(RunActivity::Plain(run)) => others.chain([run]).reduce(merge_activity),
+        Some(RunActivity::Resuming) => Some(match others.reduce(merge_activity) {
+            Some(TodoActivity::Waiting) => TodoActivity::Waiting,
+            _ => TodoActivity::Working,
+        }),
+    }
+}
+
+/// 运行当前执行的会话里有没有在等审批的。读不出来时返回错误，由调用方决定按哪边算。
+async fn run_waits_permission(sessions: &Arc<Sessions>, run_id: &str) -> Result<bool, StoreError> {
+    let current = sessions.store().flow_current_sessions(run_id).await.inspect_err(|e| {
+        tracing::warn!(error = %e, "cannot read the current sessions of a flow run");
+    })?;
+    for sid in current {
+        if sessions.status_of(&sid).await.is_some_and(|(status, _)| status == SessionStatus::WaitingPermission) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 30.11）：`running` 是 `working`，当前执行的会话在等审批时是
-/// `waiting`；`waiting`、`paused` 是 `waiting`；`done` 看它的会话在运行结束之后的情况（[`done_run_activity`]）；`cancelled` 不算。
-async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActivity> {
+/// `waiting`；`waiting` 是 `waiting`；`paused` 是 `waiting`，daemon 到点自己恢复、且没过点太久的除外
+/// （[`RunActivity::Resuming`]、[`resume_still_expected`]）；
+/// `done` 看它的会话在运行结束之后的情况（[`done_run_activity`]）；`cancelled` 不算。
+async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<RunActivity> {
     use anycon_protocol::FlowRunStatus;
     match sessions.store().flow_latest_run(&todo.id).await {
         Ok(Some((run_id, FlowRunStatus::Running))) => {
-            let current = match sessions.store().flow_current_sessions(&run_id).await {
-                Ok(s) => s,
+            let waiting = run_waits_permission(sessions, &run_id).await.unwrap_or(false);
+            Some(RunActivity::Plain(if waiting { TodoActivity::Waiting } else { TodoActivity::Working }))
+        }
+        Ok(Some((run_id, FlowRunStatus::Paused))) => {
+            let resumes = match sessions.store().flow_run_get(&run_id).await {
+                Ok(run) => run.is_some_and(|run| resume_still_expected(auto_resume_at(&run), sessions.flow_now_ms())),
                 Err(e) => {
-                    tracing::warn!(error = %e, "cannot read the current sessions of a flow run");
-                    Vec::new()
+                    tracing::warn!(error = %e, "cannot read a paused flow run");
+                    false
                 }
             };
-            let mut waiting = false;
-            for sid in current {
-                if sessions.status_of(&sid).await.is_some_and(|(status, _)| status == SessionStatus::WaitingPermission)
-                {
-                    waiting = true;
-                    break;
-                }
+            // 另一条车道的会话在暂停期间照常干活，可能停在审批上
+            // 读不出来按在等算：暂停着的运行宁可让人看一眼
+            if resumes && matches!(run_waits_permission(sessions, &run_id).await, Ok(false)) {
+                Some(RunActivity::Resuming)
+            } else {
+                Some(RunActivity::Plain(TodoActivity::Waiting))
             }
-            Some(if waiting { TodoActivity::Waiting } else { TodoActivity::Working })
         }
         Ok(Some((run_id, FlowRunStatus::Done))) => match done_run_activity(sessions, &todo.id, &run_id).await {
-            Ok(a) => Some(a),
+            Ok(a) => Some(RunActivity::Plain(a)),
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the sessions of a finished flow run");
                 None
@@ -351,7 +408,7 @@ async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActiv
         },
         // 取消是人的决定：不让这一项因此停在「等你」
         Ok(Some((_, FlowRunStatus::Cancelled))) | Ok(None) => None,
-        Ok(Some(_)) => Some(TodoActivity::Waiting),
+        Ok(Some(_)) => Some(RunActivity::Plain(TodoActivity::Waiting)),
         Err(e) => {
             tracing::warn!(error = %e, "cannot read the latest flow run of a todo");
             None
@@ -1466,6 +1523,41 @@ mod tests {
 
     fn ls(status: SessionStatus, last: Option<TurnOutcome>) -> LinkedSession {
         LinkedSession { status, background_tasks: 0, held_result: false, last_turn: last, result_recorded: true }
+    }
+
+    #[test]
+    fn a_resume_long_past_its_time_is_no_longer_expected() {
+        let at = 1_000_000;
+        assert!(!resume_still_expected(None, at));
+        for now in [0, at - 1, at, at + RESUME_OVERDUE_GRACE_MS] {
+            assert!(resume_still_expected(Some(at), now), "{now}");
+        }
+        assert!(!resume_still_expected(Some(at), at + RESUME_OVERDUE_GRACE_MS + 1));
+        assert!(resume_still_expected(Some(u64::MAX), u64::MAX));
+    }
+
+    #[test]
+    fn a_resuming_run_yields_to_anything_waiting_and_otherwise_is_working() {
+        use TodoActivity::*;
+        let all = [None, Some(Working), Some(Waiting), Some(Review)];
+        for local in all {
+            for remote in all {
+                // 别处合出来是 `waiting`（一边 `waiting`、另一边不是 `working`）才是 `waiting`
+                let others = [local, remote].into_iter().flatten().reduce(merge_activity);
+                let want = if others == Some(Waiting) { Waiting } else { Working };
+                assert_eq!(
+                    merge_with_run(local, remote, Some(RunActivity::Resuming)),
+                    Some(want),
+                    "{local:?} {remote:?}"
+                );
+            }
+        }
+        assert_eq!(merge_with_run(Some(Waiting), Some(Working), Some(RunActivity::Resuming)), Some(Working));
+        assert_eq!(merge_with_run(Some(Waiting), Some(Review), Some(RunActivity::Resuming)), Some(Waiting));
+        // 别的运行状态照旧合并
+        assert_eq!(merge_with_run(Some(Waiting), None, Some(RunActivity::Plain(Working))), Some(Working));
+        assert_eq!(merge_with_run(None, Some(Review), Some(RunActivity::Plain(Waiting))), Some(Waiting));
+        assert_eq!(merge_with_run(None, None, None), None);
     }
 
     #[test]

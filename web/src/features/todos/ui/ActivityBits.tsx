@@ -1,6 +1,7 @@
 import { Blend, Bot, User } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { SessionDot } from '@/components/StatusDot'
+import { useResumeNotice } from '@/features/flows/resume'
 import { useSessions } from '@/stores/sessions'
 import { Chip } from '@/ui/Misc'
 import { activityOf, handlerOf, listGroupOf, wasDispatched } from '../activity'
@@ -49,4 +50,20 @@ export function LinkedStatus({ item }: { item: Pick<ViewTodo, 'sessions' | 'stat
 export function activityLabelKey(item: Pick<ViewTodo, 'activity' | 'state' | 'handler'>): string | null {
   const a = activityOf(item)
   return a ? `todos.activity.${a}` : null
+}
+
+/**
+ * 详情和验收页的 `activity` 标签。`working` 而运行停在自己会恢复的暂停上时，写恢复时刻和原因，不写「agent 在处理」。
+ */
+export function ActivityChip({ item, testId }: { item: Pick<ViewTodo, 'node_id' | 'id' | 'sessions' | 'activity' | 'state'>; testId: string }) {
+  const { t, i18n } = useTranslation()
+  const activity = activityOf(item)
+  const resume = useResumeNotice(item, t, i18n.language)
+  if (!activity) return null
+  const text = activity === 'working' && resume ? `${resume.when} · ${resume.reason}` : t(`todos.activity.${activity}`)
+  return (
+    <Chip tone={activity === 'review' ? 'success' : activity === 'waiting' ? 'warning' : 'info'} testId={testId} dataState={activity} title={text}>
+      {text}
+    </Chip>
+  )
 }

@@ -26,6 +26,15 @@ export function watchFlowRun(nodeId: string, id: string, listener: (update: RunU
   }
 }
 
+/** 这一项没结束的那次运行。列表可能旧、多于一条，取最晚开始的。返回的是列表里的对象本身，可以直接当 selector 的结果。 */
+export function latestActiveRun(runs: Record<string, FlowRun> | undefined, todoId: string): FlowRun | undefined {
+  let latest: FlowRun | undefined
+  for (const run of Object.values(runs ?? {})) {
+    if (run.todo_id === todoId && isActiveRun(run) && (!latest || run.started_ms > latest.started_ms)) latest = run
+  }
+  return latest
+}
+
 export function handleFlowRunChanged(nodeId: string, notice: FlowRunChanged): void {
   const run = notice?.run
   if (!supportsFlow(nodeId) || !run?.id) return

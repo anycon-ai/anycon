@@ -19,12 +19,12 @@ async fn finished(r: &mut Rig) -> (String, String, String, String) {
     (run, todo, sid(0), sid(1))
 }
 
-async fn item(r: &Rig, todo: &str) -> Todo {
+pub(super) async fn item(r: &Rig, todo: &str) -> Todo {
     let mut c = r.td().local_cli_client();
     c.call(r.td(), methods::TODO_GET, json!({ "id": todo })).await.unwrap()
 }
 
-async fn wait_activity(r: &Rig, todo: &str, want: Option<TodoActivity>) {
+pub(super) async fn wait_activity(r: &Rig, todo: &str, want: Option<TodoActivity>) {
     let ok = eventually(T, || async { item(r, todo).await.activity == want }).await;
     assert!(ok, "activity never became {want:?}: {:?}", item(r, todo).await.activity);
 }
@@ -67,13 +67,13 @@ fn is_result(d: &TodoEventData) -> bool {
 }
 
 /// 这个会话现在用的假进程。
-fn handle_of(r: &Rig, sid: &str) -> Arc<anycon_daemon::testutil::HandleLog> {
+pub(super) fn handle_of(r: &Rig, sid: &str) -> Arc<anycon_daemon::testutil::HandleLog> {
     let i = r.td().fake.spawns.lock().unwrap().iter().rposition(|s| s.session_id == sid).unwrap();
     r.td().fake.handle(i)
 }
 
 /// 到现在为止 `todo.changed` 里这一项的 `activity`。
-fn changes(r: &mut Rig, todo: &str) -> Vec<Option<TodoActivity>> {
+pub(super) fn changes(r: &mut Rig, todo: &str) -> Vec<Option<TodoActivity>> {
     r.watcher
         .drain_now()
         .into_iter()

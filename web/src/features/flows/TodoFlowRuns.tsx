@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { FlowRun } from '@/protocol'
+import type { FlowRun, SessionWorktree } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { formatDateTime } from '@/lib/format'
 import { shortNodeId } from '@/lib/ids'
 import { Button } from '@/ui/Button'
+import { CopyButton } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import type { ViewTodo } from '@/features/todos/types'
 import { RunOutline, PauseDetail } from './RunOutline'
@@ -87,6 +88,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
           {hold ? <p>{t(hold === 'judge' || hold === 'capacity' || hold === 'node_paused' ? `flows.hold.${hold}` : 'flows.unknownStatus')}</p> : null}
         </div>
       ) : null}
+      {run?.worktree ? <RunWorktree worktree={run.worktree} hidePath={status === 'paused' && run.pause?.reason === 'merge_conflict'} /> : null}
       {error ? (
         <p className="flex flex-wrap items-center gap-2 text-danger" role="alert">
           {t('flows.runLoadFailed')}
@@ -110,6 +112,42 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
         </div>
       </Dialog>
     </article>
+  )
+}
+
+/**
+ * 运行干活的分支和 worktree 路径（相对项目目录）。目录删掉了或不见了不写路径；删掉的 worktree 的分支可能一起删了（分支上没有
+ * 自己的提交时 daemon 会删，协议里看不出删没删），只当文字写、不给复制。没建成的连分支也清掉了，整段不写。合并冲突停着时
+ * 路径由冲突那一段给（可能是某条车道的目录），这里不再写一个。
+ */
+function RunWorktree({ worktree, hidePath }: { worktree: SessionWorktree; hidePath: boolean }) {
+  const { t } = useTranslation()
+  if (worktree.state === 'failed') return null
+  const removed = worktree.state === 'removed'
+  const noPath = hidePath || removed || worktree.state === 'missing'
+  return (
+    <dl className="space-y-1" data-testid="flow-run-worktree">
+      <div data-testid="flow-run-branch">
+        <dt className="text-xs text-fg-subtle">{t('info.branch')}</dt>
+        <dd className="flex items-center justify-between gap-2">
+          <span className="min-w-0 select-text font-mono text-[0.8125rem] break-all [unicode-bidi:plaintext]">{worktree.branch}</span>
+          {removed ? (
+            <span className="shrink-0 text-xs text-fg-subtle">{t('worktree.state.removed')}</span>
+          ) : (
+            <CopyButton text={worktree.branch} label={t('git.copyBranch')} iconOnly testId="flow-run-branch-copy" />
+          )}
+        </dd>
+      </div>
+      {noPath ? null : (
+        <div data-testid="flow-run-path">
+          <dt className="text-xs text-fg-subtle">{t('info.workdir')}</dt>
+          <dd className="flex items-center justify-between gap-2">
+            <span className="min-w-0 select-text font-mono text-[0.8125rem] break-all [unicode-bidi:plaintext]">{worktree.path}</span>
+            <CopyButton text={worktree.path} label={t('flows.copyReviewPath')} iconOnly testId="flow-run-path-copy" />
+          </dd>
+        </div>
+      )}
+    </dl>
   )
 }
 

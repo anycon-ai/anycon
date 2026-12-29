@@ -28,9 +28,9 @@ import { cleanHintText } from '@/lib/hint'
 import { unreachableText } from '@/lib/unreachable'
 import { bodyError, cleanOneLine, TWIN_BODY_BYTES, utf8Bytes, type FieldError } from '../validate'
 import { dueFromInput } from './CaptureForm'
-import { activityOf, isReview } from '../activity'
+import { isReview } from '../activity'
 import { DispatchDialog } from './DispatchDialog'
-import { HandlerChip, LinkedStatus } from './ActivityBits'
+import { ActivityChip, HandlerChip, LinkedStatus } from './ActivityBits'
 import { MoveTodoDialog } from './MoveTodoDialog'
 import { AutoCloseField, RepeatField, RepeatFromChip, RepeatTemplateChip, repeatInputText, repeatSummary, useNodeSupportsInterval, useNodeSupportsRepeat } from './RepeatBits'
 import { formOf, repeatFromInput, repeatInputProblem, repeatToInput } from '../repeat'
@@ -82,7 +82,6 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   const runNowBlockedId = useId()
   const [runningNow, setRunningNow] = useState(false)
   const [runNowError, setRunNowError] = useState<{ message: string; copyId?: string } | null>(null)
-  const activity = activityOf(item)
   // 有别的支持清单的节点才有「移到另一个节点…」
   // 周期项（模板）不能移：移过去的只是一份普通的项，规则会丢
   const otherNodeSupportsTodo = useNodes((s) => s.order.some((id) => id !== item.node_id && s.byId[id]?.info?.capabilities.todo === true))
@@ -194,11 +193,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
             {t('todos.byOther')}
           </Chip>
         ) : null}
-        {activity ? (
-          <Chip tone={activity === 'review' ? 'success' : activity === 'waiting' ? 'warning' : 'info'} testId="todo-activity" dataState={activity}>
-            {t(`todos.activity.${activity}`)}
-          </Chip>
-        ) : null}
+        <ActivityChip item={item} testId="todo-activity" />
         <LinkedStatus item={item} />
         <HandlerChip item={item} />
         <RepeatTemplateChip item={item} />

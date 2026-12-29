@@ -287,6 +287,14 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarte
           </p>
         ) : null}
 
+        {item.unsynced || item.failed ? (
+          // 单次会话和流程都由节点用它存着的文字组装消息
+          <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle p-2" role="note" data-testid="dispatch-unsaved">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+            {t('dispatch.unsaved')}
+          </p>
+        ) : null}
+
         {flowSupported && <FlowPicker ref={flowPicker} node={nodeId} routing={routing} flowId={flowId} change={setFlowId} busy={busy} />}
         {flowSupported && <RecentFlow node={nodeId} project={project} routing={routing} flowId={flowId} change={chooseRecentFlow} busy={busy} />}
 

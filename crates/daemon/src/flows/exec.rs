@@ -31,9 +31,9 @@ use std::sync::Arc;
 
 use anycon_protocol::{
     methods, AgentStatus, ConfigOptionKind, ErrorCode, Flow, FlowAt, FlowChanges, FlowExec, FlowExecStatus,
-    FlowGateForm, FlowHold, FlowNode, FlowOutput, FlowPause, FlowPauseReason, FlowReport, FlowRun, FlowRunChanged,
-    FlowRunExec, FlowRunOutcome, FlowRunStatus, RpcError, SessionCreateParams, SessionDeleteParams, SessionSendParams,
-    SessionSettings, TodoEvent, TodoEventData, WorktreeDisposal, FLOW_BUILTIN_PREFIX,
+    FlowGateForm, FlowGoal, FlowHold, FlowNode, FlowOutput, FlowPause, FlowPauseReason, FlowReport, FlowRun,
+    FlowRunChanged, FlowRunExec, FlowRunOutcome, FlowRunStatus, RpcError, SessionCreateParams, SessionDeleteParams,
+    SessionSendParams, SessionSettings, TodoEvent, TodoEventData, WorktreeDisposal, FLOW_BUILTIN_PREFIX,
 };
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -484,12 +484,22 @@ pub struct Loaded {
     /// 运行开始时的提交（`flow_runs.base_sha`，消息里「This run's branch started at commit」）。
     pub base_sha: String,
     pub lanes: Vec<super::run_store::LaneRow>,
+    /// 开始时清单项的标题和正文；升级前开始的运行没有。读法见 [`Loaded::goal_text`]。
+    pub goal: Option<FlowGoal>,
 }
 
 impl Loaded {
     /// 线路上的执行记录（`engine` 的函数吃这个）。
     pub fn exec_list(&self) -> Vec<FlowExec> {
         self.execs.iter().map(|e| e.exec.clone()).collect()
+    }
+
+    /// 这次运行用的清单项标题和正文：开始时记下的那一份，没记下的用 `todo` 现在的。运行里要清单项文字的地方都经这里。
+    pub(super) fn goal_text<'a>(&'a self, todo: &'a anycon_protocol::Todo) -> (&'a str, &'a str) {
+        match &self.goal {
+            Some(g) => (&g.title, &g.body),
+            None => (&todo.title, &todo.body),
+        }
     }
 }
 
@@ -533,7 +543,8 @@ pub async fn load(c: &Ctx, run_id: &str) -> Result<Load, StoreError> {
         errors: Vec::new(),
     };
     let lanes = c.store.flow_lanes(run_id).await?;
-    Ok(Load::Run(Box::new(Loaded { run, flow, overrides, execs, base_sha: base.base_sha, lanes })))
+    let goal = c.store.flow_run_goal(run_id).await?;
+    Ok(Load::Run(Box::new(Loaded { run, flow, overrides, execs, base_sha: base.base_sha, lanes, goal })))
 }
 
 // ---------------------------------------------------------------- 定义里的 agent 步骤
@@ -1963,7 +1974,8 @@ async fn start_step_in_lane(
                 value: i.value,
                 start_sha: "",
             });
-            let req = super::judge::request(question, values, &todo.title, &todo.body, item, &inputs);
+            let (title, body) = l.goal_text(&todo);
+            let req = super::judge::request(question, values, title, body, item, &inputs);
             job = Some(Box::pin(super::judge::call(permit, req, values.clone())));
             FlowExecKind::Judge
         }
@@ -2305,6 +2317,7 @@ async fn create_inner(c: &Arc<Ctx>, l: &Loaded, execs: &[FlowExec], exec: &FlowE
         Err(_) => return later,
     };
     // 消息
+    let (goal_title, goal_body) = l.goal_text(&todo);
     let resolved = engine::inputs_for(&l.flow, execs, &exec.node, &exec.at);
     let item = engine::current_item(&l.flow, execs, &exec.at);
     let item_sha =
@@ -2314,8 +2327,8 @@ async fn create_inner(c: &Arc<Ctx>, l: &Loaded, execs: &[FlowExec], exec: &FlowE
     } else {
         compose::compose_message(&ComposeInput {
             prompt: def.prompt,
-            goal_title: &todo.title,
-            goal_body: &todo.body,
+            goal_title,
+            goal_body,
             item: item.as_ref().map(|i| ItemContext {
                 index: i.index,
                 count: i.count,

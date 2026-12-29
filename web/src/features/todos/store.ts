@@ -169,6 +169,14 @@ export function viewOf(state: Pick<TodosState, 'nodes' | 'outbox'>, nodeIds: rea
   return out
 }
 
+/**
+ * 节点手里的这一项（缓存里 daemon 最近一次给的），不叠待发改动：要说「节点上现在是什么」时用它，界面上显示清单项用 `useTodoView`。
+ * 缓存里没有时是 `undefined`。
+ */
+export function useNodeTodo(nodeId: string, todoId: string): Todo | undefined {
+  return useTodos((s) => s.nodes[nodeId]?.items[todoId])
+}
+
 export function useTodoView(nodeIds: readonly string[]): ViewTodo[] {
   const nodes = useTodos((s) => s.nodes)
   const outbox = useTodos((s) => s.outbox)

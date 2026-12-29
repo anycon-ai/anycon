@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 
 use anycon_protocol::{
-    FlowAt, FlowConfig, FlowExec, FlowExecError, FlowExecStatus, FlowGateWait, FlowLimits, FlowNode, FlowPause,
-    FlowRemoteCheck, FlowReport, FlowRun, FlowRunRole, FlowRunStatus, TodoActor,
+    FlowAt, FlowConfig, FlowExec, FlowExecError, FlowExecStatus, FlowGateWait, FlowGoal, FlowLimits, FlowNode,
+    FlowPause, FlowRemoteCheck, FlowReport, FlowRun, FlowRunRole, FlowRunStatus, TodoActor,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -69,6 +69,8 @@ pub struct NewRun {
     pub base_sha: String,
     /// 开始时的快照，JSON：`format`、`roles`、`body`。
     pub definition: String,
+    /// 开始时清单项的标题和正文。`flow.start` 总是给；`None` 只用来造升级前开始的运行。
+    pub goal: Option<FlowGoal>,
 }
 
 /// 运行加它的快照（`flow.run_get`）。
@@ -298,6 +300,13 @@ impl Store {
             .fetch_optional(self.pool())
             .await?
             .map(|r| r.get(0)))
+    }
+
+    /// 运行开始时清单项的标题和正文。`None`：运行不存在，或者是记下它之前开始的。
+    pub async fn flow_run_goal(&self, id: &str) -> Result<Option<FlowGoal>, StoreError> {
+        let goal: Option<Option<String>> =
+            sqlx::query_scalar("SELECT goal FROM flow_runs WHERE id = ?").bind(id).fetch_optional(self.pool()).await?;
+        goal.flatten().map(|g| from_json(&g)).transpose()
     }
 
     pub async fn flow_run_get(&self, id: &str) -> Result<Option<FlowRun>, StoreError> {
@@ -841,8 +850,8 @@ pub async fn flow_run_insert_on(conn: &mut SqliteConnection, n: &NewRun) -> Resu
     let r = &n.run;
     sqlx::query(
         "INSERT INTO flow_runs (id, todo_id, flow_id, flow_name, project, base, base_display, base_sha, definition, roles, \
-         status, pause, limits, dispatches, overrides, worktree_id, last_seq, started_by, started_ms, finished_ms, checks) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{}',NULL,?,?,?,?,?)",
+         status, pause, limits, dispatches, overrides, worktree_id, last_seq, started_by, started_ms, finished_ms, checks, \
+         goal) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{}',NULL,?,?,?,?,?,?)",
     )
     .bind(&r.id)
     .bind(&r.todo_id)
@@ -863,6 +872,7 @@ pub async fn flow_run_insert_on(conn: &mut SqliteConnection, n: &NewRun) -> Resu
     .bind(r.started_ms as i64)
     .bind(r.finished_ms.map(|v| v as i64))
     .bind(if r.checks.is_empty() { None } else { Some(json_of(&r.checks)?) })
+    .bind(n.goal.as_ref().map(json_of).transpose()?)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -1486,5 +1496,23 @@ mod tests {
         assert_eq!(exec.remote_node, None);
         assert_eq!(exec.output_sha.as_deref(), Some("out"));
         assert_eq!(exec.branch, None);
+    }
+
+    #[tokio::test]
+    async fn goal_migration_leaves_existing_runs_without_a_recorded_text() {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0032_flow_runs.sql")).execute(&mut db).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO flow_runs (id, todo_id, flow_id, flow_name, project, base, base_display, base_sha, definition, \
+             roles, status, limits, started_by, started_ms) \
+             VALUES ('r','t','f','n','p','b','b','s','{}','{}','waiting','{}','{}',1)",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0038_flow_goal.sql")).execute(&mut db).await.unwrap();
+        let goal: Option<String> =
+            sqlx::query_scalar("SELECT goal FROM flow_runs WHERE id='r'").fetch_one(&mut db).await.unwrap();
+        assert_eq!(goal, None);
     }
 }

@@ -348,7 +348,7 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 
 `--deadline` 同 `todo --due` 的时间格式：`YYYY-MM-DD`（当天 00:00 UTC），或 RFC 3339 时刻（如 `2027-12-01T09:00:00Z`、`2027-12-01T17:00+08:00`，秒可省，不带小数秒）。新设置的截止时间须在未来。
 
-所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more }`（取完本次查看的执行记录，`has_more` 为 `false`），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`，`check ls` 为 `{ checks }`，`check set` 为 `FlowCheck`，`check rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。
+所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more, goal? }`（取完本次查看的执行记录，`has_more` 为 `false`；`goal` 是运行开始时清单项的 `{ title, body }`，节点给了才有），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`，`check ls` 为 `{ checks }`，`check set` 为 `FlowCheck`，`check rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。
 
 anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status`、`check ls` 以及不带设置选项的 `config`。`run` 是替在这个会话里发消息的人做的（[daemon.md § 22.9](daemon.md#229-会话里的-agent-替用户派发开始运行)）：请求带 `origin_session`（环境里的 `ANYCON_SESSION_ID`），节点只在这个会话当前这一轮是人发消息开的、还在进行时接受，运行的 `started_by` 是那个人、另带会话 id；环境里没有 `ANYCON_SESSION_ID` 时在连接前拒绝，节点没有公布 `capabilities.dispatch_from_session` 时不发 `flow.start`，节点回 `forbidden`（`data.field = "origin_session"`）时写明原因，都是退出码 5。其余命令（包括 `draft`、`check set`、`check rm`、`pause`、`cancel`、`resume`、`approve`、`stop`）在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这些是客户端护栏，权限边界见 [daemon.md § 30.12](daemon.md#3012-rpc)。
 

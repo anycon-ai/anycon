@@ -51,6 +51,24 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('changes the node has not saved', () => {
+  it.each([
+    ['pending', { unsynced: true }],
+    ['rejected', { unsynced: true, failed: { code: 'invalid', message: 'no' } }],
+  ] as const)('warns that the agent gets the saved text while an edit is %s, without blocking', (_, over) => {
+    setup([claude()])
+    render(<DispatchDialog item={item({ project: 'proj', ...over } as Partial<ViewTodo>)} open onOpenChange={vi.fn()} />)
+    expect(screen.getByTestId('dispatch-unsaved')).toHaveTextContent('The agent will get the text the node has saved.')
+    expect(screen.getByTestId('dispatch-send')).toBeEnabled()
+  })
+
+  it('says nothing for a saved item', () => {
+    setup([claude()])
+    render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={vi.fn()} />)
+    expect(screen.queryByTestId('dispatch-unsaved')).toBeNull()
+  })
+})
+
 describe('what is needed before it can be sent', () => {
   it('shows a warning and sends the saved dangerous mode without another confirmation', async () => {
     const user = userEvent.setup()

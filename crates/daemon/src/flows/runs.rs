@@ -55,7 +55,7 @@ pub async fn runs(c: &Ctx, p: FlowRunsParams) -> RpcResult<FlowRunsResult> {
     Ok(FlowRunsResult { runs, has_more })
 }
 
-/// `flow.run_get`：运行、开始时的快照和执行记录。
+/// `flow.run_get`：运行、开始时的快照（流程定义和清单项的文字）和执行记录。
 pub async fn run_get(c: &Ctx, p: FlowRunGetParams) -> RpcResult<FlowRunGetResult> {
     check_run_id(&p.id)?;
     let detail = c.store.flow_run_detail(&p.id).await.map_err(internal)?.ok_or_else(run_not_found)?;
@@ -85,7 +85,8 @@ pub async fn run_get(c: &Ctx, p: FlowRunGetParams) -> RpcResult<FlowRunGetResult
         .flow_execs_page(&run.id, p.after_seq.unwrap_or(0), EXECS_MAX, EXECS_MAX_BYTES)
         .await
         .map_err(internal)?;
-    Ok(FlowRunGetResult { run, flow, execs, has_more })
+    let goal = c.store.flow_run_goal(&run.id).await.map_err(internal)?;
+    Ok(FlowRunGetResult { run, flow, execs, has_more, goal })
 }
 
 /// `flow.run_cancel`：对任何没结束的运行。

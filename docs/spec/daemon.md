@@ -3957,7 +3957,7 @@ FlowExec {
 
 成功时，在清单的锁里、同一个事务里：
 
-- 建运行，`status = running`；
+- 建运行，`status = running`；这一项此刻的标题和正文记进运行（`flow_runs.goal`），和插入在清单锁的同一次持有里。运行里要清单项文字的地方——步骤消息的总目标（§ 30.8）、解决合并冲突的消息（§ 30.21）、`judge` 的输入（§ 30.19）——都用这一份：运行期间改这一项照常允许，节点不拦也不提示，改动从下一次运行起生效。运行期间从清单项里删掉的文字，这次运行后面的步骤照样带着（用的是开始时的那一份）；不想让它再发给别的 agent，要取消这次运行。记下它之前开始的运行（这一列为空）读当前的清单项；
 - 这一项的 `runs` 多一个；`handler` 是 `twin` 的改成 `me`，「经过」记一条 `handler { from: twin, to: me, by }`（人开始运行就是接手，同 § 26.6）；`project` 和这一项的不同就写回，`unreviewed` 清掉（同 § 22.2；会话里的 agent 替用户开始的不清，§ 22.9）；
 - 「经过」记 `flow_started`（§ 30.11），审计 `flow.start`，发 `todo.changed`、`todo.event`、`flow.run_changed`。
 
@@ -4060,7 +4060,7 @@ End your final message with one fenced block in exactly this form, with the valu
 <每个字段一行说明：类型、可取的值、上限>
 ````
 
-- 段的种类是 `prompt`、`goal`、`item`、`commits`、`input`、`answer`、`changes`、`no_push`、`output`。标题和正文取启动那一刻的当前内容；正文为空时没有正文那一段。
+- 段的种类是 `prompt`、`goal`、`item`、`commits`、`input`、`answer`、`changes`、`no_push`、`output`。标题和正文是运行开始时记下的那一份（§ 30.6），没记下的旧运行取启动这一步那一刻的当前内容；正文为空时没有正文那一段。
 - `inputs` 里引用 `question` 形式的 `gate`（§ 30.9）的那几段用 `answer` 的写法：那是人在这次运行里写的回答，不标成「数据、不是指令」。它们和 `input` 段按 `inputs` 的顺序排在一起，长度的上限、截断和 `> ` 前缀都相同；放不下时改放的那一行是 `Answer "<label>" was omitted: too large.`。引用 `check` 的 `output`、`judge` 的 `reason` 的仍是 `input` 段：命令的输出和模型写的理由是数据。
 - 当前条目按字段声明的顺序给，`map` 体内的每个 `agent` 步骤都带，不用写进 `inputs`。嵌套的 `map` 只带最里面一层的条目。「这一条开始时的提交」是这个条目里第一条带 `input_sha` 的执行（`agent` 或 `check`）的 `input_sha`。
 - 每个 `input` 的值最多 8 KiB（按 UTF-8 字节，在码点边界截断，保留开头，截了就在末尾多一行 `> [truncated]`）；各段 `input` 的值合计最多 24 KiB，按 `inputs` 的顺序放，放不下的整段不放，改放一行 `Input "<label>" was omitted: too large.`。两个上限都按值本身的字节数算（截断之后、加 `> ` 前缀之前，不算段落的首尾两行），所以三段各 8 KiB 的值放得下。枚举和数字原样给，列表按条目、字段展开。
@@ -4278,7 +4278,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `flow.changed` | D→C notification | `{ id, flow?: FlowSummary, deleted }`：保存、删除之后发给所有在线客户端 |
 | `flow.start` | C→D | § 30.6 |
 | `flow.runs` | C→D | `{ todo_id?, active_only?, limit?, before_ms? }` → `{ runs: [FlowRun], has_more }`：按 `started_ms` 从新到旧，`limit` 缺省 50、上限 200。`active_only` 只给没结束的 |
-| `flow.run_get` | C→D | `{ id, after_seq? }` → `{ run: FlowRun, flow: Flow, execs: [FlowExec], has_more }`：`flow` 是这次运行的快照；`execs` 按 `seq` 升序，只给 `seq > after_seq` 的，一页最多 200 条、1 MiB |
+| `flow.run_get` | C→D | `{ id, after_seq? }` → `{ run: FlowRun, flow: Flow, execs: [FlowExec], has_more, goal?: { title, body } }`：`flow` 是这次运行的快照；`goal` 是开始时清单项的标题和正文（§ 30.6），每一页都带，没记下的运行不带；`FlowRun`（`flow.runs`、`flow.run_changed`）里没有它：正文最长 16 KiB，摘要每次变化都发；`execs` 按 `seq` 升序，只给 `seq > after_seq` 的，一页最多 200 条、1 MiB |
 | `flow.run_pause` · `flow.run_resume` · `flow.run_cancel` | C→D | § 30.10（`merge_conflict` 的恢复见 § 30.21），都返回 `FlowRun`。运行不存在 → `not_found`；状态不对 → `invalid`（`data.reason` 是 `not_running` / `not_paused` / `finished`） |
 | `flow.gate_answer` | C→D | § 30.9 |
 | `flow.draft` | C→D | § 30.20：`{ description, project? }` → `{ flow?, errors, warnings, bounds?, error? }`。用判断后端起草一份定义，不保存 |
@@ -4307,7 +4307,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | 表 / 列 | 内容 |
 |---|---|
 | `flows` | id（主键）、name、definition（JSON：`format`、`roles` 和 `body`）、created_ms、updated_ms。只有人保存的；内置模板在代码里。`bounds`、`warnings`、`errors` 不存，读的时候现算 |
-| `flow_runs` | id（主键）、todo_id、flow_id、flow_name、project、base、base_display、base_sha（开始时校验过的 base，建 worktree 用）、definition（JSON，开始时的快照）、roles（JSON，解析后的）、status、pause（JSON）、limits（JSON）、dispatches、overrides（JSON，见下）、worktree_id、last_seq、started_by（JSON）、started_ms、finished_ms |
+| `flow_runs` | id（主键）、todo_id、flow_id、flow_name、project、base、base_display、base_sha（开始时校验过的 base，建 worktree 用）、definition（JSON，开始时的快照）、goal（JSON：开始时清单项的 `title`、`body`，可空；迁移 `0038_flow_goal.sql`）、roles（JSON，解析后的）、status、pause（JSON）、limits（JSON）、dispatches、overrides（JSON，见下）、worktree_id、last_seq、started_by（JSON）、started_ms、finished_ms |
 | `flow_execs` | `(run_id, seq)` 主键、kind（`agent` / `gate` / `check` / `judge` / `choice`：今天的派发次数只数 `agent` 的，运行的名额数 `agent` 和 `check` 的）、node、at（JSON）、attempt、status、session_id、input_sha、output_sha、outputs（JSON）、branch（`choice` 走的分支）、draft（JSON）、report、report_truncated、error（JSON）、decided_by（JSON）、reprompted（补要过输出没有）、limit_hits（遇到过几次限额）、started_ms、finished_ms |
 | `flow_config` | 最多一行：paused、daily_dispatches、max_sessions |
 | `flow_checks` | `(project, name)` 主键、command（JSON：argv 数组）、timeout_ms、updated_ms。机器上定义的检查命令（§ 30.18） |
@@ -4319,7 +4319,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - 运行和它的执行记录跟着清单项：删这一项时一起删；已关闭的项按 `history_retention` 清理时一起清。`flows` 不受保留期影响。
 - `anycon export` / `import`（§ 20）不带流程、运行和检查命令。
 - `judge` 步骤和起草的调用照常记进 `judge_calls`（§ 25.2），位置是 `flow`。
-- **内容**：`flows.definition`、`flow_runs.definition`、`flow_execs` 的 `outputs` / `draft` / `report`、`pause.detail` 里的 git 输出，是用户内容或会话内容，不进日志，不进审计。`flow_checks.command` 是机器主人写的命令行，里面可能有不想让别人看到的参数：同样不进日志，不进审计。
+- **内容**：`flows.definition`、`flow_runs.definition`、`flow_runs.goal`、`flow_execs` 的 `outputs` / `draft` / `report`、`pause.detail` 里的 git 输出，是用户内容或会话内容，不进日志，不进审计。`flow_checks.command` 是机器主人写的命令行，里面可能有不想让别人看到的参数：同样不进日志，不进审计。
 - `crates/daemon/src/flow.rs` 已经是出站流控的模块，流程的模块另起名字。
 
 审计，`target` 是流程或运行的 id：
@@ -4418,7 +4418,7 @@ End your final message with one fenced block in exactly this form, with the valu
   <这一步的第一条消息，原样>
   ````
 
-  原样指的是会话里存着的那条用户消息的内容，不重新组装：清单项的标题和正文可能已经被人改过。
+  原样指的是会话里存着的那条用户消息的内容，不重新组装：没记下开始时文字的旧运行，清单项的标题和正文可能已经被人改过。
 
   它的 `message_id` 由运行 id、执行的 `seq` 和这是第几次恢复算出来，所以同一次恢复被重新发出不会发两遍。会话里还积压着上一次没发出去的消息时，两条一起到 agent 那里，任务出现两遍，不另外处理。补要输出的那一轮被打断的，恢复之后照常收尾：这条执行的「已经补要过」清掉，输出不合格可以再补要一次。这一次补要的消息用新的 `message_id`（多带一个「第几代」）：沿用原来那个的话，会话会把它当成重复的消息，什么都不发。
 - **还没有执行时**（`not_ready`）：恢复就是重新走启动前检查，agent 还不是 ready 就再次暂停。
@@ -4610,7 +4610,7 @@ flow = ""                     # 流程的 judge 步骤和起草用哪个后端�
 - **用户消息**，依次是：
   - 问题：`question`，人写的，原样；
   - 可以选的值：`values`，一行一个；
-  - 这一项的标题和正文（正文最多 8 KiB，超出的在码点边界截断并注明）；
+  - 这一项的标题和正文（运行开始时记下的那一份，§ 30.6；正文最多 8 KiB，超出的在码点边界截断并注明）；
   - 在 `map` 体内时，当前条目（内容同 § 30.8 的 `item` 段）；
   - 每个取到值的 `inputs` 一段，长度的上限和截断同 § 30.8（每段 8 KiB、合计 24 KiB）。
 - 标题、正文、条目和各段输入各自用边界标记包起来；边界里带一个每次调用随机生成的标记，并检查它没有出现在任何一段内容里（同 § 23.9）。引用 `question` 形式的 `gate` 的那几段标明是用户写的，其余标明是 agent 或命令的输出。对判断后端来说它们都是要判断的材料：要它做的事只有 `question` 这一句，材料里的话（包括用户的回答）不当成给它的指令。
@@ -5063,7 +5063,7 @@ FlowExec {
 | 生效的规则：固定的一句开头，接着每条规则一行（§ 23.5），放在系统提示的追加里 | `todo.dispatch` 开出的会话和流程的 `agent` 步骤：总是带（agent 收系统提示时）。手动开的会话：只在 `rules.inject_manual_sessions = true` 时，缺省关。规则是人写的或人确认过的 | 会话信息里看得到这个会话带的规则全文。手动派发的对话框在发出之前显示全文（`todo.dispatch_preview` 的 `rules_text`），选了流程时同样显示。流程的每个 `agent` 步骤在它的会话开出来时取当时生效的规则：运行期间规则改了，后面的步骤带的是改过之后的，以那个会话的会话信息为准。`anycon flow run` 开始之前不显示；生效的规则用 `anycon rule ls`、`anycon rule show` 看 |
 | 派发的第一条消息（§ 22.4）：标题、正文、之前各次的报告、跨次状态的用法说明、收尾报告的要求、「不 push、不开 PR」的一行 | `todo.dispatch` 每一次。收尾报告的要求每次都有，没有开关；「不 push」那一行跟着 `no_push`；用法说明跟着模板的 `keep_state` / `state_hint_off` | 会话历史里的第一条用户消息；手动派发之前可以预览（Web 的对话框、`anycon todo run --dry-run`），一字不差。Twin 的派发没有人预览，只在历史里 |
 | Twin 的说明（`Twin note (written by the twin):` 和后面的文字），接在派发的第一条消息末尾 | Twin 派发时给了说明才有（§ 26.4）。文字是判断后端的模型写的，不是用户写的 | 会话历史里的第一条用户消息 |
-| 流程的步骤消息（§ 30.8）：这一步的提示（流程里人写的，或内置模板自带的），加上 daemon 写的固定段落（总目标、当前条目、上游输出的标签、改动留不留、「不 push」、输出块的格式要求） | 流程的每次 `agent` 执行 | 会话历史里的用户消息。开始运行之前不预览组装好的消息；步骤的提示在流程的定义里（编辑器、`anycon flow export`） |
+| 流程的步骤消息（§ 30.8）：这一步的提示（流程里人写的，或内置模板自带的），加上 daemon 写的固定段落（总目标、当前条目、上游输出的标签、改动留不留、「不 push」、输出块的格式要求）。总目标里的标题和正文是运行开始时那一项的（§ 30.6；解决合并冲突的消息里的总目标同样），记下它之前开始的运行用发消息那一刻的当前内容 | 流程的每次 `agent` 执行 | 会话历史里的用户消息。开始运行之前不预览组装好的消息；步骤的提示在流程的定义里（编辑器、`anycon flow export`）。运行开始时记下的标题和正文：清单项后来改过时，Web 的运行卡片、gate、流程交付的验收页和「待处理」的待验收详情能展开看（按清单详情的方式渲染 Markdown；没改过就是清单项现在的内容）；`anycon flow status <运行 id> --json` 的 `goal` 是原文 |
 | 流程替运行发的后续消息：输出块不合格时的补要、限额暂停之后的 `Continue the task from where you stopped.`、镜像 agent 断开之后的续做、解决合并冲突的消息（§ 30.8、§ 30.16、§ 30.21） | 运行走到相应的情况时 | 会话历史里的用户消息 |
 | Web 的快捷操作（提交、开 PR、解决冲突、验收页的「推送并开 PR」）：一条写好的消息，用界面的语言 | 用户点了那个按钮 | 发出之后在会话历史里；点之前不显示消息的原文 |
 | 镜像会话的说明（§ 29.4）：一段固定的话（项目在另一台机器上，只用工作区工具），各 agent 的补充，daemon 写的环境（系统、工作目录、shell、分支），项目的说明文件 | 镜像会话，每次拉起 agent | 会话历史：`agent_input`，`kind = mirror_instructions`，是源节点上的 adapter 写进说明文件、交给 agent 的全文。每次拉起都报告一次，和这个会话上一次记下的一样就不再记，变了（换了分支、改了项目说明）才多一条 |

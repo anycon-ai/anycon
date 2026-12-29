@@ -136,6 +136,43 @@ describe('the conclusion comes first', () => {
     ]))
   })
 
+  it.each([
+    ['says the to-do was edited since the run started', 'Fix the login', true],
+    ['says nothing when the text is unchanged', 'Fix the redirect', false],
+    ['says nothing for a node that sends no goal', undefined, false],
+  ] as const)('%s', async (_, started, shown) => {
+    flowDelivered()
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      run: flowRun({ status: 'done', finished_ms: 5000 }),
+      flow: builtinFlow(),
+      execs: [flowExec({ status: 'ok', session_id: SID })],
+      has_more: false,
+      ...(started && { goal: { title: started, body: '' } }),
+    })
+    await mount({ id: 't1', runs: ['r1'] })
+    expect(await screen.findByTestId('review-flow-finished')).toBeInTheDocument()
+    if (!shown) return expect(screen.queryByTestId('flow-goal-note')).toBeNull()
+    expect(await screen.findByTestId('flow-goal-toggle')).toHaveTextContent('the to-do was edited later')
+    expect(screen.getByTestId('flow-goal-note')).not.toHaveTextContent('This run uses')
+  })
+
+  it('a follow-up result gets only the folded earlier text', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [result(9, 'Followed up.', { run_id: 'r1' }), finished(5)], has_more: false })
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_follow_up: true } }))
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      run: flowRun({ status: 'done', finished_ms: 5000 }),
+      flow: builtinFlow(),
+      execs: [flowExec({ status: 'ok', session_id: SID })],
+      has_more: false,
+      goal: { title: 'Fix the login', body: '' },
+    })
+    await mount({ id: 't1', runs: ['r1'] })
+    expect(await screen.findByTestId('review-follow-up')).toBeInTheDocument()
+    expect(screen.getByTestId('flow-goal-toggle')).toHaveTextContent('the to-do was edited later')
+    expect(screen.getByTestId('flow-goal-note')).not.toHaveTextContent('This run uses')
+  })
+
   it('with no cached events the denials are unknown: it says so and links to the session', async () => {
     await mount()
     expect(await screen.findByTestId('review-denials-unknown')).toBeInTheDocument()

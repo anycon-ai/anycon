@@ -357,6 +357,24 @@ describe('an item delivered by a flow run', () => {
     await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text).join()).toContain('The item goes back to in progress.'))
   })
 
+  it.each([
+    ['shows the folded earlier text when the to-do was edited since the run started', 'Fix the login', true],
+    ['says nothing about the text when it is unchanged', 'review r1', false],
+  ])('the detail %s', async (_, started, shown) => {
+    const user = userEvent.setup()
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ ...detail, goal: { title: started, body: '' } })
+    await load(item())
+    await user.click(screen.getByTestId('inbox-row-main'))
+    expect(await screen.findByTestId('inbox-review-result')).toHaveTextContent('Flow conclusion.')
+    if (shown) {
+      expect(screen.getByTestId('flow-goal-toggle')).toHaveTextContent('the to-do was edited later')
+      expect(screen.getByTestId('flow-goal-note')).not.toHaveTextContent('This run uses')
+      await user.click(screen.getByTestId('flow-goal-toggle'))
+      expect(screen.getByTestId('flow-goal-text')).toHaveTextContent(started)
+    } else expect(screen.queryByTestId('flow-goal-note')).toBeNull()
+    expect(rpc.calls.filter((c) => c.method === METHODS.FLOW_RUN_GET)).toHaveLength(1)
+  })
+
   it('the detail sums up the check results without claiming they cover the current version, and adds no buttons', async () => {
     const check = (seq: number, node: string, result: string) => flowExec({ seq, node, status: 'ok', input_sha: 'b'.repeat(40), outputs: { result, output: '' } })
     rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({

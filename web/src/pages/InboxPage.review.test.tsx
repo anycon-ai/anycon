@@ -631,10 +631,9 @@ describe('In progress: an item whose flow run resumes by itself', () => {
       const full = el.querySelector('.sr-only')!.textContent!
       const time = formatShortDateTime(at, lang)
       const short = lang === 'en' ? `${reason} ${time}` : `${reason} · ${time} 自动恢复`
-      expect(shown.textContent).toMatch(new RegExp(`^${short} · upload-service · .+$`))
       expect(shown).toHaveClass('max-md:max-h-[2lh]')
-      expect([...shown.querySelectorAll('span')].slice(0, 2).map((part) => part.textContent)).toEqual([
-        short, ' · upload-service',
+      expect([...shown.querySelectorAll('[data-row-line-part]')].map((part) => part.textContent)).toEqual([
+        short, 'upload-service', expect.stringMatching(/.+/),
       ])
       expect(shown).not.toHaveTextContent('1/74')
       expect(full).toContain(i18next.t('flows.autoResume', { time: formatDateTime(at, lang) }))

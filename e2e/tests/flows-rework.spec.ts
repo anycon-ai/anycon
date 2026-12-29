@@ -101,42 +101,58 @@ async function checkGrid(page: Page, firstRow: readonly string[], secondRow: rea
 }
 
 async function measureLine(line: Locator, fixture?: readonly string[], width?: number) {
-  return line.evaluate(
+  const measurement = await line.evaluate(
     (element, { fixture, width }) => {
       let sample = element
       if (fixture) {
         // 只克隆已渲染的排版节点，测长文案时不伪造 daemon 的运行状态。
-        const probe = element.cloneNode(false) as HTMLElement
+        const probe = element.cloneNode(true) as HTMLElement
         probe.style.cssText = `position: fixed; width: ${width ?? element.getBoundingClientRect().width}px; visibility: hidden`
-        const template = element.querySelector('span')!
+        const inner = probe.firstElementChild!
+        const first = inner.firstElementChild!
+        const breakPoint = inner.querySelector('wbr')!
+        const next = breakPoint.nextElementSibling!
+        inner.replaceChildren()
         for (const [index, text] of fixture.entries()) {
-          const part = template.cloneNode(false)
-          part.textContent = index ? ` · ${text}` : text
-          if (index) probe.append(document.createElement('wbr'))
-          probe.append(part)
+          const chunk = (index ? next : first).cloneNode(true) as HTMLElement
+          chunk.querySelector('[data-row-line-part]')!.textContent = text
+          if (index) inner.append(breakPoint.cloneNode())
+          inner.append(chunk)
         }
         element.after(probe)
         sample = probe
       }
       const rect = sample.getBoundingClientRect()
+      const style = getComputedStyle(sample)
+      const lineHeight = parseFloat(style.lineHeight)
       const result = {
         height: rect.height,
         scrollWidth: sample.scrollWidth,
         clientWidth: sample.clientWidth,
-        lineHeight: parseFloat(getComputedStyle(sample).lineHeight),
-        parts: Array.from(sample.querySelectorAll('span')).map((part) => {
+        lineHeight,
+        ellipsis: style.textOverflow === 'ellipsis',
+        parts: Array.from(sample.querySelectorAll('[data-row-line-part]')).map((part) => {
           const box = part.getBoundingClientRect()
+          const separator = part.previousElementSibling!.getBoundingClientRect()
+          const chunk = part.parentElement!
+          const chunkBox = chunk.getBoundingClientRect()
+          const visible = box.top >= rect.top && box.bottom <= rect.bottom && box.left < rect.right
           return {
             text: part.textContent?.trim(),
-            row:
-              Math.round((box.top - rect.top) / parseFloat(getComputedStyle(sample).lineHeight)) +
-              1,
-            fits:
-              box.left >= rect.left &&
-              box.right <= rect.right &&
-              box.top >= rect.top &&
-              box.bottom <= rect.bottom &&
-              (getComputedStyle(part).display === 'inline' || part.scrollWidth <= part.clientWidth),
+            row: Math.round((chunkBox.top - rect.top) / lineHeight) + 1,
+            visible,
+            fits: visible && box.left >= rect.left && box.right <= rect.right,
+            leftOffset: box.left - rect.left,
+            separatorVisible:
+              separator.width > 0 &&
+              separator.right > rect.left &&
+              separator.left < rect.right &&
+              separator.bottom > rect.top &&
+              separator.top < rect.bottom,
+            ellipsis:
+              getComputedStyle(chunk).textOverflow === 'ellipsis' &&
+              chunk.scrollWidth > chunk.clientWidth,
+            endOffset: chunkBox.right - rect.right,
           }
         }),
       }
@@ -145,6 +161,29 @@ async function measureLine(line: Locator, fixture?: readonly string[], width?: n
     },
     { fixture, width },
   )
+  const starts = measurement.parts.filter(
+    (part, index, all) => part.visible && (index === 0 || all[index - 1]!.row !== part.row),
+  )
+  for (const part of starts) {
+    expect(Math.abs(part.leftOffset), part.text).toBeLessThanOrEqual(1)
+    expect(part.separatorVisible, part.text).toBe(false)
+  }
+  for (const part of measurement.parts) {
+    if (part.row > starts.length) expect(part.separatorVisible, part.text).toBe(false)
+    else if (part.fits && !starts.includes(part))
+      expect(part.separatorVisible, part.text).toBe(true)
+  }
+  expect(Math.abs(measurement.height - starts.length * measurement.lineHeight)).toBeLessThanOrEqual(
+    1,
+  )
+  return {
+    ...measurement,
+    starts: starts.map(({ row, leftOffset, separatorVisible }) => ({
+      row,
+      leftOffset,
+      separatorVisible,
+    })),
+  }
 }
 
 test.describe.serial('返工交付', () => {
@@ -617,6 +656,16 @@ test.describe.serial('返工交付', () => {
           const decision = locale === 'en-US' ? 'Waiting for your decision' : '等你决定'
           const waitingResume = await measureLine(line, [decision, ...resumeParts])
           expect(waitingResume.parts.slice(0, 2).map((part) => part.fits)).toEqual([true, true])
+          const longPart = 'upload-service-'.repeat(30)
+          const oversized = await measureLine(line, [resumeParts[0]!, longPart])
+          expect(oversized.parts[0]?.fits).toBe(true)
+          expect(oversized.parts[1]).toMatchObject({
+            row: 2,
+            visible: true,
+            fits: false,
+            ellipsis: true,
+          })
+          expect(Math.abs(oversized.parts[1]!.endOffset)).toBeLessThanOrEqual(1)
 
           await mobile.goto('/inbox')
           await mobile.getByTestId('inbox-in-progress-toggle').click()
@@ -664,6 +713,7 @@ test.describe.serial('返工交付', () => {
                 narrow,
                 resume,
                 waitingResume,
+                oversized,
                 inboxLine,
                 inboxResume,
               },
@@ -686,14 +736,19 @@ test.describe.serial('返工交付', () => {
                 .getByTestId('todo-flow')
               await expect(wideFlow).toBeVisible(ready)
               expect(await desktop.page.evaluate(() => innerWidth)).toBe(1280)
-              const wide = await measureLine(wideFlow.locator('[aria-hidden="true"]'))
+              const wideLine = wideFlow.locator('[aria-hidden="true"]')
+              const wide = await measureLine(wideLine)
+              const wideClipped = await measureLine(wideLine, [resumeParts[0]!, longPart])
               await testInfo.attach('wide-layout-zh-CN', {
-                body: JSON.stringify(wide, null, 2),
+                body: JSON.stringify({ wide, wideClipped }, null, 2),
                 contentType: 'application/json',
               })
               expect(wide.scrollWidth).toBeLessThanOrEqual(wide.clientWidth)
               expect(Math.abs(wide.height - wide.lineHeight)).toBeLessThanOrEqual(1)
               expect(wide.parts.every((part) => part.fits)).toBe(true)
+              expect(wideClipped.ellipsis).toBe(true)
+              expect(wideClipped.scrollWidth).toBeGreaterThan(wideClipped.clientWidth)
+              expect(wideClipped.starts).toHaveLength(1)
             } finally {
               await desktop.context.close()
             }

@@ -10,9 +10,10 @@ import { GoalNote } from '@/features/flows/GoalNote'
 import { sendMessage } from '@/features/session/actions'
 import { setTodoState } from '@/features/todos/actions'
 import { execStepLabel, useDelivery, type DeliveryState } from '@/features/todos/delivery'
-import { isSessionActive, loadChangeSummary, type ChangeSummary } from '@/features/todos/review'
+import { isSessionActive, loadChangeSummary, readAfterHead, type ChangeSummary } from '@/features/todos/review'
 import { useReworkDraft } from '@/features/todos/reworkDraft'
 import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
+import { ReworkRunAction, useReworkRun } from '@/features/todos/ui/ReworkRun'
 import type { ViewTodo } from '@/features/todos/types'
 import { cleanOneLine } from '@/features/todos/validate'
 import { shortNodeId } from '@/lib/ids'
@@ -23,17 +24,26 @@ import { Textarea } from '@/ui/Field'
 import { Spinner } from '@/ui/Misc'
 import { holdHandled, unmarkHandled } from '@/features/session/inflight'
 import type { ReviewInboxItem } from '../derive'
+import { inboxFocusReturn } from '../useSelection'
 
 /** 哪一条的「再改改」输入框开着（行上的按钮把它打开，详情里显示）。 */
-export const useReviewUi = create<{ reworkKey: string | null; open: (key: string | null) => void }>()((set) => ({ reworkKey: null, open: (reworkKey) => set({ reworkKey }) }))
+export const useReviewUi = create<{ reworkKey: string | null; open: (key: string | null) => void; reloads: Record<string, number>; reload: (item: string) => void }>()((set) => ({
+  reworkKey: null,
+  open: (reworkKey) => set({ reworkKey }),
+  // 返工对话框要看最新的结果时给那一项（`node:todo`）加一：它的改动统计不用缓存，重读
+  reloads: {},
+  reload: (item) => set((s) => ({ reloads: { ...s.reloads, [item]: (s.reloads[item] ?? 0) + 1 } })),
+}))
 
 /** 改动统计的缓存：同一个会话、同一个 `last_seq` 只问一次（行和详情共用；agent 又改了东西 `last_seq` 变了才重新问）。 */
-const briefCache = new Map<string, Promise<ChangeSummary | null>>()
-function summaryFor(nodeId: string, session: { id: string; last_seq: number; worktree?: unknown }): Promise<ChangeSummary | null> {
-  const key = `${nodeId}:${session.id}:${session.last_seq}`
+type Brief = { summary: ChangeSummary | null; head?: string }
+const briefCache = new Map<string, Promise<Brief>>()
+function summaryFor(nodeId: string, session: { id: string; last_seq: number; worktree?: unknown }, reloads: number, withHead: boolean): Promise<Brief> {
+  const key = `${nodeId}:${session.id}:${session.last_seq}:${reloads}:${withHead}`
   let p = briefCache.get(key)
   if (!p) {
-    p = loadChangeSummary(nodeId, session as Parameters<typeof loadChangeSummary>[1]).catch(() => null)
+    const read = (): Promise<ChangeSummary | null> => loadChangeSummary(nodeId, session as Parameters<typeof loadChangeSummary>[1]).catch(() => null)
+    p = withHead ? readAfterHead(nodeId, session.id, read).then(({ value, head }) => ({ summary: value, head })) : read().then((summary) => ({ summary }))
     briefCache.set(key, p)
     if (briefCache.size > 200) briefCache.delete(briefCache.keys().next().value as string)
   }
@@ -42,29 +52,35 @@ function summaryFor(nodeId: string, session: { id: string; last_seq: number; wor
 
 export interface ReviewBrief extends DeliveryState {
   summary?: ChangeSummary | null
+  /** 读改动时运行 worktree 的 HEAD（只有详情读，能返工时）。 */
+  head?: string
 }
 
-/** 一个待验收条目的摘要：这次交付的结论和改动统计（读交付会话的文件列表）。节点不在线时不去读。 */
-export function useReviewBrief(todo: ViewTodo): ReviewBrief {
+/** 一个待验收条目的摘要：这次交付的结论和改动统计（读交付会话的文件列表）。节点不在线时不去读。`detailed`：详情里，连 HEAD 一起读。 */
+export function useReviewBrief(todo: ViewTodo, detailed = false): ReviewBrief {
   const nodeId = todo.node_id
   const online = useNodes((s) => s.byId[nodeId]?.conn === 'ready')
+  const reworkSupported = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow_rework === true)
   const delivery = useDelivery(todo, online)
   const { session } = delivery
   const sessionId = session?.id
   const lastSeq = session?.last_seq
-  const [read, setRead] = useState<{ sessionId: string; summary: ChangeSummary | null }>()
+  const reloads = useReviewUi((s) => s.reloads[`${nodeId}:${todo.id}`] ?? 0)
+  const withHead = detailed && reworkSupported && delivery.status === 'flow' && !!session?.worktree && session.worktree.id === delivery.detail?.run.worktree?.id
+  const [read, setRead] = useState<Brief & { sessionId: string }>()
   useEffect(() => {
     if (!online || !session) return
     let live = true
-    void summaryFor(nodeId, session).then((summary) => live && setRead({ sessionId: session.id, summary }))
+    void summaryFor(nodeId, session, reloads, withHead).then((brief) => live && setRead({ sessionId: session.id, ...brief }))
     return () => {
       live = false
     }
     // 会话对象每次都是新的：用 id 和 last_seq 当依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online, nodeId, sessionId, lastSeq])
+  }, [online, nodeId, sessionId, lastSeq, reloads, withHead])
   // 交付换了会话时不显示上一个会话的数
-  return { ...delivery, summary: read && read.sessionId === sessionId ? read.summary : undefined }
+  const current = read && read.sessionId === sessionId ? read : undefined
+  return { ...delivery, summary: current?.summary, head: current?.head }
 }
 
 /** 有运行的项要等交付定下来（流程交付还要读到结论）才能在这里直接通过，那一步的会话在干活时也不行；没有运行的项只要节点在线。 */
@@ -91,6 +107,7 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
   const delivery = useDelivery(item.todo, online)
   const { session, resolving } = delivery
   const busy = !!session && isSessionActive(session)
+  const reworkRun = useReworkRun(item.todo, delivery, online)
   return (
     <div className="flex flex-wrap gap-2 px-3 pb-2.5 pl-10">
       <Button size="sm" variant="primary" className={small} disabled={!online || !canApprove(item.todo, delivery)} onClick={() => approve(item.todo)} data-testid="inbox-approve">
@@ -107,8 +124,9 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
         }}
         data-testid="inbox-rework"
       >
-        {t('todos.reviewPage.rework')}
+        {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
       </Button>
+      <ReworkRunAction item={item.todo} rework={reworkRun} online={online} size="sm" variant="secondary" className={small} onReload={() => useReviewUi.getState().reload(`${item.nodeId}:${item.todo.id}`)} onSending={() => holdHandled(item.key)} onFailed={() => unmarkHandled(item.key)} focusFallback={() => inboxFocusReturn(item.key)} data-testid="inbox-rework-run" />
       {session ? (
         <Link to="/n/$node/s/$session" params={{ node: shortNodeId(item.nodeId, order), session: session.id }} search={{ view: 'changes' } as never} className={`inline-flex h-control-sm select-none items-center rounded-md border border-border-strong px-3 text-control-sm font-medium text-fg hover:bg-bg-hover ${small}`} data-testid="inbox-open-changes">
           {t('inbox.openChanges')}
@@ -127,13 +145,14 @@ function approve(todo: ViewTodo): void {
 export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: boolean }) {
   const { t } = useTranslation()
   const order = useNodes((s) => s.order)
-  const b = useReviewBrief(item.todo)
+  const b = useReviewBrief(item.todo, true)
   const { session, resolving, detail, sessionExec, conclusion } = b
   const stepTarget = b.status === 'flow' && detail && sessionExec && session ? t('todos.reviewPage.stepTarget', { step: execStepLabel(t, detail, sessionExec) }) : undefined
   const flowNoSession = online && b.status === 'flow' && !session && !resolving
   const busy = !!session && isSessionActive(session)
   const canRework = online && !!session && session.archived !== true && !busy && !resolving
   const reworkKey = useReviewUi((s) => s.reworkKey)
+  const reworkRun = useReworkRun(item.todo, b, online)
   const [text, setText, clearText] = useReworkDraft(item.nodeId, item.todo.id)
   const [sending, setSending] = useState(false)
   // 写了一半的话还在（切到别的条目再回来）时输入框也开着
@@ -142,7 +161,7 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   const send = async (): Promise<void> => {
     if (!canRework || !session || text.trim() === '' || sending) return
     setSending(true)
-    // 节点不记流程会话结果时（或者交付的不是最近一次运行），发完这一项仍在待验收
+    // 节点不记流程会话结果时（或者交付的运行之后还有没取消的运行），发完这一项仍在待验收
     const stays = b.status === 'flow' && !b.followUpRecorded
     // 发出去之后这一项会离开「待验收」：先标「在这里处理的」，选中和焦点落到这一段的下一条，不留「已经不在等你了」的占位
     if (!stays) holdHandled(item.key)
@@ -225,8 +244,9 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
           {t('todos.reviewPage.approve')}
         </Button>
         <Button disabled={!online || !session || session.archived === true || busy || resolving} onClick={() => useReviewUi.getState().open(open && text.trim() === '' ? null : item.key)} aria-expanded={open} data-testid="inbox-detail-rework">
-          {t('todos.reviewPage.rework')}
+          {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
         </Button>
+        <ReworkRunAction item={item.todo} rework={reworkRun} online={online} reviewedSha={b.head} onReload={() => useReviewUi.getState().reload(`${item.nodeId}:${item.todo.id}`)} onSending={() => holdHandled(item.key)} onFailed={() => unmarkHandled(item.key)} focusFallback={() => inboxFocusReturn(item.key)} data-testid="inbox-detail-rework-run" />
         {session ? (
           <Link to="/n/$node/s/$session" params={{ node, session: session.id }} search={{ view: 'changes' } as never} className="inline-flex min-h-control items-center gap-1 rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="inbox-detail-open-changes">
             {t('inbox.openChanges')}

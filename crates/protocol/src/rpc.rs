@@ -75,6 +75,9 @@ pub struct RpcErrorData {
     /// `if_active_run` 不满足），这一项上还没结束的那次运行的 id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// `flow.start` 的返工被拒、`reason = "moved"` 时（§ 30.6「返工」），交付现在所在的提交。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -108,6 +111,7 @@ impl RpcError {
                 issues: Vec::new(),
                 names: Vec::new(),
                 run_id: None,
+                head: None,
             })),
         }
     }

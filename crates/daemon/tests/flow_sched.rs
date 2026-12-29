@@ -62,6 +62,7 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
         started_by: TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None, session_id: None },
         started_ms,
         finished_ms: None,
+        rework: None,
     };
     let flow = anycon_daemon::flows::builtin::plan_build_review();
     let new = NewRun {
@@ -71,6 +72,7 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
         base_sha: "0".repeat(40),
         definition: anycon_daemon::flows::store::encode_definition(flow.format, &flow.roles, &flow.body).unwrap(),
         goal: None,
+        rework_note: None,
     };
     let mut conn = td.ctx.store.pool().acquire().await.unwrap();
     flow_run_insert_on(&mut conn, &new).await.unwrap();

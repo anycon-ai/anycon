@@ -181,6 +181,8 @@ pub struct Flows {
     pub(crate) remote: super::remote::Remote,
     state: Arc<Mutex<State>>,
     lane_holds: Mutex<HashMap<String, HoldSnapshot>>,
+    /// 返工的开始（`flow.start` 带 `rework`）一次只做一个：起点引用的写和删不交错。在清单锁之前拿。
+    pub(super) rework_starts: tokio::sync::Mutex<()>,
     /// 在跑的 pass 和取消维护任务数；各自的 guard 结束时减。
     inflight: Arc<AtomicUsize>,
     /// pass 和取消维护任务全部结束时叫醒 [`Flows::wait_idle`]。

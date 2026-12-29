@@ -2530,6 +2530,7 @@ mod tests {
                 issues: Vec::new(),
                 names: Vec::new(),
                 run_id: None,
+                head: None,
             }));
             CliError::from(e)
         };

@@ -2,14 +2,17 @@
 //!
 //! 校验按 § 30.6 编号的顺序，第一个不过的返回；通过之后在清单的锁里、同一个事务里写运行、清单项的修改和「经过」。
 //! 这一步只记下运行：不建 worktree、不开会话、不调度，运行停在 `running`，之后的调度再接手。
-//! 流程的名字、标题和提示是用户内容：不进日志，不进审计，也不放进错误消息。
+//! 返工（`rework`）在同一套校验里多查三样：较早那次运行、它的会话是不是还在改交付、交付提交是不是人看过的那个。
+//! 流程的名字、标题、提示和返工里人写的话是用户内容：不进日志，不进审计，也不放进错误消息。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use anycon_protocol::*;
 use serde_json::json;
 
 use super::builtin;
+use super::git::{self, RunGitError};
 use super::rpc::{forbidden_human, internal, invalid};
 use super::run_store::{flow_run_insert_on, NewRun, MAX_RUNS_PER_TODO};
 use super::store::encode_definition;
@@ -17,11 +20,14 @@ use super::validate::{self, name_in_field};
 use crate::clients::Caller;
 use crate::daemon::Ctx;
 use crate::todo_dispatch::{actor_of, broadcast_event, compute_activity, event_append_on, OPTION_NO_PUSH};
+use crate::worktree::{is_hex_oid, verify_full, WtCheck};
 
 type RpcResult<T> = Result<T, RpcError>;
 
 /// `limits.max_dispatches` 的取值范围。
 pub(super) const MAX_DISPATCHES_RANGE: std::ops::RangeInclusive<u32> = 1..=10000;
+/// 返工里人写的话的上限，和 `gate` 的回答相同（§ 30.9）。
+pub(super) const REWORK_NOTE_MAX_BYTES: usize = super::control::ANSWER_MAX_BYTES;
 
 fn todo_not_found() -> RpcError {
     RpcError::new(ErrorCode::NotFound, "todo not found")
@@ -54,8 +60,170 @@ async fn check_remote(c: &Ctx, target: &FlowRemoteCheck, name: &str) -> RpcResul
     Ok(())
 }
 
+/// 第 1 步里 `rework` 的写法。
+fn check_rework_shape(p: &FlowStartParams) -> RpcResult<()> {
+    let Some(r) = &p.rework else { return Ok(()) };
+    if crate::todos::check_id(&r.run_id).is_err() {
+        return Err(invalid("rework.run_id", "format", "rework.run_id must be a lowercase hyphenated UUID"));
+    }
+    if !is_hex_oid(&r.sha) {
+        return Err(invalid("rework.sha", "format", "rework.sha must be a full commit id"));
+    }
+    if r.note.trim().is_empty() {
+        return Err(invalid("rework.note", "empty", "rework.note must not be empty"));
+    }
+    if r.note.len() > REWORK_NOTE_MAX_BYTES {
+        return Err(invalid("rework.note", "too_long", "rework.note must be at most 4 KiB"));
+    }
+    if p.base.as_deref().is_some_and(|b| !b.is_empty()) {
+        return Err(invalid("base", "rework", "a rework run starts from rework.sha; do not pass base"));
+    }
+    // 发给 agent 的那一段写着这是用户看过结果之后写的（§ 31.2）：会话里的 agent 替用户开始运行时不接受
+    if p.origin_session.is_some() {
+        return Err(invalid(
+            "origin_session",
+            "rework",
+            "a rework run can only be started by the person who reviewed it",
+        ));
+    }
+    Ok(())
+}
+
+/// 返工指向的较早那次运行。
+struct Earlier {
+    run: FlowRun,
+    base_sha: String,
+    worktree_id: Option<String>,
+}
+
+async fn earlier_run(c: &Ctx, todo_id: &str, run_id: &str) -> RpcResult<Earlier> {
+    let not_found = || invalid("rework.run_id", "not_found", "this todo has no such flow run");
+    let run = c.store.flow_run_get(run_id).await.map_err(internal)?.ok_or_else(not_found)?;
+    if run.todo_id != todo_id {
+        return Err(not_found());
+    }
+    if run.status != FlowRunStatus::Done {
+        return Err(invalid("rework.run_id", "not_done", "only a finished flow run can be reworked"));
+    }
+    let base = c.store.flow_run_base(run_id).await.map_err(internal)?.ok_or_else(not_found)?;
+    Ok(Earlier { run, base_sha: base.base_sha, worktree_id: base.worktree_id })
+}
+
+/// 较早那次运行主线的会话里还有没做完的事（排队、启动、在跑的 turn，或后台任务）：交付还在变。
+async fn check_delivery_settled(c: &Ctx, run_id: &str) -> RpcResult<()> {
+    for sid in c.store.flow_main_sessions(run_id).await.map_err(internal)? {
+        if c.sessions.flow_view(&sid).await.is_some_and(|v| v.busy) {
+            let mut e = RpcError::new(ErrorCode::Busy, "a session of the earlier run is still working on the result");
+            if let Some(d) = e.data.as_mut() {
+                d.reason = Some("flow_run".into());
+                d.run_id = Some(run_id.to_string());
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+fn moved(head: String) -> RpcError {
+    let mut e = invalid("rework.sha", "moved", "the earlier result has changed since it was read");
+    if let Some(d) = e.data.as_mut() {
+        d.head = Some(head);
+    }
+    e
+}
+
+fn cannot_check(e: RunGitError) -> RpcError {
+    tracing::warn!(kind = ?e.kind, "cannot check the result of the earlier flow run");
+    RpcError::new(ErrorCode::Internal, "cannot check the result of the earlier run with git")
+}
+
+/// 交付提交还是人看过的那个（§ 30.6「返工」）：较早那次运行的 worktree 在就看它的 HEAD 和工作区，worktree 移除了就看分支，
+/// 两样都没有只要求提交对象还在。不持清单锁。
+async fn check_delivery(c: &Ctx, worktree_id: Option<&str>, project: &Path, sha: &str) -> RpcResult<()> {
+    let row = match worktree_id {
+        Some(id) => c.store.get_worktree(id).await.map_err(internal)?,
+        None => None,
+    };
+    if let Some(row) = row {
+        if row.state != WorktreeState::Removed {
+            let dir = c.workspace.project_path(&row.project)?;
+            // 消息不叫人移除 worktree：里面可能有没提交的改动
+            let broken = || {
+                invalid(
+                    "rework.sha",
+                    "worktree",
+                    "the worktree of the earlier run cannot be checked; check or repair it, then try again",
+                )
+            };
+            match verify_full(&dir, &row) {
+                WtCheck::Gone => {}
+                WtCheck::Ok { .. } => {
+                    let run_dir = git::open(&c.workspace, &row).map_err(|_| broken())?;
+                    let head = git::head(c.worktrees.git(), &run_dir).await.map_err(cannot_check)?;
+                    if head != sha {
+                        return Err(moved(head));
+                    }
+                    if git::is_dirty(c.worktrees.git(), &run_dir).await.map_err(cannot_check)? {
+                        return Err(invalid(
+                            "rework.sha",
+                            "dirty",
+                            "the worktree of the earlier run has uncommitted changes; commit or discard them first",
+                        ));
+                    }
+                    return Ok(());
+                }
+                WtCheck::PointerChanged => {
+                    return Err(invalid(
+                        "rework.sha",
+                        "worktree",
+                        "the .git file of the earlier run's worktree no longer points at its git directory; \
+                         run `git worktree repair` in the project directory, then try again",
+                    ));
+                }
+                WtCheck::Replaced(_) => return Err(broken()),
+            }
+        }
+        if let Some(tip) = git::branch_head(c.worktrees.git(), project, &row.branch).await.map_err(cannot_check)? {
+            return if tip == sha { Ok(()) } else { Err(moved(tip)) };
+        }
+    }
+    if git::commit_exists(c.worktrees.git(), project, sha).await.map_err(cannot_check)? {
+        Ok(())
+    } else {
+        Err(invalid("rework.sha", "gone", "the commit of the earlier result no longer exists"))
+    }
+}
+
 /// `flow.start`。
 pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<FlowStartResult> {
+    let run_id = p.run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    // 返工在建运行之前先给起点提交留一个引用，开始没成就去掉。同一个 `run_id` 的两次调用交错时，一次会删掉或改写
+    // 另一次正要用的引用，所以返工的开始整个串行
+    let _serial = match p.rework {
+        Some(_) => Some(c.flows.rework_starts.lock().await),
+        None => None,
+    };
+    let mut pinned: Option<PathBuf> = None;
+    let result = start_run(c, caller, p, &run_id, &mut pinned).await;
+    if let (true, Some(dir)) = (result.is_err(), pinned) {
+        // 同一个 `run_id` 可能已经是一次运行（比如不带 `rework` 的另一次调用建的）：它的引用前缀归它清理
+        if matches!(c.store.flow_run_get(&run_id).await, Ok(None)) {
+            if let Err(e) = git::unpin_start(c.worktrees.git(), &dir, &run_id).await {
+                tracing::warn!(run = %run_id, kind = ?e.kind, "cannot delete the ref of a flow run that was not started");
+            }
+        }
+    }
+    result
+}
+
+async fn start_run(
+    c: &Ctx,
+    caller: &Caller,
+    p: FlowStartParams,
+    run_id: &str,
+    pinned: &mut Option<PathBuf>,
+) -> RpcResult<FlowStartResult> {
+    let run_id = run_id.to_string();
     // 1. 参数的写法
     crate::todos::check_id(&p.todo_id)
         .map_err(|_| invalid("todo_id", "format", "todo_id must be a lowercase hyphenated UUID"))?;
@@ -66,6 +234,9 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
     if !p.flow_id.starts_with(FLOW_BUILTIN_PREFIX) && crate::todos::check_id(&p.flow_id).is_err() {
         return Err(invalid("flow_id", "format", "flow_id must be a lowercase hyphenated UUID or a built-in id"));
     }
+    check_rework_shape(&p)?;
+    // 提交号按小写比较和存
+    let rework_sha = p.rework.as_ref().map(|r| r.sha.to_ascii_lowercase());
     // 2. 自报了 `mcp` 的本机连接不能开始运行
     if caller.is_mcp() {
         return Err(forbidden_human());
@@ -75,8 +246,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         Some(origin) => Some(crate::on_behalf::check(c, origin).await?),
         None => None,
     };
-    let run_id = p.run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let (_w, old, flow, bounds, given, project, (base, base_display, base_sha)) = loop {
+    let (_w, old, flow, bounds, project, earlier, (base, base_display, base_sha)) = loop {
         // 3. 这一项存在
         let _w = c.store.todo_lock().lock().await;
         let old = c.store.todo_get(&p.todo_id).await.map_err(internal)?.ok_or_else(todo_not_found)?;
@@ -95,6 +265,11 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
                 return Err(invalid("run_id", "used", "run_id was already used by a different run"));
             }
         }
+        // 返工指向的运行放在第 5 条前面：它还没结束时要说 `not_done`，不是 `run_active`
+        let earlier = match &p.rework {
+            Some(r) => Some(earlier_run(c, &old.id, &r.run_id).await?),
+            None => None,
+        };
         // 5. 这一项的状态
         if old.source.kind == TodoSourceKind::Twin {
             return Err(invalid(
@@ -142,21 +317,43 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
             Some(s) => Some(crate::todos::check_project(s)?),
             None => None,
         };
-        let project = given
-            .clone()
-            .or_else(|| old.project.clone())
-            .ok_or_else(|| invalid("project", "missing", "the todo has no project; pass one to start a run"))?;
+        let project = match &earlier {
+            Some(e) => {
+                if given.as_deref().is_some_and(|g| !c.workspace.same_project_name(g, &e.run.project)) {
+                    return Err(invalid("project", "rework", "a rework run uses the project of the earlier run"));
+                }
+                given.clone().unwrap_or_else(|| e.run.project.clone())
+            }
+            None => given
+                .clone()
+                .or_else(|| old.project.clone())
+                .ok_or_else(|| invalid("project", "missing", "the todo has no project; pass one to start a run"))?,
+        };
         // 文件系统和 git 在清单锁外做；期间项或幂等键发生变化就从第 3 条重新看。
         drop(_w);
         let dir = c.workspace.project_path(&project)?;
-        let base = c.worktrees.check_base(&dir, p.base.as_deref()).await;
+        let base = match (&earlier, &rework_sha) {
+            (Some(e), Some(sha)) => {
+                c.worktrees.ensure_ready(&dir).await?;
+                check_delivery_settled(c, &e.run.id).await?;
+                check_delivery(c, e.worktree_id.as_deref(), &dir, sha).await?;
+                git::pin_start(c.worktrees.git(), &dir, &run_id, sha).await.map_err(cannot_check)?;
+                *pinned = Some(dir.clone());
+                c.worktrees.check_base(&dir, Some(sha)).await
+            }
+            _ => c.worktrees.check_base(&dir, p.base.as_deref()).await,
+        };
         let lock = c.store.todo_lock().lock().await;
         if c.store.todo_get(&p.todo_id).await.map_err(internal)?.as_ref() != Some(&old)
             || (p.run_id.is_some() && c.store.flow_run_get(&run_id).await.map_err(internal)?.is_some())
         {
             continue;
         }
-        break (lock, old, flow, bounds, given, project, base?);
+        // git 在锁外做的这段时间里可能又有人往较早那次运行的会话里发了消息
+        if let Some(e) = &earlier {
+            check_delivery_settled(c, &e.run.id).await?;
+        }
+        break (lock, old, flow, bounds, project, earlier, base?);
     };
     // 8. 本机定义，包括所有分支。先去重，再按字节序返回缺少的名字。放到别的节点上的步骤不查本机的定义（§ 30.22）。
     let steps = super::engine::check_steps(&flow.body);
@@ -232,6 +429,11 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         started_by: behalf.clone().unwrap_or_else(|| actor_of(caller)),
         started_ms,
         finished_ms: None,
+        rework: earlier.map(|e| FlowRework {
+            origin_sha: e.run.rework.map_or(e.base_sha, |r| r.origin_sha),
+            run_id: e.run.id,
+            sha: base_sha.clone(),
+        }),
     };
     let new_run = NewRun {
         run: run.clone(),
@@ -241,12 +443,13 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         definition: encode_definition(flow.format, &flow.roles, &flow.body).map_err(internal)?,
         // `old` 是这一次持清单锁期间读到（或核对过没变）的，和插入在同一把锁里
         goal: Some(FlowGoal { title: old.title.clone(), body: old.body.clone() }),
+        rework_note: p.rework.as_ref().map(|r| r.note.clone()),
     };
     let mut new = old.clone();
-    let project_changed =
-        given.as_deref().is_some_and(|g| old.project.as_deref().is_none_or(|o| !c.workspace.same_project_name(g, o)));
+    // 运行的项目和这一项的不同就写回。返工没给 `project` 时用的是较早那次运行的，同样写回
+    let project_changed = old.project.as_deref().is_none_or(|o| !c.workspace.same_project_name(&project, o));
     if project_changed {
-        new.project = given.clone();
+        new.project = Some(project.clone());
     }
     // 收下只由人做（§ 21.2）：会话里的 agent 替用户开始运行不清 `unreviewed`
     let unreviewed_cleared = old.unreviewed && behalf.is_none();
@@ -291,6 +494,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
                     flow_id: run.flow_id.clone(),
                     flow_name: run.flow_name.clone(),
                     by,
+                    rework_of: run.rework.as_ref().map(|r| r.run_id.clone()),
                 },
             )
             .await?,
@@ -326,6 +530,9 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         "roles": role_audit,
         "limits": run.limits,
     });
+    if let Some(r) = &run.rework {
+        detail["rework_of"] = json!(r.run_id);
+    }
     if let Some(b) = &behalf {
         detail["origin_session"] = json!(b.session_id);
         detail["on_behalf_of"] = crate::todo_dispatch::on_behalf_audit(b);

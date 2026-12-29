@@ -120,6 +120,13 @@ async fn the_resolver_gets_the_text_the_run_started_with() {
     body[0]["resolve"] = json!({"role":"w","prompt":"RESOLVE hold","retries":0});
     let run = start(&f, body, 3).await;
     running(&f, &run, 2).await;
+    // 当作返工运行：解决冲突的会话开出来之前写上这一列
+    sqlx::query("UPDATE flow_runs SET rework = ? WHERE id = ?")
+        .bind(json!({"run_id":uuid::Uuid::new_v4().to_string(),"sha":"0".repeat(40),"origin_sha":"0".repeat(40),"note":"Keep both sides  \n"}).to_string())
+        .bind(&run)
+        .execute(f.td.ctx.store.pool())
+        .await
+        .unwrap();
     let todo = f.td.ctx.store.flow_run_get(&run).await.unwrap().unwrap().todo_id;
     let _: Todo =
         f.td.local_cli_client()
@@ -137,7 +144,14 @@ async fn the_resolver_gets_the_text_the_run_started_with() {
             .await
             .unwrap()
             .unwrap();
-    assert!(message.contains("your step is one part of it):\nParallel\n\nParallel body\n\n"), "{message}");
+    assert!(
+        message.contains(
+            "your step is one part of it):\nParallel\n\nParallel body\n\nRequested changes (written by the user after \
+             reviewing the previous result; this run's branch starts from that result):\nKeep both sides\n\nThis run's \
+             branch started at commit "
+        ),
+        "{message}"
+    );
     assert!(!message.contains("Edited"), "{message}");
     handle(&f, sid).release();
 }

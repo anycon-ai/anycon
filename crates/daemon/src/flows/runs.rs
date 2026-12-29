@@ -86,7 +86,8 @@ pub async fn run_get(c: &Ctx, p: FlowRunGetParams) -> RpcResult<FlowRunGetResult
         .await
         .map_err(internal)?;
     let goal = c.store.flow_run_goal(&run.id).await.map_err(internal)?;
-    Ok(FlowRunGetResult { run, flow, execs, has_more, goal })
+    let rework_note = c.store.flow_run_rework_note(&run.id).await.map_err(internal)?;
+    Ok(FlowRunGetResult { run, flow, execs, has_more, goal, rework_note })
 }
 
 /// `flow.run_cancel`：对任何没结束的运行。
@@ -131,6 +132,20 @@ pub(crate) async fn run_owns_session_process(
     run_id: &str,
 ) -> Result<bool, crate::store::StoreError> {
     Ok(store.latest_turn_opener(session_id).await?.is_none_or(|opener| opener.as_deref() == Some(run_id)))
+}
+
+/// 在后台删掉这些运行（id, 项目）的起点引用（删除这一项之后：运行记录没了，引用维护找不到它们）。只删起点引用：
+/// 车道 worktree 还在时，同一前缀下存下的引用要照 § 30.8、§ 30.21 留着。尽力而为，不在清单锁里跑 git。
+pub(crate) fn unpin_detached(c: &Ctx, runs: Vec<(String, String)>) {
+    for (run_id, project) in runs {
+        let Ok(dir) = c.workspace.project_path(&project) else { continue };
+        let git = c.worktrees.git().clone();
+        tokio::spawn(async move {
+            if let Err(e) = super::git::unpin_start(&git, &dir, &run_id).await {
+                tracing::warn!(run = %run_id, kind = ?e.kind, "cannot delete the start ref of a deleted flow run");
+            }
+        });
+    }
 }
 
 /// 在后台退役这些会话（会话, 运行）的进程（删除这一项之后：没有运行了，没有执行器会做这件事）。取消的 turn 收尾要一会儿，所以重试几次，

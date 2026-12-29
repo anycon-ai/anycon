@@ -8,9 +8,12 @@ import { navigateTo } from '@/lib/navigate'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { activityOf } from './activity'
+import { takeRunCancelled } from './cancelMark'
 import type { Todo } from '@/protocol'
 
 export function toastIfReady(nodeId: string, before: Todo | undefined, after: Todo): void {
+  // 每条 `todo.changed` 都把标记用掉
+  if (takeRunCancelled(nodeId, after.id)) return
   if (activityOf(after) !== 'review' || (before && activityOf(before) === 'review')) return
   if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
   const order = useNodes.getState().order

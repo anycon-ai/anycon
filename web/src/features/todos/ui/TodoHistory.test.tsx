@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as db from '@/db'
-import { mockAgent, nodeEntry, summary, todoItem } from '@/test/factories'
+import { mockAgent, nodeEntry, nodeInfo, summary, todoItem } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { FakeTodoDaemon } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
@@ -196,6 +196,13 @@ describe('the flow events in the history', () => {
     const finished = screen.getAllByTestId('history-row').filter((r) => r.getAttribute('data-kind') === 'flow_finished')
     expect(finished[0]).toHaveTextContent('The flow ended after 1 dispatch')
     expect(finished[1]).toHaveTextContent('The flow was cancelled after 3 dispatches')
+  })
+
+  it('a rework run being started reads as such', async () => {
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
+    rpc.handlers['todo.history'] = () => ({ events: [flow(1, 'flow_started', { flow_id: 'f', flow_name: 'Ship it', by, rework_of: 'r0' })], has_more: false })
+    await mount({ id: 't1', runs: ['r1'] as never })
+    expect(await screen.findByTestId('history-row')).toHaveTextContent('Rework run of flow “Ship it” started')
   })
 
   it('the flow name is user content: shown as text, never as HTML', async () => {

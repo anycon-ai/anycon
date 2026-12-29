@@ -1,8 +1,9 @@
 // 验收页要用的数据和动作（spec/web.md § 4.12、docs/spec/daemon.md § 22）：最近一个还在的关联会话、它的改动统计、agent 的审查器拒绝过几次、
 // 通过之后「提交、推送并开 PR」（要先把这个会话的「不 push」关掉，必须由用户明确确认）。
 import type { TFunction } from 'i18next'
-import type { DiffAgainst, DiffFile } from '@/protocol'
+import type { DiffAgainst, DiffFile, SessionGitStatus } from '@/protocol'
 import * as db from '@/db'
+import { isFullSha } from '@/features/flows/rework'
 import { sendMessage, setSessionSettings } from '@/features/session/actions'
 import { loadDiffList } from '@/features/worktree/diff'
 import { rpc } from '@/transport/instance'
@@ -92,6 +93,35 @@ export async function countDenials(sessionId: string, lastSeq: number): Promise<
   }
   const complete = min <= 1 && max >= lastSeq && seen.size >= lastSeq
   return { count: events.filter((e) => e.event.type === 'notice' && DENIAL_CODES.has(e.event.code)).length, complete }
+}
+
+/** 会话工作目录现在的 HEAD；读不到返回 `undefined`。 */
+export async function readHead(nodeId: string, sessionId: string): Promise<string | undefined> {
+  try {
+    const git = await rpc().request<SessionGitStatus>(nodeId, 'session.git_status', { session_id: sessionId })
+    return isFullSha(git.head_sha) ? git.head_sha : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 读改动之前最多等 HEAD 多久。 */
+export const HEAD_WAIT_MS = 1500
+
+/**
+ * 先问 HEAD，它有了结果或过了 `HEAD_WAIT_MS` 就读改动（`read`），改动一到就返回。只有发出读改动的请求之前已经读到的 HEAD 才记：
+ * 之后才到的可能比显示的改动新。
+ */
+export async function readAfterHead<T>(nodeId: string, sessionId: string, read: () => Promise<T>): Promise<{ value: T; head?: string }> {
+  let head: string | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    readHead(nodeId, sessionId).then((sha) => void (head = sha)),
+    new Promise<void>((resolve) => (timer = setTimeout(resolve, HEAD_WAIT_MS))),
+  ])
+  clearTimeout(timer)
+  const seen = head
+  return { value: await read(), head: seen }
 }
 
 /** 这个会话现在有没有「不 push」（`settings.options.no_push === true`）。 */

@@ -331,7 +331,7 @@ fn resume_still_expected(resume_at_ms: Option<u64>, now_ms: u64) -> bool {
     resume_at_ms.is_some_and(|at| now_ms <= at.saturating_add(RESUME_OVERDUE_GRACE_MS))
 }
 
-/// 最近一次流程运行对这一项 `activity` 的贡献。
+/// 流程运行对这一项 `activity` 的贡献。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunActivity {
     /// 和别的来源一样按 [`merge_activity`] 合并。
@@ -372,13 +372,13 @@ async fn run_waits_permission(sessions: &Arc<Sessions>, run_id: &str) -> Result<
     Ok(false)
 }
 
-/// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 30.11）：`running` 是 `working`，当前执行的会话在等审批时是
+/// 最近一次没有取消的流程运行算出的 `activity`（docs/spec/daemon.md § 30.11）：`running` 是 `working`，当前执行的会话在等审批时是
 /// `waiting`；`waiting` 是 `waiting`；`paused` 是 `waiting`，daemon 到点自己恢复、且没过点太久的除外
 /// （[`RunActivity::Resuming`]、[`resume_still_expected`]）；
-/// `done` 看它的会话在运行结束之后的情况（[`done_run_activity`]）；`cancelled` 不算。
+/// `done` 看它的会话在运行结束之后的情况（[`done_run_activity`]）。取消的运行不算，由更早的运行决定。
 async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<RunActivity> {
     use anycon_protocol::FlowRunStatus;
-    match sessions.store().flow_latest_run(&todo.id).await {
+    match sessions.store().flow_deciding_run(&todo.id).await {
         Ok(Some((run_id, FlowRunStatus::Running))) => {
             let waiting = run_waits_permission(sessions, &run_id).await.unwrap_or(false);
             Some(RunActivity::Plain(if waiting { TodoActivity::Waiting } else { TodoActivity::Working }))
@@ -406,7 +406,7 @@ async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<RunActivi
                 None
             }
         },
-        // 取消是人的决定：不让这一项因此停在「等你」
+        // 没有运行，或者全部取消了：取消是人的决定，不让这一项因此停在「等你」
         Ok(Some((_, FlowRunStatus::Cancelled))) | Ok(None) => None,
         Ok(Some(_)) => Some(RunActivity::Plain(TodoActivity::Waiting)),
         Err(e) => {
@@ -752,10 +752,10 @@ async fn notify_activity(sessions: &Arc<Sessions>, todo_id: &str) {
 async fn record_result_locked(sessions: &Arc<Sessions>, todo_id: &str, session_id: &str, r: PendingResult) {
     let store = sessions.store();
     // 这一项被删了、或者这个会话不（再）属于它（派发回滚）：不记。运行的会话不在 `todo_sessions` 里，看的是它的运行仍是这一项
-    // 最近的一次、而且是 `done`（删掉清单项会连它的运行一起删）
+    // 最近一次没有取消的、而且是 `done`（删掉清单项会连它的运行一起删）
     let belongs = match &r.run_id {
         None => store.todo_link_exists(todo_id, session_id).await,
-        Some(run_id) => match store.flow_latest_run(todo_id).await {
+        Some(run_id) => match store.flow_deciding_run(todo_id).await {
             Ok(Some((latest, anycon_protocol::FlowRunStatus::Done))) => Ok(&latest == run_id),
             Ok(_) => Ok(false),
             Err(e) => Err(e),

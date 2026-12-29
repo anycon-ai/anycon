@@ -27,7 +27,8 @@ import { toastIfReady } from './reviewToast'
 import { useTodoHistory } from './history'
 import { dropRunDetails, resetRunDetails } from './runDetails'
 import { useStateCounts } from './state'
-import { useReworkDrafts } from './reworkDraft'
+import { useReworkDialog } from './reworkDialog'
+import { useReworkDrafts, useRunReworkNotes } from './reworkDraft'
 import { nodeSupportsRunGuard, nodeSupportsTodo, useTodos, viewOf } from './store'
 import { outboxErrorText } from './ui/errors'
 import type { OutboxError, OutboxOp, OutboxRecord, UpdateFields } from './types'
@@ -123,6 +124,8 @@ export async function forgetNodeTodos(nodeId: string): Promise<number> {
   useTodoHistory.getState().dropNode(nodeId)
   dropRunDetails(nodeId)
   useReworkDrafts.getState().clearNode(nodeId)
+  useRunReworkNotes.getState().clearNode(nodeId)
+  useReworkDialog.getState().clearNode(nodeId)
   try {
     const n = await db.dropNodeTodos(nodeId)
     announce(nodeId)
@@ -140,6 +143,8 @@ export function resetTodosMemory(): void {
   resetRunDetails()
   useStateCounts.getState().reset()
   useReworkDrafts.getState().reset()
+  useRunReworkNotes.getState().reset()
+  useReworkDialog.getState().reset()
   closeTodoChannel()
   for (const id of [...retryTimers.keys()]) cancelRetry(id)
   retryCounts.clear()

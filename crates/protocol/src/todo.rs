@@ -650,6 +650,9 @@ pub enum TodoEventData {
         flow_id: String,
         flow_name: String,
         by: TodoActor,
+        /// 返工运行：对哪一次运行的交付提出的修改（§ 30.6「返工」）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rework_of: Option<String>,
     },
     /// 运行停下来等人：停在 `gate` 上时 `reason = "gate"`，暂停时是暂停的原因。`user` 和带着 `resume_at_ms` 的 `usage_limit` 不记。
     FlowWaiting {

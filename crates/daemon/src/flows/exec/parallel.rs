@@ -633,6 +633,9 @@ pub(super) fn message(
         goal.push_str(&format!("\n\n{}", body.trim_end()));
     }
     segments.push(goal);
+    if let Some(note) = l.rework_note.as_deref() {
+        segments.push(compose::rework_segment(note));
+    }
     let execs = l.exec_list();
     if let Some(item) = engine::current_item(&l.flow, &execs, &exec.at) {
         segments.push(compose::item_segment(&ItemContext {

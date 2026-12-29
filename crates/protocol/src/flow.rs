@@ -740,6 +740,31 @@ pub struct FlowRun {
     pub started_ms: TimestampMs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<TimestampMs>,
+    /// 返工运行（§ 30.6「返工」）才有。要改什么的原话不在这里，见 [`FlowRunGetResult::rework_note`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework: Option<FlowRework>,
+}
+
+/// 一次返工运行从哪里来（§ 30.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRework {
+    /// 对哪一次已经结束的运行的交付提出修改。
+    pub run_id: String,
+    /// 人看过的那个交付提交：这次运行的分支从它开始。
+    pub sha: String,
+    /// 整件工作的比较起点：较早那次运行自己也是返工时沿用它的 `origin_sha`，否则是它开始时的提交。
+    pub origin_sha: String,
+}
+
+/// `flow.start` 的 `rework`（§ 30.6「返工」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowReworkStart {
+    /// 同一项上已经 `done` 的运行。
+    pub run_id: String,
+    /// 人看过的交付提交，40 或 64 位十六进制。
+    pub sha: String,
+    /// 要改什么：去掉首尾空白后非空，不超过 4 KiB。原样存下来，随总目标发给 agent。
+    pub note: String,
 }
 
 /// 尚未合并的并行车道（§ 30.21）。
@@ -955,6 +980,10 @@ pub struct FlowStartParams {
     /// （docs/spec/daemon.md § 22.9）。anycon 拉起的 agent 里运行的 `anycon flow run` 总是带。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_session: Option<crate::SessionId>,
+    /// 对一次已经结束的运行的交付提出修改：开一次新的运行，分支从那次交付的提交开始。和 `base` 不能同时给。
+    /// 节点公布 `capabilities.flow_rework` 时才认，旧节点会忽略它、当作普通的开始，所以客户端按能力位才提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework: Option<FlowReworkStart>,
 }
 
 /// `flow.start` 的结果。
@@ -1013,6 +1042,9 @@ pub struct FlowRunGetResult {
     /// 开始时清单项的标题和正文。没有记下它的运行（旧版本开始的）不带。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<FlowGoal>,
+    /// 返工运行里人写的要改什么（§ 30.6「返工」）。和 `goal` 一样不放在 [`FlowRun`] 里；别的运行不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework_note: Option<String>,
 }
 
 /// `flow.run_cancel` 等按运行 id 操作的方法的参数。
@@ -1510,8 +1542,17 @@ mod tests {
             started_by: actor.clone(),
             started_ms: 1,
             finished_ms: None,
+            rework: None,
         };
         let v = serde_json::to_value(&run).unwrap();
+        assert!(v.get("rework").is_none());
+        let reworked = FlowRun {
+            rework: Some(FlowRework { run_id: "e".into(), sha: "b".into(), origin_sha: "a".into() }),
+            ..run.clone()
+        };
+        let w = serde_json::to_value(&reworked).unwrap();
+        assert_eq!(w["rework"], json!({ "run_id": "e", "sha": "b", "origin_sha": "a" }));
+        assert_eq!(serde_json::from_value::<FlowRun>(w).unwrap(), reworked);
         assert_eq!(v["status"], "paused");
         assert_eq!(v["pause"]["reason"], "loop_max");
         assert!(v.get("gate").is_none() && v.get("worktree").is_none() && v.get("lanes").is_none());
@@ -1627,6 +1668,7 @@ mod tests {
             checks: BTreeMap::new(),
             limits: None,
             origin_session: None,
+            rework: None,
         };
         assert_eq!(serde_json::to_value(&min).unwrap(), json!({ "todo_id": "t", "flow_id": "f" }));
         let runs: FlowRunsParams = serde_json::from_value(json!({})).unwrap();

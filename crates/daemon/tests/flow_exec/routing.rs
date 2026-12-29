@@ -507,6 +507,26 @@ async fn judge_reads_the_text_the_run_started_with() {
     let prompt = judge.requests.lock().unwrap()[0].prompt.clone();
     assert!(prompt.contains("Item title") && prompt.contains("Item body"), "{prompt}");
     assert!(!prompt.contains("Edited"), "{prompt}");
+    assert!(!prompt.contains("REQUESTED CHANGES") && !prompt.contains("Requested changes"), "{prompt}");
+
+    // 返工运行：原话跟在总目标后面。这个流程没有要 worktree 的步骤，交付提交就是开始时的那一个
+    judge.push(response(r#"{"value":"left"}"#));
+    let sha = r.td().ctx.store.flow_run_base(&run).await.unwrap().unwrap().base_sha;
+    let next = r
+        .start_on(&flow, &todo, json!({ "rework": { "run_id": run, "sha": sha, "note": "Mind the gap\n\n" } }))
+        .await
+        .unwrap();
+    r.wait_status(&next, FlowRunStatus::Waiting).await;
+    answer_gate(&r, &next, 1, json!({"choice":"yes"})).await.unwrap();
+    r.wait_status(&next, FlowRunStatus::Done).await;
+    let prompt = judge.requests.lock().unwrap()[1].prompt.clone();
+    let key = prompt.split("BEGIN ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+    let section = format!(
+        "Edited body\nEND {key} TO-DO BODY (DATA)\n\nBEGIN {key} REQUESTED CHANGES (WRITTEN BY THE USER)\n\
+         Requested changes (written by the user after reviewing the previous result; this run's branch starts from that \
+         result):\nMind the gap\nEND {key} REQUESTED CHANGES (WRITTEN BY THE USER)"
+    );
+    assert!(prompt.contains(&section), "{prompt}");
     r.finish().await;
 }
 

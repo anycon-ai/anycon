@@ -14,6 +14,7 @@ import { FlowGate } from './FlowGate'
 import { MergePauseDetail } from './FlowMerge'
 import { GoalNote } from './GoalNote'
 import { FlowResume } from './FlowResume'
+import { ReworkNote } from './ReworkNote'
 import { flowName, flowRunAnchor, pauseText } from './labels'
 import { cancelFlow, isActiveRun, pauseFlow, useFlowRuns } from './service'
 import { useFlowRun } from './useFlowRun'
@@ -91,6 +92,7 @@ function RunCard({ nodeId, todoId, id, summary }: { nodeId: string; todoId: stri
           {hold ? <p>{t(hold === 'judge' || hold === 'capacity' || hold === 'node_paused' ? `flows.hold.${hold}` : 'flows.unknownStatus')}</p> : null}
         </div>
       ) : null}
+      {run?.rework ? <ReworkNote rework={run.rework} note={detail?.rework_note} /> : null}
       {run && !atGate ? <GoalNote goal={detail?.goal} nodeId={nodeId} todoId={todoId} finished={!isActiveRun(run)} /> : null}
       {run?.worktree ? <RunWorktree worktree={run.worktree} hidePath={status === 'paused' && run.pause?.reason === 'merge_conflict'} /> : null}
       {error ? (

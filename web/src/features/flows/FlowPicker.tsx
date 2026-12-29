@@ -15,8 +15,10 @@ export function InvalidFlow({ node, id, name }: { node: string; id: string; name
   </p>
 }
 
-export function FlowPicker({ node, routing, flowId, busy, change, ref }: {
+export function FlowPicker({ node, routing, flowId, busy, change, ref, emptyLabel }: {
   node: string; routing: boolean; flowId: string; busy: boolean; change: (id: string) => void
+  /** 只能开流程的地方（返工）：没选时的那一项写这句话，不给「单次会话」。 */
+  emptyLabel?: string
   /** 下拉本身：别处改了选择之后把焦点放到它上面。 */
   ref?: Ref<HTMLButtonElement | HTMLSelectElement>
 }) {
@@ -28,7 +30,7 @@ export function FlowPicker({ node, routing, flowId, busy, change, ref }: {
     <label className="block space-y-1 font-medium">
       {t('flows.choose')}
       <Select ref={ref} value={flowId} disabled={busy} onValueChange={change}>
-        <SelectOption value="">{t('flows.single')}</SelectOption>
+        <SelectOption value="">{emptyLabel ?? t('flows.single')}</SelectOption>
         {routing ? <>
           {groups.map(([label, list]) => !!list?.length && <SelectGroup key={label} label={label}>
             {list.map(item => <SelectOption key={item.id} value={item.id} disabled={!!item.errors?.length}>

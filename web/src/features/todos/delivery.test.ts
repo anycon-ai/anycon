@@ -1,7 +1,7 @@
 // 验收的是哪一次交付（spec/web.md § 4.11）：按「经过」的 `seq`，不看时间戳。
 import { describe, expect, it } from 'vitest'
 import type { TodoEvent } from '@/protocol'
-import { MAX_OLDER_PAGES, selectDelivery } from './delivery'
+import { isLatestUncancelled, MAX_OLDER_PAGES, selectDelivery, type FollowUpResult } from './delivery'
 import { mergeEvents } from './history'
 import { putRunDetail, resetRunDetails, useRunDetails } from './runDetails'
 
@@ -58,6 +58,26 @@ describe('which delivery is reviewed', () => {
     const loading = history([flow(1, 'r1')], { loaded: false, fresh: false })
     expect(selectDelivery({ hasRuns: false, supportsFlow: true, history: loading })).toEqual({ kind: 'ordinary' })
     expect(selectDelivery({ hasRuns: true, supportsFlow: false, history: loading })).toEqual({ kind: 'ordinary' })
+  })
+})
+
+describe('whether work after the delivered run is still recorded', () => {
+  const started = (seq: number, run_id: string): TodoEvent => ({ seq, ts_ms: seq, kind: 'flow_started', run_id, flow_id: 'f', flow_name: 'F', by: 'user' }) as unknown as TodoEvent
+
+  it('goes by the latest run that was not cancelled', () => {
+    expect(isLatestUncancelled(['r1'], 'r1', [flow(2, 'r1')])).toBe(true)
+    expect(isLatestUncancelled(['r1', 'r2'], 'r1', [flow(2, 'r1'), started(3, 'r2'), flow(4, 'r2', 'cancelled')])).toBe(true)
+    expect(isLatestUncancelled(['r1', 'r2'], 'r1', [flow(2, 'r1'), started(3, 'r2'), flow(4, 'r2')])).toBe(false)
+    // 还在跑的
+    expect(isLatestUncancelled(['r1', 'r2'], 'r1', [flow(2, 'r1'), started(3, 'r2')])).toBe(false)
+    expect(isLatestUncancelled(['r1'], 'r9', [])).toBe(false)
+  })
+
+  it('a follow-up result was recorded while every earlier later run had been cancelled', () => {
+    const later = { ...result(9), run_id: 'r1' } as FollowUpResult
+    // r2 取消得早，它的事件在没读到的页里
+    expect(isLatestUncancelled(['r1', 'r2'], 'r1', [later], later)).toBe(true)
+    expect(isLatestUncancelled(['r1', 'r2'], 'r1', [later, started(10, 'r2')], later)).toBe(false)
   })
 })
 

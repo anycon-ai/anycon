@@ -182,6 +182,8 @@ export type {
   FlowRunChanged,
   FlowRunExec,
   FlowRunGetParams,
+  FlowRework,
+  FlowReworkStart,
   FlowRunGetResult,
   FlowRunIdParams,
   FlowRunResumeParams,

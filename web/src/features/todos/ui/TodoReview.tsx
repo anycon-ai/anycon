@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { DiffFile } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
 import { GoalNote } from '@/features/flows/GoalNote'
+import { ReworkNote } from '@/features/flows/ReworkNote'
 import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { sendMessage } from '@/features/session/actions'
 import { loadDiffPatch } from '@/features/worktree/diff'
@@ -25,12 +26,13 @@ import { useResumeNotice } from '@/features/flows/resume'
 import { ActivityChip } from './ActivityBits'
 import { execStepLabel, useDelivery } from '../delivery'
 import { useHistoryEntry } from '../history'
-import { commitPushAndOpenPr, countDenials, diffAgainstFor, hasNoPush, isSessionActive, loadChangeSummary, type ChangeSummary, type DenialCount } from '../review'
+import { commitPushAndOpenPr, countDenials, diffAgainstFor, hasNoPush, isSessionActive, loadChangeSummary, readAfterHead, type ChangeSummary, type DenialCount } from '../review'
 import { useReworkDraft } from '../reworkDraft'
 import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
 import { CleanupDialog } from './CleanupDialog'
 import { FlowFinished, ReviewChecks } from './FlowDeliveryParts'
+import { ReworkRunAction, useReworkRun } from './ReworkRun'
 import { SessionRef } from './TodoHistory'
 
 const DiffView = lazy(() => import('@/features/session/ui/DiffView').then((m) => ({ default: m.DiffView })))
@@ -59,10 +61,11 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const activity = activityOf(item)
   const resume = useResumeNotice(item, t, i18n.language)
   const closed = item.state === 'done' || item.state === 'dropped'
+  const reworkRun = useReworkRun(item, delivery, online)
 
   // ---- 改动统计 ----
   const sessionId = session?.id
-  const [changesRead, setChanges] = useState<{ sessionId?: string; phase: 'loading' | 'ready' | 'error'; summary?: ChangeSummary; error?: unknown }>({ phase: 'loading' })
+  const [changesRead, setChanges] = useState<{ sessionId?: string; phase: 'loading' | 'ready' | 'error'; summary?: ChangeSummary; error?: unknown; head?: string }>({ phase: 'loading' })
   const changes: typeof changesRead = changesRead.sessionId === sessionId ? changesRead : { phase: 'loading' }
   const lastSeq = session?.last_seq
   const worktree = session?.worktree
@@ -70,13 +73,18 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   // 不跟着 `last_seq`：agent 干活时每个事件都会让它变，那会让每个事件都触发一次 session.diff 和一次缓存全读
   const [refreshTick, setRefreshTick] = useState(0)
   const status = session?.status
+  // 能返工、改动又是运行 worktree 里的：读改动之前先读 HEAD，返工对话框拿它比「看过之后变没变」
+  const reworkSupported = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow_rework === true)
+  const wantHead = reworkSupported && delivery.status === 'flow' && !!worktree && worktree.id === detail?.run.worktree?.id
   useEffect(() => {
     if (!session || !online) return
     let live = true
     const id = session.id
     setChanges((c) => (c.sessionId === id ? { ...c, phase: c.summary ? 'ready' : 'loading' } : { sessionId: id, phase: 'loading' }))
-    loadChangeSummary(nodeId, session).then(
-      (summary) => live && setChanges({ sessionId: id, phase: 'ready', summary }),
+    const read = () => loadChangeSummary(nodeId, session)
+    const reading: Promise<{ value: ChangeSummary; head?: string }> = wantHead ? readAfterHead(nodeId, id, read) : read().then((value) => ({ value }))
+    reading.then(
+      ({ value: summary, head }) => live && setChanges({ sessionId: id, phase: 'ready', summary, head }),
       (error) => live && setChanges({ sessionId: id, phase: 'error', error }),
     )
     return () => {
@@ -84,7 +92,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
     }
     // 对象本身每次都是新的，用 id / 状态 / worktree 状态当依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online, nodeId, sessionId, status, refreshTick, worktree?.state])
+  }, [online, nodeId, sessionId, status, refreshTick, worktree?.state, wantHead])
 
   // ---- 审查器拒绝过几次：只数本地缓存的事件，没有就链接到会话 ----
   const [denialsRead, setDenials] = useState<{ sessionId: string; count: DenialCount | null }>()
@@ -231,6 +239,10 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
 
           {flowDetail ? <FlowFinished run={flowDetail.run} /> : null}
           {flowDetail ? <GoalNote goal={flowDetail.goal} nodeId={item.node_id} todoId={item.id} finished /> : null}
+          {flowDetail?.run.rework ? (
+            // 只有下面显示的是运行 worktree 对它的 base 的差时，才能说改动是从那个提交算起的
+            <ReworkNote rework={flowDetail.run.rework} note={flowDetail.rework_note} diff={!!session?.worktree && session.worktree.id === flowDetail.run.worktree?.id && changes.phase === 'ready'} />
+          ) : null}
 
           <section className="space-y-2" aria-labelledby="review-conclusion" data-testid="review-conclusion">
             <h3 id="review-conclusion" className="text-sm font-semibold">
@@ -441,8 +453,9 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
               {t('todos.reviewPage.approve')}
             </Button>
             <Button disabled={!canRework} onClick={() => setReworking((r) => !r)} aria-expanded={reworking} data-testid="review-rework">
-              {t('todos.reviewPage.rework')}
+              {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
             </Button>
+            <ReworkRunAction item={item} rework={reworkRun} online={online} reviewedSha={changes.head} onReload={() => setRefreshTick((n) => n + 1)} data-testid="review-rework-run" />
             <Button variant="outline-danger" disabled={closed} onClick={() => void drop()} data-testid="review-drop">
               {t('todos.reviewPage.drop')}
             </Button>

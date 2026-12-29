@@ -25,6 +25,7 @@ pub(super) fn request(
     values: &[String],
     title: &str,
     body: &str,
+    rework_note: Option<&str>,
     item: Option<ItemContext<'_>>,
     inputs: &[InputContext<'_>],
 ) -> JudgeRequest {
@@ -35,6 +36,9 @@ pub(super) fn request(
         body_text.push_str("\n[truncated]");
     }
     let mut sections = vec![("TO-DO TITLE (DATA)", title.to_owned()), ("TO-DO BODY (DATA)", body_text)];
+    if let Some(note) = rework_note {
+        sections.push(("REQUESTED CHANGES (WRITTEN BY THE USER)", compose::rework_segment(note)));
+    }
     if let Some(item) = item {
         sections.push(("CURRENT ITEM (DATA)", compose::item_segment(&item)));
     }
@@ -107,6 +111,7 @@ mod tests {
                 &["left".into(), "right".into()],
                 "title",
                 &format!("{}雪", "b".repeat(8191)),
+                None,
                 Some(ItemContext {
                     index: 2,
                     count: 3,

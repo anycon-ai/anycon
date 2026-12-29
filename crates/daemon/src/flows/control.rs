@@ -20,6 +20,9 @@ use crate::todo_dispatch::{actor_of, broadcast_event, event_append_on};
 
 type Result<T> = std::result::Result<T, RpcError>;
 
+/// `question` 形式的 `gate` 回答的上限（§ 30.9）；返工里人写的话用同一个上限。
+pub(super) const ANSWER_MAX_BYTES: usize = 4096;
+
 async fn get_run(c: &Ctx, id: &str) -> Result<FlowRun> {
     c.store.flow_run_get(id).await.map_err(internal)?.ok_or_else(run_not_found)
 }
@@ -492,7 +495,7 @@ fn gate_outputs(p: &FlowGateAnswerParams, body: &[FlowNode], node: &str) -> Resu
             let normalized = p.answer.as_deref().unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
             let answer = normalized.trim();
             if (options.is_empty() && answer.is_empty())
-                || answer.len() > 4096
+                || answer.len() > ANSWER_MAX_BYTES
                 || answer.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
             {
                 return Err(invalid_answer());

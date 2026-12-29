@@ -7,6 +7,7 @@ import { rememberQuietly, usePrefs } from '@/stores/prefs'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { applyConfirmedTodo, todoTickNow } from '@/features/todos/service'
+import { noteRunCancelled } from '@/features/todos/cancelMark'
 
 export const useFlowRuns = create<{ nodes: Record<string, Record<string, FlowRun>> }>()(() => ({ nodes: {} }))
 export const supportsFlow = (nodeId: string): boolean => useNodes.getState().byId[nodeId]?.info?.capabilities.flow === true
@@ -45,6 +46,8 @@ export function handleFlowRunChanged(nodeId: string, notice: FlowRunChanged): vo
     const runs = s.nodes[nodeId] ?? {}
     if (isActiveRun(run)) return { nodes: { ...s.nodes, [nodeId]: { ...runs, [run.id]: run } } }
     if (!Object.hasOwn(runs, run.id)) return s
+    // 只在第一次从进行中变成取消时记：之后同一次运行还可能再发通知
+    if (run.status === 'cancelled') noteRunCancelled(nodeId, run.todo_id)
     const next = { ...runs }
     delete next[run.id]
     return { nodes: { ...s.nodes, [nodeId]: next } }
@@ -141,8 +144,12 @@ export async function startFlow(nodeId: string, params: FlowStartParams & { run_
     await applyConfirmedTodo(nodeId, result.todo, sentAt)
     return result.run
   })
-  // 节点收下了才记，放在最后：按实际发出的项目记（这一项的项目可能是在这次派发里才选的）
-  const { project, flow_id } = params
+  // 节点收下了才记，放在最后
+  rememberLastFlow(nodeId, params)
+}
+
+/** 按实际发出的项目记上次开的流程（这一项的项目可能是在这次派发里才选的）。 */
+export function rememberLastFlow(nodeId: string, { project, flow_id }: FlowStartParams): void {
   if (project) rememberQuietly(() => usePrefs.getState().setLastFlow(lastFlowKey(nodeId, project), flow_id))
 }
 

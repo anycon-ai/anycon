@@ -644,6 +644,43 @@ pub async fn merge_in_progress(git: &Git, d: &RunDir) -> Result<bool, RunGitErro
     predicate_result(git, Sc::of(d), &out).await
 }
 
+/// 返工运行的起点提交在它建 worktree 之前只靠这个引用留着（§ 30.6「返工」）：`refs/anycon/flows/<运行 id>/start`，
+/// 和存下的引用同一个前缀，清理跟着 [`delete_run_refs`]。
+fn start_ref(run_id: &str) -> String {
+    format!("{REFS_PREFIX}/{run_id}/start")
+}
+
+/// 写下起点引用。在项目目录（主仓库）里跑。
+pub async fn pin_start(git: &Git, project: &Path, run_id: &str, sha: &str) -> Result<(), RunGitError> {
+    if crate::todos::check_id(run_id).is_err() || !is_hex_oid(sha) {
+        return Err(state("not a run id and a commit id"));
+    }
+    let sc = Sc { dir: project, project };
+    mutate(git, sc, &["update-ref", &start_ref(run_id), sha], &[], GIT_TIMEOUT).await?;
+    Ok(())
+}
+
+/// 去掉起点引用（开始运行没成，或者清单项删掉了）。引用不存在也算成功；别的引用不动。
+pub async fn unpin_start(git: &Git, project: &Path, run_id: &str) -> Result<(), RunGitError> {
+    if crate::todos::check_id(run_id).is_err() {
+        return Ok(());
+    }
+    let sc = Sc { dir: project, project };
+    mutate(git, sc, &["update-ref", "-d", &start_ref(run_id)], &[], GIT_TIMEOUT).await?;
+    Ok(())
+}
+
+/// 仓库里有没有这个提交对象（`sha` 本身就是提交，不是指向提交的标签对象）。git 跑不起来或超时是错误，不当作没有。
+pub async fn commit_exists(git: &Git, project: &Path, sha: &str) -> Result<bool, RunGitError> {
+    if !is_hex_oid(sha) {
+        return Ok(false);
+    }
+    let spec = format!("{sha}^{{commit}}");
+    let sc = Sc { dir: project, project };
+    let out = run(git, sc, &["rev-parse", "--verify", "--quiet", &spec], &[]).await?;
+    Ok(out.success() && out.text() == sha)
+}
+
 /// 从项目仓库读车道分支，不依赖它的检出目录仍然存在。
 pub async fn branch_head(git: &Git, project: &Path, branch: &str) -> Result<Option<String>, RunGitError> {
     rev_parse(git, Sc { dir: project, project }, &format!("refs/heads/{branch}^{{commit}}")).await

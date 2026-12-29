@@ -1,6 +1,7 @@
 // 页面在前台时一项变成「待验收」：应用内 toast，点「去验收」落在验收页（和推送通知同样的话、同一个落点）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nodeEntry, todoItem } from '@/test/factories'
+import { flowRun, nodeEntry, todoItem } from '@/test/factories'
+import { handleFlowRunChanged, useFlowRuns } from '@/features/flows/service'
 import { setNavigator } from '@/lib/navigate'
 import { useNodes } from '@/stores/nodes'
 import { useUi } from '@/stores/ui'
@@ -59,6 +60,51 @@ describe('in-page toast when an item becomes ready to review', () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     toastIfReady(N, item('working'), item('review'))
     expect(useUi.getState().toasts).toEqual([])
+  })
+})
+
+describe('a cancelled run', () => {
+  const run = (status: string) => ({ run: flowRun({ id: 'r2', todo_id: 't1', status: status as never }) })
+
+  beforeEach(() => {
+    useNodes.setState({ byId: { [N]: nodeEntry({ id: N, info: { capabilities: { todo: true, flow: true } } as never }) }, order: [N], loaded: true })
+    resetTodosMemory()
+    useFlowRuns.setState({ nodes: {} })
+  })
+
+  it('does not toast when cancelling a run takes the item back to the earlier delivery', () => {
+    handleFlowRunChanged(N, run('running'))
+    handleTodoChanged(N, { id: 't1', todo: item('working') })
+    handleFlowRunChanged(N, run('cancelled'))
+    handleFlowRunChanged(N, run('cancelled'))
+    handleTodoChanged(N, { id: 't1', todo: item('review') })
+    expect(useUi.getState().toasts).toEqual([])
+    // 之后接着做完的照常弹
+    handleTodoChanged(N, { id: 't1', todo: item('working') })
+    handleTodoChanged(N, { id: 't1', todo: item('review') })
+    expect(useUi.getState().toasts).toHaveLength(1)
+  })
+
+  it('a run that finishes still toasts', () => {
+    handleFlowRunChanged(N, run('running'))
+    handleTodoChanged(N, { id: 't1', todo: item('working') })
+    handleFlowRunChanged(N, run('done'))
+    handleTodoChanged(N, { id: 't1', todo: item('review') })
+    expect(useUi.getState().toasts).toHaveLength(1)
+  })
+
+  it('a cancel that changed nothing on the item does not swallow a later toast', () => {
+    vi.useFakeTimers()
+    try {
+      handleFlowRunChanged(N, run('running'))
+      handleTodoChanged(N, { id: 't1', todo: item('working') })
+      handleFlowRunChanged(N, run('cancelled'))
+      vi.advanceTimersByTime(3_000)
+      handleTodoChanged(N, { id: 't1', todo: item('review') })
+      expect(useUi.getState().toasts).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

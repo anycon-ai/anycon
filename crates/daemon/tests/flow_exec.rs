@@ -2161,5 +2161,8 @@ mod follow_up;
 #[path = "flow_exec/activity.rs"]
 mod activity;
 
+#[path = "flow_exec/rework.rs"]
+mod rework;
+
 #[path = "flow_exec/goal.rs"]
 mod goal;

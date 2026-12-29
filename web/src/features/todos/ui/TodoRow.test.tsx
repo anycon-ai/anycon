@@ -2,7 +2,9 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDateTime } from '@/lib/format'
-import { todoItem } from '@/test/factories'
+import { handleFlowRunChanged, resetFlowRuns } from '@/features/flows/service'
+import { useNodes } from '@/stores/nodes'
+import { flowRun, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
 import { LONG_PRESS_MS } from '../swipe'
 import type { ViewTodo } from '../types'
 import { TodoRow } from './TodoRow'
@@ -86,5 +88,90 @@ describe('the source chip', () => {
     rerender(<TodoRow item={withSource('device')} selected={false} multi={false} checked={false} {...h} />)
     expect(screen.queryByTestId('todo-agent')).toBeNull()
     expect(screen.queryByTestId('todo-auto')).toBeNull()
+  })
+})
+
+describe('TodoRow with an unfinished flow run', () => {
+  const at = Date.UTC(2026, 0, 2, 3, 4)
+  const node = (flow: boolean) => useNodes.setState({ byId: { n1: nodeEntry({ id: 'n1', info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow } }) }) } })
+  const row = () => render(<TodoRow item={{ ...item(), id: 't1', project: 'proj' }} selected={false} multi={false} checked={false} {...handlers()} />)
+  const put = (over: Parameters<typeof flowRun>[0]) => handleFlowRunChanged('n1', { run: flowRun({ dispatches: 3, ...over }) })
+  const name = 'Plan, build, review · 3 of 74 dispatches used'
+  beforeEach(() => {
+    resetFlowRuns()
+    node(true)
+  })
+
+  it('a running run shows its name and dispatch count before the project', () => {
+    put({})
+    row()
+    expect(screen.getByTestId('todo-flow').textContent).toBe(name)
+    expect(screen.getByTestId('todo-flow').parentElement).toHaveTextContent(`${name} · proj`)
+  })
+
+  it.each(['usage_limit', 'agent_unavailable', 'node_unavailable'] as const)('a %s pause that resumes by itself says when and why, first', (reason) => {
+    put({ status: 'paused', pause: { reason, resume_at_ms: at } })
+    row()
+    const text = screen.getByTestId('todo-flow').textContent!
+    expect(text.startsWith(`Resumes automatically at ${formatDateTime(at, 'en')} · `)).toBe(true)
+    expect(text.endsWith(name)).toBe(true)
+    expect(text).not.toContain('Paused')
+  })
+
+  it.each([
+    [{ status: 'waiting' }, 'Waiting for an answer'],
+    [{ status: 'paused', pause: { reason: 'user' } }, 'Paused by a person'],
+    [{ status: 'paused', pause: { reason: 'usage_limit' } }, 'Paused · the agent hit its usage limit'],
+    [{ status: 'paused', pause: { reason: 'loop_max' } }, 'Paused · a loop ran out of rounds'],
+    [{ status: 'paused', pause: { reason: 'merge_conflict' } }, 'Paused · merging has conflicts'],
+    [{ status: 'paused', pause: { reason: 'taken_over' } }, 'Paused · someone took over the session'],
+    [{ status: 'paused', pause: { reason: 'from_the_future' as never } }, 'Paused'],
+    [{ status: 'running', hold: 'node_paused' }, 'Flows are paused on this node.'],
+    [{ status: 'running', hold: 'capacity' }, 'Waiting for a session slot.'],
+    [{ status: 'running', hold: 'judge' }, 'Waiting for the judgment backend to become available.'],
+  ] as const)('a run that needs a person says so: %o', (over, status) => {
+    put(over)
+    row()
+    expect(screen.getByTestId('todo-flow').textContent).toBe(`${status} · ${name}`)
+  })
+
+  it('shows no line on a closed row, even while the run is still in the list (a close queued offline)', () => {
+    put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: at } })
+    render(<TodoRow item={{ ...item(), id: 't1', state: 'done' as never }} selected={false} multi={false} checked={false} {...handlers()} />)
+    expect(screen.queryByTestId('todo-flow')).toBeNull()
+  })
+
+  it('takes the latest started run when the list has more than one', () => {
+    put({ id: 'old', started_ms: 1, status: 'paused', pause: { reason: 'user' } })
+    put({ id: 'new', started_ms: 2 })
+    row()
+    expect(screen.getByTestId('todo-flow').textContent).toBe(name)
+  })
+
+  it('says it waits for a decision before the resume time when the item is waiting', () => {
+    const later = Date.now() + 3_600_000
+    put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: later } })
+    render(<TodoRow item={{ ...item(), id: 't1', activity: 'waiting' as never }} selected={false} multi={false} checked={false} {...handlers()} />)
+    expect(screen.getByTestId('todo-flow').textContent).toBe(`Waiting for your decision · Resumes automatically at ${formatDateTime(later, 'en')} · the agent hit its usage limit · ${name}`)
+  })
+
+  it('does not promise a resume when the item is waiting and the time has passed', () => {
+    put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: at } })
+    render(<TodoRow item={{ ...item(), id: 't1', activity: 'waiting' as never }} selected={false} multi={false} checked={false} {...handlers()} />)
+    expect(screen.getByTestId('todo-flow').textContent).toBe(`Paused · the agent hit its usage limit · ${name}`)
+  })
+
+  it('shows nothing new without a run, after the run finished, or on a node without flows', () => {
+    const first = row()
+    expect(screen.queryByTestId('todo-flow')).toBeNull()
+    act(() => put({}))
+    expect(screen.getByTestId('todo-flow')).toBeInTheDocument()
+    act(() => put({ status: 'done' }))
+    expect(screen.queryByTestId('todo-flow')).toBeNull()
+    first.unmount()
+    put({})
+    node(false)
+    row()
+    expect(screen.queryByTestId('todo-flow')).toBeNull()
   })
 })

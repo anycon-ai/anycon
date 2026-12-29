@@ -2,7 +2,7 @@
 // 这里只管「这一项有没有没结束的运行」和那一个确认框的状态；框本身是 `ui/RunStopDialog.tsx`，挂在应用根上，
 // 不在组件里的代码（`actions.ts`、提示条上的按钮）也能问。
 import { create } from 'zustand'
-import { isActiveRun, supportsFlow, useFlowRuns } from '@/features/flows/service'
+import { isActiveRun, latestActiveRun, supportsFlow, useFlowRuns } from '@/features/flows/service'
 import { useNodes } from '@/stores/nodes'
 import type { ViewTodo } from './types'
 
@@ -17,9 +17,7 @@ export const hasActiveRun = (item: RunOwner): boolean => supportsFlow(item.node_
 /** 这一项没结束的那次运行（列表可能旧，多于一条时取最晚开始的）：问人的同时记下它，之后的请求只同意取消这一次。 */
 export function activeRunId(item: RunOwner): string | undefined {
   if (!supportsFlow(item.node_id)) return undefined
-  return Object.values(useFlowRuns.getState().nodes[item.node_id] ?? {})
-    .filter((run) => run.todo_id === item.id && isActiveRun(run))
-    .sort((a, b) => b.started_ms - a.started_ms)[0]?.id
+  return latestActiveRun(useFlowRuns.getState().nodes[item.node_id], item.id)?.id
 }
 
 export function useHasActiveRun(item: RunOwner | null): boolean {

@@ -245,3 +245,30 @@ it('shows merge pause details, conflicting files and the parent path on the to-d
   expect(card.getAllByText('<script>file</script>')[0]).toBeVisible()
   expect(screen.getByTestId('flow-run').querySelector('script')).toBeNull()
 })
+
+it('shows the branch and path the run works in, with copy buttons, only when the summary has them', async () => {
+  const run = flowRun({ worktree: worktree({ branch: 'anycon/todo-t1', path: '.anycon/worktrees/todo-t1' }) })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow, execs: [], has_more: false })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  expect(await screen.findByTestId('flow-run-branch')).toHaveTextContent('anycon/todo-t1')
+  expect(screen.getByTestId('flow-run-path')).toHaveTextContent('.anycon/worktrees/todo-t1')
+  expect(screen.getByTestId('flow-run-branch-copy')).toHaveAccessibleName('Copy branch name')
+  expect(screen.getByTestId('flow-run-path-copy')).toHaveAccessibleName('Copy run worktree path')
+
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, worktree: { ...run.worktree!, state: 'removed' } } }))
+  expect(screen.getByTestId('flow-run-branch')).toHaveTextContent('anycon/todo-t1')
+  expect(screen.queryByTestId('flow-run-path')).toBeNull()
+  // 分支可能和目录一起删掉了：只写名字和「已删除」，不给复制
+  expect(screen.getByTestId('flow-run-branch')).toHaveTextContent('Removed')
+  expect(screen.queryByTestId('flow-run-branch-copy')).toBeNull()
+
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, worktree: { ...run.worktree!, state: 'missing' } } }))
+  expect(screen.getByTestId('flow-run-branch-copy')).toBeInTheDocument()
+  expect(screen.queryByTestId('flow-run-path')).toBeNull()
+
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, worktree: { ...run.worktree!, state: 'failed' } } }))
+  expect(screen.queryByTestId('flow-run-worktree')).toBeNull()
+
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, worktree: null } }))
+  expect(screen.queryByTestId('flow-run-worktree')).toBeNull()
+})

@@ -943,6 +943,7 @@
       "open": "Review",
       "backToItem": "Back to the item",
       "notReady": "This item is not ready to review right now: the agent is still working or it needs a decision first.",
+      "notReadyResume": "This item is not ready to review right now: its flow run is paused and resumes automatically at {{time}}.",
       "conclusion": "Result",
       "noResult": "No report was recorded for this item.",
       "noSession": "The session no longer exists, so there are no changes to show.",

@@ -2157,3 +2157,6 @@ async fn one_pass_records_all_fifty_empty_branches() {
 
 #[path = "flow_exec/follow_up.rs"]
 mod follow_up;
+
+#[path = "flow_exec/activity.rs"]
+mod activity;

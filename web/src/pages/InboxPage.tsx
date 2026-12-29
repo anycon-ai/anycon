@@ -1,3 +1,4 @@
+import { useResumeNotice } from '@/features/flows/resume'
 import { syncTwin } from '@/features/twin/service'
 import { Button } from '@/ui/Button'
 import { supportsTwin, twinQuestions, useTwin } from '@/features/twin/store'
@@ -353,6 +354,14 @@ function PendingTarget({ target, nodeId, onDismiss }: { target: InboxLocate; nod
   )
 }
 
+/** 「进行中」里清单项那一行的第二行。运行停在自己会恢复的暂停上时，写恢复时刻和原因，不写「agent 在处理」。 */
+function InProgressTodoMeta({ todo, nodeName }: { todo: ViewTodo; nodeName: string | undefined }) {
+  const { t, i18n } = useTranslation()
+  const resume = useResumeNotice(todo, t, i18n.language)
+  const state = resume ? `${resume.when} · ${resume.reason}` : t('todos.activity.working')
+  return <span className="block truncate text-xs text-fg-subtle">{[todo.project, nodeName, state, formatRelative(todo.updated_ms, i18n.language)].filter(Boolean).join(' · ')}</span>
+}
+
 /** 「进行中」：平时折叠成一行（数量），不和等用户的事抢位置；展开列出还在跑的会话。标了「完成后提醒」的写明。 */
 function InProgress({ sessions: allSessions, todos, showNode }: { sessions: SessionItem[]; todos: ViewTodo[]; showNode: boolean }) {
   const { t, i18n } = useTranslation()
@@ -397,7 +406,7 @@ function InProgress({ sessions: allSessions, todos, showNode }: { sessions: Sess
                 <ListChecks className="size-4 shrink-0 text-fg-muted" aria-hidden />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{cleanOneLine(todo.title, 120)}</span>
-                  <span className="block truncate text-xs text-fg-subtle">{[todo.project, showNode ? nodes[todo.node_id]?.name : undefined, t('todos.activity.working'), formatRelative(todo.updated_ms, i18n.language)].filter(Boolean).join(' · ')}</span>
+                  <InProgressTodoMeta todo={todo} nodeName={showNode ? nodes[todo.node_id]?.name : undefined} />
                 </span>
                 {armedTodos.has(`${todo.node_id}:${todo.id}`) ? <Chip tone="info">{t('inbox.willRemind')}</Chip> : null}
               </Link>

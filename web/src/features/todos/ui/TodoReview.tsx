@@ -20,6 +20,8 @@ import { Chip, CopyButton, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { setTodoState } from '../actions'
 import { activityOf } from '../activity'
+import { useResumeNotice } from '@/features/flows/resume'
+import { ActivityChip } from './ActivityBits'
 import { execStepLabel, useDelivery } from '../delivery'
 import { useHistoryEntry } from '../history'
 import { commitPushAndOpenPr, countDenials, diffAgainstFor, hasNoPush, isSessionActive, loadChangeSummary, type ChangeSummary, type DenialCount } from '../review'
@@ -54,6 +56,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const flowDetail = delivery.status === 'flow' ? detail : undefined
   const builtin = flowDetail?.run.flow_id === BUILTIN_FLOW
   const activity = activityOf(item)
+  const resume = useResumeNotice(item, t, i18n.language)
   const closed = item.state === 'done' || item.state === 'dropped'
 
   // ---- 改动统计 ----
@@ -211,14 +214,18 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
               {title}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              {activity ? <Chip tone={activity === 'review' ? 'success' : activity === 'waiting' ? 'warning' : 'info'} testId="review-activity" dataState={activity}>{t(`todos.activity.${activity}`)}</Chip> : null}
+              <ActivityChip item={item} testId="review-activity" />
               {closed ? <Chip testId="review-closed" dataState={item.state}>{t(`todos.states.${item.state}`)}</Chip> : null}
               <Link to="/todos/$node/$todo" params={{ node, todo: item.id }} className="text-accent-text hover:underline" data-testid="review-back-to-item">
                 {t('todos.reviewPage.backToItem')}
               </Link>
             </div>
             {!activity && !closed ? <p className="text-sm text-fg-muted" data-testid="review-not-ready">{t('todos.reviewPage.notReady')}</p> : null}
-            {activity && activity !== 'review' ? <p className="text-sm text-fg-muted" data-testid="review-not-ready">{t('todos.reviewPage.notReady')}</p> : null}
+            {activity && activity !== 'review' ? (
+              <p className="text-sm text-fg-muted" data-testid="review-not-ready">
+                {activity === 'working' && resume ? t('todos.reviewPage.notReadyResume', { time: resume.time }) : t('todos.reviewPage.notReady')}
+              </p>
+            ) : null}
           </header>
 
           {flowDetail ? <FlowFinished run={flowDetail.run} /> : null}

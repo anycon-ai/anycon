@@ -1,6 +1,11 @@
 import { useRef, useState, type PointerEvent } from 'react'
 import { ArrowRightLeft, Bot, Check, CircleDashed, MoreHorizontal, RotateCcw, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
+import type { FlowRun } from '@/protocol'
+import { autoResumeAt, flowName, pauseText } from '@/features/flows/labels'
+import { latestActiveRun, useFlowRuns } from '@/features/flows/service'
+import { useNodes } from '@/stores/nodes'
 import { formatDateTime } from '@/lib/format'
 import { Chip } from '@/ui/Misc'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
@@ -8,6 +13,8 @@ import { cn } from '@/ui/cn'
 import { LONG_PRESS_MS, LONG_PRESS_SLOP, swipeOffset, swipeVerdict } from '../swipe'
 import { HandlerChip, LinkedStatus } from './ActivityBits'
 import { RepeatFromBadge, repeatSummary } from './RepeatBits'
+import { activityOf } from '../activity'
+import { isKnownFlowReason } from '../flowReasons'
 import { isAgentSource, isOtherSource } from '../source'
 import { isClosed, type ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
@@ -32,6 +39,34 @@ export interface TodoRowProps {
 }
 
 /**
+ * 这一项没结束的流程运行在行里写的话。停着的时候状态写在最前面：窄屏上这一行会被截断，先留住「在等什么、到什么时候」。
+ * `waiting`：这一项是「等你决定」。这时即使运行到点会自己恢复，也先写「等你决定」，免得看着像什么都不用做；
+ * 恢复时刻已经过了（到点没恢复上）就不再说会自动恢复。
+ */
+function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): string {
+  const state: string[] = []
+  const pause = run.status === 'paused' ? run.pause : undefined
+  if (pause) {
+    const format = (ms: number): string => formatDateTime(ms, lang)
+    const reason = isKnownFlowReason(pause.reason) || pause.reason === 'user' ? pauseText(t, pause, format, { roles: run.roles, checks: run.checks }).label : undefined
+    const at = autoResumeAt(run)
+    if (at !== undefined && !(waiting && at <= Date.now())) {
+      if (waiting) state.push(t('todos.activity.waiting'))
+      state.push(t('flows.autoResume', { time: format(at) }))
+    } else if (pause.reason !== 'user') {
+      // 「手动暂停」本身就说了是暂停，不再在前面写一遍「已暂停」
+      state.push(t('flows.runStatus.paused'))
+    }
+    if (reason) state.push(reason)
+  } else if (run.status === 'paused' || run.status === 'waiting') {
+    state.push(t(`flows.runStatus.${run.status}`))
+  } else if (run.hold === 'node_paused' || run.hold === 'capacity' || run.hold === 'judge') {
+    state.push(t(`flows.hold.${run.hold}`))
+  }
+  return [...state, flowName(t, run.flow_id, run.flow_name), t('flows.dispatches', { used: run.dispatches, limit: run.limits.max_dispatches })].join(' · ')
+}
+
+/**
  * 清单页的一行。点一下打开详情；手机上向左滑 = 完成（5 秒撤销），长按（和右边的「⋯」按钮）= 同样的动作菜单：每个滑动动作都有按钮。
  * 多选（`X`）时行首是勾选框。标题是用户 / agent 的文字，一律按文本显示（去掉控制字符和双向控制符）。
  */
@@ -47,6 +82,11 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
   const template = !!item.repeat
   const agent = isAgentSource(item.source)
   const other = isOtherSource(item.source)
+  // 只看浏览器手里没结束的运行（`useFlowRuns`），不为每一行读运行详情
+  const flowSupported = useNodes((s) => s.byId[item.node_id]?.info?.capabilities.flow === true)
+  const run = useFlowRuns((s) => latestActiveRun(s.nodes[item.node_id], item.id))
+  // 关闭的行不写：离线排队的关闭还没送到节点时，运行还留在列表里
+  const flow = flowSupported && run && !closed ? flowLine(t, run, i18n.language, activityOf(item) === 'waiting') : undefined
 
   const clearTimer = (): void => {
     if (start.current?.timer) clearTimeout(start.current.timer)
@@ -118,7 +158,13 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
           {/* 选中 / 光标所在的行整张卡换底色和边框色，不加行首标记：加标记会把标题挤开，选中时行会跳 */}
           <span className={cn('min-w-0 flex-1', closed && 'text-fg-subtle')}>
             <span className={cn('block truncate font-medium [overflow-wrap:anywhere]', closed && 'line-through')}>{cleanOneLine(item.title)}</span>
-            {meta ? <span className="mt-0.5 block truncate text-xs text-fg-subtle">{meta}</span> : null}
+            {flow || meta ? (
+              <span className="mt-0.5 block truncate text-xs text-fg-subtle">
+                {flow ? <span data-testid="todo-flow" title={flow}>{flow}</span> : null}
+                {flow && meta ? ' · ' : null}
+                {meta}
+              </span>
+            ) : null}
           </span>
           <LinkedStatus item={item} />
           <HandlerChip item={item} />

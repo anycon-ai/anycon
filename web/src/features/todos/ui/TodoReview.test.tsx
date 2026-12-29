@@ -11,6 +11,7 @@ import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
 import { copyText } from '@/lib/clipboard'
+import { formatDateTime } from '@/lib/format'
 import { setNavigator } from '@/lib/navigate'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
@@ -157,6 +158,18 @@ describe('the conclusion comes first', () => {
     await mount({ id: 't1', activity: 'working' as never })
     expect(screen.getByTestId('review-not-ready')).toBeInTheDocument()
     expect(screen.getByTestId('review-approve')).toBeEnabled()
+  })
+
+  it('an item whose flow run resumes by itself says when, not that the agent is still working', async () => {
+    const at = Date.UTC(2030, 0, 2, 3, 4)
+    await mount({ id: 't1', activity: 'working' as never, sessions: [] as never })
+    act(() => startRun(N, 't1', { status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: at } }))
+    expect(screen.getByTestId('review-activity')).toHaveTextContent(`Resumes automatically at ${formatDateTime(at, 'en')} · the agent hit its usage limit`)
+    expect(screen.getByTestId('review-not-ready')).toHaveTextContent(`its flow run is paused and resumes automatically at ${formatDateTime(at, 'en')}.`)
+    expect(screen.getByTestId('review-not-ready')).not.toHaveTextContent('still working')
+    act(() => endRuns())
+    expect(screen.getByTestId('review-activity')).toHaveTextContent('Agent is working')
+    expect(screen.getByTestId('review-not-ready')).toHaveTextContent('still working')
   })
 })
 

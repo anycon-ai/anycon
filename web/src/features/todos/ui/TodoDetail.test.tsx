@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeInfo } from '@/protocol'
 import * as db from '@/db'
+import { formatDateTime } from '@/lib/format'
+import { endRuns, startRun } from '@/test/flowRuns'
 import { nodeEntry, todoItem } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { FakeTodoDaemon } from '@/test/fakeTodoDaemon'
@@ -399,5 +401,22 @@ describe('an item with a source kind this version does not know', () => {
   it('goes through Accept / Dismiss only when it carries unreviewed itself', async () => {
     await show({ id: 'u2', title: 'waiting for a person', source: { kind: 'twin' } as never, unreviewed: true })
     expect(screen.getByTestId('todo-accept')).toBeInTheDocument()
+  })
+})
+
+describe('activity of an item whose flow run resumes by itself', () => {
+  const at = Date.UTC(2030, 0, 2, 3, 4)
+  afterEach(() => endRuns())
+
+  it('shows the resume time and reason instead of “Agent is working”, and follows the run', async () => {
+    await show({ id: 't', title: 'x', activity: 'working' as never })
+    const chip = () => screen.getByTestId('todo-activity')
+    expect(chip()).toHaveTextContent('Agent is working')
+    act(() => startRun(A, 't', { status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: at } }))
+    expect(chip()).toHaveTextContent(`Resumes automatically at ${formatDateTime(at, 'en')} · the agent hit its usage limit`)
+    expect(chip()).not.toHaveTextContent('Agent is working')
+    expect(chip()).toHaveAttribute('data-state', 'working')
+    act(() => startRun(A, 't', { status: 'running' }))
+    expect(chip()).toHaveTextContent('Agent is working')
   })
 })

@@ -928,6 +928,7 @@
       "open": "去验收",
       "backToItem": "回到这一项",
       "notReady": "这一项现在还不能验收：agent 还在处理，或者要先等你决定。",
+      "notReadyResume": "这一项现在还不能验收：它的流程运行暂停着，将于 {{time}} 自动恢复。",
       "conclusion": "结论",
       "noResult": "这一项没有记下 agent 的报告。",
       "noSession": "会话已经不存在了，没有改动可看。",

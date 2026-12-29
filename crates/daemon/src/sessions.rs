@@ -911,6 +911,12 @@ impl Sessions {
         (!st.deleted).then_some((st.row.status, st.background_tasks))
     }
 
+    /// 流程用的时钟（和调度器、`resume_at_ms` 同一个，测试能拨）。
+    pub(crate) fn flow_now_ms(&self) -> u64 {
+        let c = self.twin_ctx.read().unwrap().upgrade();
+        c.map_or_else(crate::util::now_ms, |c| c.judge.clock().now())
+    }
+
     pub(crate) fn bind_twin(&self, c: &Arc<crate::daemon::Ctx>) {
         *self.twin_ctx.write().unwrap() = Arc::downgrade(c);
         self.todo_signal.bind_twin(c);

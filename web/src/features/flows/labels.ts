@@ -57,6 +57,13 @@ function isInvalidSettingsPause(pause: FlowPause): boolean {
   return pause.reason === 'error' && pause.detail === 'invalid_settings'
 }
 
+/** daemon 到点自己恢复这次暂停的时刻（和 daemon 的 `auto_resume_at` 同一个判断）；别的暂停、别的状态没有。 */
+export function autoResumeAt(run: Pick<FlowRun, 'status' | 'pause'>): number | undefined {
+  const pause = run.status === 'paused' ? run.pause : undefined
+  if (!pause || (pause.reason !== 'usage_limit' && pause.reason !== 'agent_unavailable' && pause.reason !== 'node_unavailable')) return undefined
+  return pause.resume_at_ms ?? undefined
+}
+
 export function pauseNeedsAgent(pause: FlowPause, roles: FlowRun['roles'] | undefined): boolean {
   return pause.reason === 'agent_unavailable' || (isInvalidSettingsPause(pause) && !!pause.node && !!roles &&
     Object.values(roles).some((role) => role.mode === 'auto' && role.agent.includes('@')))

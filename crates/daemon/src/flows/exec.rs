@@ -220,7 +220,7 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
         if sync_agent_wait(c, &l).await || sync_node_wait(c, &l).await {
             continue;
         }
-        let timer = resume_timer(&l.run);
+        let timer = auto_resume_at(&l.run);
         if timer.is_some_and(|at| at <= now(c)) {
             match control::resume_due(c, &l.run).await {
                 Ok(true) => continue,
@@ -365,9 +365,9 @@ async fn record_choice(
     Ok(won)
 }
 
-/// 带 `resume_at_ms` 的限额暂停，和 agent 不可用、节点不可用的暂停（被拒绝之后按间隔再试），重启后从库里重设定时
-/// （§ 30.8、§ 30.16、§ 30.22）。
-fn resume_timer(run: &FlowRun) -> Option<u64> {
+/// daemon 到点自己恢复这次暂停的时刻：带 `resume_at_ms` 的限额暂停，和 agent 不可用、节点不可用的暂停（被拒绝之后按间隔
+/// 再试）。重启后从库里据此重设定时（§ 30.8、§ 30.16、§ 30.22），清单项的 `activity` 也按它判断（§ 30.11）。
+pub(crate) fn auto_resume_at(run: &FlowRun) -> Option<u64> {
     if run.status != FlowRunStatus::Paused {
         return None;
     }

@@ -7,6 +7,7 @@ import type { FlowRun, TwinQuestion } from '@/protocol'
 import type { PermissionKind } from '@/protocol'
 import { isWorking } from '@/features/session/group'
 import { isFollowUp } from '@/features/session/marks'
+import { autoResumeAt } from '@/features/flows/labels'
 import { pendingApprovals, type EnrollItem, type EnrollResolution } from '@/stores/enroll'
 import type { PendingPermission, SessionItem } from '@/stores/sessions'
 import { isKnownFlowReason } from '@/features/todos/flowReasons'
@@ -196,7 +197,7 @@ export function deriveInbox(i: InboxInputs): InboxModel {
       const base = { section: 'now' as const, nodeId, run, sinceMs: run.started_ms, expiresAtMs: null }
       if (run.status === 'waiting' && run.gate) {
         now.push({ ...base, key: `flow:${nodeId}:${run.id}:gate:${run.gate.seq}`, kind: 'flow_gate' })
-      } else if (run.status === 'paused' && pause && isKnownFlowReason(pause.reason) && pause.reason !== 'taken_over' && !((pause.reason === 'usage_limit' || pause.reason === 'agent_unavailable' || pause.reason === 'node_unavailable') && pause.resume_at_ms != null)) {
+      } else if (run.status === 'paused' && pause && isKnownFlowReason(pause.reason) && pause.reason !== 'taken_over' && autoResumeAt(run) === undefined) {
         now.push({ ...base, key: `flow:${nodeId}:${run.id}:pause:${pause.reason}:${pause.seq ?? ''}`, kind: 'flow_pause' })
       }
     }

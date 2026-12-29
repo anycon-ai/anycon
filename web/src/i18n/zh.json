@@ -3889,7 +3889,7 @@
       "invalid_settings": "agent 不接受这些选项。",
       "agent_unavailable": "节点上的 agent 不可用。",
       "node_busy": "节点已达到会话上限，请稍后再试。",
-      "busy": "agent 正在处理一轮，等它结束再试。",
+      "busy": "节点上有别的操作正在进行，等它结束再试。",
       "already_resolved": "这个请求已经被处理过了。",
       "exists": "这个名字已存在。",
       "not_found": "找不到。",
@@ -3897,6 +3897,10 @@
       "unsupported": "这个 agent 不支持该操作。",
       "protocol_mismatch": "节点使用的协议版本不兼容。",
       "internal": "节点出错了。"
+    },
+    "reason": {
+      "disk_not_responding": "节点上的目录没有响应。请检查它所在的磁盘；如果节点是 Mac，也可能是系统的隐私授权没有答复，请看看那台机器上有没有等待确认的弹窗。",
+      "permission_denied": "系统不允许 anycon 读取这个位置。如果节点是 Mac，请在那台机器的“系统设置 > 隐私与安全性”里允许 anycon（“文件与文件夹”或“完全磁盘访问权限”）。"
     },
     "api": {
       "unauthorized": "请重新登录。",

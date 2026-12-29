@@ -210,6 +210,8 @@ describe('i18n', () => {
       ...NOTICE_EXTRA_KEYS,
       'activity.retrying', 'activity.retryingIn', 'activity.retryingAttempt', 'activity.retryingAttemptIn', 'activity.compacting',
       ...Object.keys(errCode).map((k) => `errors.rpc.${k}`),
+      // 和操作无关的 `data.reason`（`describePlaceError`）
+      'errors.reason.disk_not_responding', 'errors.reason.permission_denied',
       ...Object.keys(turnReason).map((k) => `turn.reason.${k}`),
       ...Object.keys(pairErr).map((k) => `pair.errors.${k}`),
       ...SCENES.map((k) => `onboarding.security.scenes.${k}`),

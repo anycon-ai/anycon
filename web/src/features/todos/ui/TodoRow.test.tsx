@@ -212,6 +212,24 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(screen.getByTestId('todo-flow').getAttribute('title')).toBe(`Waiting for your decision · Resumes automatically at ${formatDateTime(later, 'en')} · the agent hit its usage limit · ${name}`)
   })
 
+  it.each([
+    ['en', 'Waiting for your decision', 'Usage limit · resumes Dec 31 9:00 AM', '12/74 dispatches', 'Plan, build, review'],
+    ['zh', '等你决定', '用量限额 · 12/31 09:00 自动恢复', '派发 12/74', '规划、实现、审查'],
+  ])('keeps decision, other-day resume, and dispatch count in order in %s', async (lang, waiting, resume, count, flow) => {
+    vi.setSystemTime(new Date(2026, 11, 30, 8, 0))
+    await i18next.changeLanguage(lang)
+    try {
+      put({ status: 'paused', dispatches: 12, pause: { reason: 'usage_limit', resume_at_ms: tomorrow.getTime() } })
+      render(<TodoRow item={{ ...item(), id: 't1', project: 'upload-service', activity: 'waiting' }} selected={false} multi={false} checked={false} {...handlers()} />)
+      expect([...parts().querySelectorAll('span')].map((part) => part.textContent)).toEqual([
+        waiting, ` · ${resume}`, ` · ${count}`, ` · ${flow}`, ' · upload-service',
+      ])
+      expect(screen.getByTestId('todo-flow')).toHaveAttribute('title', expect.stringContaining(lang === 'en' ? '12 of 74 dispatches used' : '已派发 12 / 74 次'))
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
   it('does not promise a resume when the item is waiting and the time has passed', () => {
     put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: at } })
     render(<TodoRow item={{ ...item(), id: 't1', activity: 'waiting' as never }} selected={false} multi={false} checked={false} {...handlers()} />)

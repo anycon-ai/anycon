@@ -59,14 +59,14 @@ function Live({ online }: { online: boolean }) {
     </>
   )
 }
-function Inbox() {
+function Inbox({ online = true }: { online?: boolean }) {
   const todo = useTodoView([N]).find((v) => v.id === 't1')
   if (!todo) return null
   const item = { key: `review:${N}:t1`, nodeId: N, todo } as never
   return (
     <>
-      <ReviewRowActions item={item} online selected onSelect={vi.fn()} small="" />
-      <ReviewDetail item={item} online />
+      <ReviewRowActions item={item} online={online} selected onSelect={vi.fn()} small="" />
+      <ReviewDetail item={item} online={online} />
       <ReworkDialogHost />
     </>
   )
@@ -201,6 +201,91 @@ describe('the entry', () => {
       'inbox-detail-rework', 'inbox-detail-rework-run', 'inbox-detail-open-changes', 'inbox-detail-approve',
     ])
     expect(screen.getByTestId('inbox-detail-review-page')).toBe(bar.nextElementSibling)
+  })
+
+  it.each([
+    ['review', Live, ['review-rework', 'review-rework-run', 'review-drop', 'review-approve']],
+    ['inbox-detail', Inbox, ['inbox-detail-rework', 'inbox-detail-rework-run', 'inbox-detail-open-changes', 'inbox-detail-approve']],
+  ] as const)('keeps the same grid through the first load and reconnect on %s', async (prefix, Surface, order) => {
+    const user = userEvent.setup()
+    setViewport('phone')
+    await seed()
+    const history = rpc.handlers['todo.history']!
+    const first = Promise.withResolvers<unknown>()
+    rpc.handlers['todo.history'] = () => first.promise
+    const view = render(<Surface online />)
+    const rerun = screen.getByTestId(`${prefix}-rework-run`)
+    const bar = screen.getByTestId(`${prefix}-approve`).parentElement!
+    const assertGrid = () => {
+      expect(bar).toHaveClass('grid-cols-2')
+      expect([...bar.children].map((child) => child.getAttribute('data-testid'))).toEqual(order)
+      expect(screen.getByTestId(`${prefix}-rework-run`)).toBe(rerun)
+    }
+    const assertPending = async () => {
+      assertGrid()
+      expect(rerun).toBeDisabled()
+      await user.click(rerun)
+      expect(screen.queryByTestId('dispatch-dialog')).toBeNull()
+      expect(useReworkDialog.getState().target).toBeUndefined()
+      if (prefix === 'inbox-detail') {
+        expect(screen.getByTestId('inbox-detail-open-changes')).toBeDisabled()
+        expect(screen.getByTestId('inbox-rework-why')).toBe(bar.previousElementSibling)
+      }
+    }
+    await assertPending()
+    await act(async () => first.resolve(await history({}, N)))
+    await waitFor(() => expect(rerun).toBeEnabled())
+    assertGrid()
+
+    const reread = Promise.withResolvers<unknown>()
+    rpc.handlers['todo.history'] = () => reread.promise
+    act(() => useNodes.getState().patch(N, { conn: 'peer_offline' }))
+    view.rerender(<Surface online={false} />)
+    await assertPending()
+    act(() => useNodes.getState().patch(N, { conn: 'ready' }))
+    view.rerender(<Surface online />)
+    await assertPending()
+    await act(async () => reread.resolve(await history({}, N)))
+    await waitFor(() => expect(rerun).toBeEnabled())
+    assertGrid()
+  })
+
+  it.each([
+    { runs: [], supported: true },
+    { runs: ['r1'], supported: false },
+  ])('does not reserve a phone grid on first load with runs=$runs and flow_rework=$supported', async ({ runs, supported }) => {
+    setViewport('phone')
+    capabilities({ flow_rework: supported })
+    await seed(runs)
+    rpc.handlers['todo.history'] = () => new Promise(() => {})
+    render(<Live online />)
+    const bar = screen.getByTestId('review-approve').parentElement!
+    expect(bar).toHaveClass('flex-wrap')
+    expect(screen.queryByTestId('review-rework-run')).toBeNull()
+    expect([...bar.children].map((child) => child.getAttribute('data-testid'))).toEqual([
+      'review-approve', 'review-rework', 'review-drop',
+    ])
+  })
+
+  it('removes the phone placeholder when a to-do with earlier runs resolves to an ordinary delivery', async () => {
+    setViewport('phone')
+    await seed()
+    const pending = Promise.withResolvers<unknown>()
+    rpc.handlers['todo.history'] = () => pending.promise
+    render(<Live online />)
+    expect(screen.getByTestId('review-rework-run')).toBeDisabled()
+    await act(async () => pending.resolve({ events: [], has_more: false }))
+    expect(screen.queryByTestId('review-rework-run')).toBeNull()
+    expect(screen.getByTestId('review-approve').parentElement).toHaveClass('flex-wrap')
+  })
+
+  it('leaves the wide inbox status below the actions and the review link', async () => {
+    await seed()
+    rpc.handlers['todo.history'] = () => new Promise(() => {})
+    render(<Inbox />)
+    const bar = screen.getByTestId('inbox-detail-approve').parentElement!
+    expect(bar.lastElementChild).toBe(screen.getByTestId('inbox-detail-review-page'))
+    expect(screen.getByTestId('inbox-rework-why')).toBe(bar.nextElementSibling)
   })
 
   it('is disabled while the node is not reachable', async () => {
@@ -479,6 +564,22 @@ describe('an open dialog', () => {
     await settle()
     expect(screen.queryByTestId('rework-hold')).toBeNull()
     expect(start()).toBeEnabled()
+  })
+
+  it('keeps an open draft on hold until an online delivery reread completes', async () => {
+    const user = userEvent.setup()
+    await mount()
+    await fill(user, 'Keep my draft')
+    const history = rpc.handlers['todo.history']!
+    const pending = Promise.withResolvers<unknown>()
+    rpc.handlers['todo.history'] = () => pending.promise
+    act(() => useTodoHistory.getState().staleNode(N))
+    expect(screen.getByTestId('rework-note')).toHaveValue('Keep my draft')
+    expect(screen.getByTestId('rework-hold')).toHaveTextContent('Reading the result again')
+    expect(start()).toBeDisabled()
+    await act(async () => pending.resolve(await history({}, N)))
+    await waitFor(() => expect(start()).toBeEnabled())
+    expect(screen.getByTestId('rework-note')).toHaveValue('Keep my draft')
   })
 
   it('sends nothing once the node stops offering rework', async () => {

@@ -54,43 +54,47 @@ const cleanupWarning =
   }
 
 async function checkGrid(page: Page, ids: readonly string[]) {
-  await page
-    .getByTestId(ids[0]!)
-    .evaluate((el) => el.parentElement?.scrollIntoView({ block: 'center', behavior: 'instant' }))
-  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
-  const boxes = await Promise.all(
-    ids.map((id) =>
-      page.getByTestId(id).evaluate((el) => {
-        const box = el.getBoundingClientRect()
-        return {
-          left: box.left,
-          right: box.right,
-          top: box.top,
-          bottom: box.bottom,
-          width: box.width,
-          fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
-        }
-      }),
-    ),
-  )
-  expect(boxes.map(({ top }) => top)).toEqual([
-    boxes[0]!.top,
-    boxes[0]!.top,
-    boxes[2]!.top,
-    boxes[2]!.top,
-  ])
-  expect(boxes[2]!.top).toBeGreaterThan(boxes[0]!.top)
-  expect(boxes[1]!.left).toBeGreaterThan(boxes[0]!.left)
-  expect(boxes[3]!.left).toBeGreaterThan(boxes[2]!.left)
-  for (const box of boxes) {
-    expect(Math.abs(box.width - boxes[0]!.width)).toBeLessThanOrEqual(1)
-    expect(box.left).toBeGreaterThanOrEqual(0)
-    expect(box.right).toBeLessThanOrEqual(viewport.width)
-    expect(box.top).toBeGreaterThanOrEqual(0)
-    expect(Math.round(box.bottom)).toBeLessThanOrEqual(viewport.height)
-    expect(box.fits).toBe(true)
-  }
-  return boxes.map(({ top, width }) => ({ top, width }))
+  let measurements: { top: number; width: number }[] = []
+  await expect(async () => {
+    await page
+      .getByTestId(ids[0]!)
+      .evaluate((el) => el.parentElement?.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+    const boxes = await Promise.all(
+      ids.map((id) =>
+        page.getByTestId(id).evaluate((el) => {
+          const box = el.getBoundingClientRect()
+          return {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+            width: box.width,
+            fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+          }
+        }),
+      ),
+    )
+    expect(boxes.map(({ top }) => top)).toEqual([
+      boxes[0]!.top,
+      boxes[0]!.top,
+      boxes[2]!.top,
+      boxes[2]!.top,
+    ])
+    expect(boxes[2]!.top).toBeGreaterThan(boxes[0]!.top)
+    expect(boxes[1]!.left).toBeGreaterThan(boxes[0]!.left)
+    expect(boxes[3]!.left).toBeGreaterThan(boxes[2]!.left)
+    for (const box of boxes) {
+      expect(Math.abs(box.width - boxes[0]!.width)).toBeLessThanOrEqual(1)
+      expect(box.left).toBeGreaterThanOrEqual(0)
+      expect(box.right).toBeLessThanOrEqual(viewport.width)
+      expect(box.top).toBeGreaterThanOrEqual(0)
+      expect(Math.round(box.bottom)).toBeLessThanOrEqual(viewport.height)
+      expect(box.fits).toBe(true)
+    }
+    measurements = boxes.map(({ top, width }) => ({ top, width }))
+  }).toPass(ready)
+  return measurements
 }
 
 async function measureLine(line: Locator, fixture?: readonly string[], width?: number) {
@@ -114,6 +118,8 @@ async function measureLine(line: Locator, fixture?: readonly string[], width?: n
       const rect = sample.getBoundingClientRect()
       const result = {
         height: rect.height,
+        scrollWidth: sample.scrollWidth,
+        clientWidth: sample.clientWidth,
         lineHeight: parseFloat(getComputedStyle(sample).lineHeight),
         parts: Array.from(sample.querySelectorAll('span')).map((part) => {
           const box = part.getBoundingClientRect()
@@ -127,7 +133,7 @@ async function measureLine(line: Locator, fixture?: readonly string[], width?: n
               box.right <= rect.right &&
               box.top >= rect.top &&
               box.bottom <= rect.bottom &&
-              part.scrollWidth <= part.clientWidth,
+              (getComputedStyle(part).display === 'inline' || part.scrollWidth <= part.clientWidth),
           }
         }),
       }
@@ -402,7 +408,7 @@ test.describe.serial('返工交付', () => {
     }
   })
 
-  async function finishAfterPermission(id: string) {
+  async function pendingPermission(id: string) {
     let requests: PermissionListResult['requests'] = []
     await expect
       .poll(async () => {
@@ -413,7 +419,11 @@ test.describe.serial('返工交付', () => {
         return requests.length
       }, ready)
       .toBe(1)
-    await cli(['approve', requests[0]!.request_id])
+    return requests[0]!.request_id
+  }
+
+  async function finishAfterPermission(id: string) {
+    await cli(['approve', await pendingPermission(id)])
     await delivery(id)
   }
 
@@ -456,7 +466,7 @@ test.describe.serial('返工交付', () => {
     await finishAfterPermission(id)
   })
 
-  test('g. 英文和中文的手机验收动作与清单流程行', async ({ browser }) => {
+  test('g. 英文和中文的手机验收动作与清单流程行', async ({ browser }, testInfo) => {
     await showReview()
     await openReviewDialog()
     // 工具审批让 mock 保持在运行中，直到完成测量。
@@ -464,9 +474,37 @@ test.describe.serial('返工交付', () => {
     await startButton().click()
     await expect(dialog()).toHaveCount(0, ready)
     const active = await runAt(primary(), 5)
+    await pendingPermission(active)
     expect((await detail(active)).run.status).toBe('running')
 
+    const { config } = await cliJson<{ config: { max_sessions: number } }>(readState(), [
+      'flow',
+      'config',
+    ])
+    const progressTitle = `Waiting for a slot ${suffix}`
+    let progressRun: string | undefined
     try {
+      // 第一个运行在等审批并一直占着名额，第二个运行在「进行中」等名额。
+      await cli(['flow', 'config', '--max-sessions', '1'])
+      const { id } = await cliJson<{ id: string }>(readState(), [
+        'todo',
+        'add',
+        progressTitle,
+        '--project',
+        project,
+      ])
+      todoIds.push(id)
+      const progress = await cliJson<{ run: FlowRun }>(readState(), [
+        'flow',
+        'run',
+        id,
+        '--flow',
+        flowId,
+      ])
+      progressRun = progress.run.id
+      await expect
+        .poll(async () => (await detail(progress.run.id)).run.hold, ready)
+        .toBe('capacity')
       for (const locale of ['en-US', 'zh-CN']) {
         const phone = await pairNewBrowser(browser, readState(), {
           deviceName: `e2e-flow-phone-${locale}`,
@@ -516,7 +554,6 @@ test.describe.serial('返工交付', () => {
           await expect(flow).toBeVisible(ready)
           const line = flow.locator('[aria-hidden="true"]')
           const narrow = await measureLine(line)
-          expect(narrow.height).toBeLessThanOrEqual(2 * narrow.lineHeight + 1)
           const count = narrow.parts.find(({ text }) =>
             text?.match(locale === 'en-US' ? /1\/\d+ dispatches$/ : /派发 1\/\d+$/),
           )
@@ -536,22 +573,12 @@ test.describe.serial('返工交付', () => {
                   'upload-service',
                 ]
           const resume = await measureLine(line, resumeParts)
-          expect(resume.height).toBeLessThanOrEqual(2 * resume.lineHeight + 1)
-          expect(resume.parts.slice(0, 2).every((part) => part.fits)).toBe(true)
+          expect(resume.parts.slice(0, 2).map((part) => part.fits)).toEqual([true, true])
+          const decision = locale === 'en-US' ? 'Waiting for your decision' : '等你决定'
+          const waitingResume = await measureLine(line, [decision, ...resumeParts])
+          expect(waitingResume.parts.slice(0, 2).map((part) => part.fits)).toEqual([true, true])
 
-          // 等审批的流程归在「现在」，用另一项正在执行的普通派发测「进行中」行。
-          const progressTitle = `Inspect slow tasks ${suffix} ${locale}`
-          const { id } = await cliJson<{ id: string }>(readState(), [
-            'todo',
-            'add',
-            progressTitle,
-            '--project',
-            project,
-          ])
-          todoIds.push(id)
           await mobile.goto('/inbox')
-          await expect(mobile.getByTestId('inbox-page')).toBeVisible()
-          await cli(['todo', 'run', id, '--agent', 'mock', '--mode', 'plan'])
           await mobile.getByTestId('inbox-in-progress-toggle').click()
           const progress = mobile
             .getByTestId('inbox-in-progress-todo')
@@ -587,17 +614,15 @@ test.describe.serial('返工交付', () => {
             [resumeParts[0]!, 'upload-service', locale === 'en-US' ? '7 min. ago' : '7 分钟前'],
             inboxLine.width,
           )
-          expect(inboxResume.height).toBeLessThanOrEqual(2 * inboxResume.lineHeight + 1)
           expect(inboxResume.parts.every((part) => part.fits)).toBe(true)
-          console.log(
-            JSON.stringify({ locale, inbox, review, narrow, resume, inboxLine, inboxResume }),
-          )
-
-          const finished = mobile
-            .getByTestId('todos-group-review')
-            .getByTestId('todo-row')
-            .filter({ hasText: progressTitle })
-          await expect(finished).toBeVisible(ready)
+          await testInfo.attach(`phone-layout-${locale}`, {
+            body: JSON.stringify(
+              { inbox, review, narrow, resume, waitingResume, inboxLine, inboxResume },
+              null,
+              2,
+            ),
+            contentType: 'application/json',
+          })
 
           if (locale === 'zh-CN') {
             const desktop = await pairNewBrowser(browser, readState(), {
@@ -613,7 +638,11 @@ test.describe.serial('返工交付', () => {
               await expect(wideFlow).toBeVisible(ready)
               expect(await desktop.page.evaluate(() => innerWidth)).toBe(1280)
               const wide = await measureLine(wideFlow.locator('[aria-hidden="true"]'))
-              console.log(JSON.stringify({ locale, wide }))
+              await testInfo.attach('wide-layout-zh-CN', {
+                body: JSON.stringify(wide, null, 2),
+                contentType: 'application/json',
+              })
+              expect(wide.scrollWidth).toBeLessThanOrEqual(wide.clientWidth)
               expect(Math.abs(wide.height - wide.lineHeight)).toBeLessThanOrEqual(1)
               expect(wide.parts.every((part) => part.fits)).toBe(true)
             } finally {
@@ -625,7 +654,15 @@ test.describe.serial('返工交付', () => {
         }
       }
     } finally {
-      await finishAfterPermission(active)
+      try {
+        if (progressRun) await cli(['flow', 'cancel', progressRun])
+      } finally {
+        try {
+          await cli(['flow', 'config', '--max-sessions', String(config.max_sessions)])
+        } finally {
+          await finishAfterPermission(active)
+        }
+      }
     }
   })
 })

@@ -12,6 +12,7 @@ import { RunOutline, PauseDetail } from './RunOutline'
 import { flowError } from './errors'
 import { FlowGate } from './FlowGate'
 import { MergePauseDetail } from './FlowMerge'
+import { GoalNote } from './GoalNote'
 import { FlowResume } from './FlowResume'
 import { flowName, flowRunAnchor, pauseText } from './labels'
 import { cancelFlow, isActiveRun, pauseFlow, useFlowRuns } from './service'
@@ -28,12 +29,12 @@ export function TodoFlowRuns({ item }: { item: ViewTodo }) {
   return (
     <section className="space-y-3 border-t border-border pt-4">
       <h3 className="text-sm font-semibold">{t('flows.runs')}</h3>
-      {[...ids].map((id) => <RunCard key={id} nodeId={item.node_id} id={id} summary={active?.[id]} />)}
+      {[...ids].map((id) => <RunCard key={id} nodeId={item.node_id} todoId={item.id} id={id} summary={active?.[id]} />)}
     </section>
   )
 }
 
-function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?: FlowRun }) {
+function RunCard({ nodeId, todoId, id, summary }: { nodeId: string; todoId: string; id: string; summary?: FlowRun }) {
   const { t, i18n } = useTranslation()
   const { detail, run: loadedRun, online, error, retry } = useFlowRun(nodeId, id)
   const run = loadedRun ?? summary
@@ -60,6 +61,8 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
   const links = useMirrorLinks(nodeId, online && !!run?.checks && Object.keys(run.checks).length > 0)
 
   const status = run?.status
+  // 等在 gate 上时这句话由 gate 自己写在放行按钮旁边，卡片上不再写一遍
+  const atGate = !!run?.gate && status === 'waiting'
   const statusKey = status === 'running' || status === 'waiting' || status === 'paused' || status === 'done' || status === 'cancelled' ? status : 'unknown'
   const hold = run?.hold
   const pause = run?.pause ? pauseText(t, run.pause, (ms) => formatDateTime(ms, i18n.language), { flow: detail?.flow, roles: run.roles, agents, checks: run.checks, links }) : undefined
@@ -88,6 +91,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
           {hold ? <p>{t(hold === 'judge' || hold === 'capacity' || hold === 'node_paused' ? `flows.hold.${hold}` : 'flows.unknownStatus')}</p> : null}
         </div>
       ) : null}
+      {run && !atGate ? <GoalNote goal={detail?.goal} nodeId={nodeId} todoId={todoId} finished={!isActiveRun(run)} /> : null}
       {run?.worktree ? <RunWorktree worktree={run.worktree} hidePath={status === 'paused' && run.pause?.reason === 'merge_conflict'} /> : null}
       {error ? (
         <p className="flex flex-wrap items-center gap-2 text-danger" role="alert">
@@ -96,7 +100,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
         </p>
       ) : !detail ? <p role="status" className="text-fg-muted">{t(online ? 'flows.loadingRun' : 'flows.runOffline')}</p> : null}
       {detail ? <RunOutline run={run} links={links} flow={detail.flow} execs={detail.execs} nodeParam={shortNodeId(nodeId, order)} /> : null}
-      {run?.gate && status === 'waiting' ? <FlowGate key={run.gate.seq} nodeId={nodeId} run={run} gate={run.gate} detail={detail} loading={online && !detail && !error} disabled={!online || busy} /> : null}
+      {atGate && run.gate ? <FlowGate key={run.gate.seq} nodeId={nodeId} run={run} gate={run.gate} detail={detail} loading={online && !detail && !error} disabled={!online || busy} /> : null}
       {run && isActiveRun(run) ? (
         <div className="flex flex-wrap gap-2">
           {status === 'running' ? <Button size="sm" disabled={!online || busy} onClick={() => void act('pause')}>{t('flows.pause')}</Button> : null}

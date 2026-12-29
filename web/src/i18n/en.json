@@ -250,6 +250,11 @@
     "start": "Start flow",
     "starting": "Starting flow…",
     "started": "Flow started",
+    "goal": {
+      "edited": "The to-do’s text was edited after this run started. This run uses the text from when it started; a new run will use the current text.",
+      "show": "Show the text this run started with",
+      "finished": "Text this run started with (the to-do was edited later)"
+    },
     "loadingRun": "Loading flow run…",
     "runLoadFailed": "Could not load the flow run.",
     "runOffline": "Connect to the node to load the flow run.",
@@ -853,6 +858,7 @@
     "ok": "Got it"
   },
   "dispatch": {
+    "unsaved": "This to-do has changes this node hasn’t saved yet. The agent will get the text the node has saved.",
     "recentFlow": "Recently used for this project: {{name}}",
     "recentFlowUse": "Choose it",
     "start": {

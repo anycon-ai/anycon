@@ -8,6 +8,7 @@ import { Textarea } from '@/ui/Field'
 import { utf8Bytes } from '@/features/todos/validate'
 import { flowError } from './errors'
 import { GateEstimate } from './GateEstimate'
+import { GoalNote } from './GoalNote'
 import { planRoles } from './planEstimate'
 import { BUILTIN_FLOW } from './labels'
 import { answerFlowGate } from './service'
@@ -137,6 +138,7 @@ export function FlowGate({ nodeId, run, gate, detail, loading, disabled, onAttem
       {estimate ? <GateEstimate nodeId={nodeId} run={run} roles={estimate} items={rows?.length} /> : null}
       {invalidLength ? <p className="text-danger">{t('flows.draftTooLong')}</p> : null}
       {error ? <p className="text-danger" role="alert">{error}</p> : null}
+      <GoalNote goal={detail?.goal} nodeId={nodeId} todoId={run.todo_id} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={disabled || busy || !canApprove} onClick={() => void answer('approve')}>{t(gate.form === 'question' ? 'flows.continue' : 'flows.approveGate')}</Button>
         <Button variant="outline-danger" size="sm" disabled={disabled || busy} onClick={() => void answer('stop')}>{t(gate.form === 'question' ? 'flows.stopQuestion' : 'flows.stopGate')}</Button>

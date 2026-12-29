@@ -3354,8 +3354,19 @@ export interface FlowRunGetParams {
 export interface FlowRunGetResult {
   execs: FlowExec[];
   flow: Flow;
+  /**
+   * 开始时清单项的标题和正文。没有记下它的运行（旧版本开始的）不带。
+   */
+  goal?: FlowGoal | null;
   has_more: boolean;
   run: FlowRun;
+}
+/**
+ * 运行开始时清单项的标题和正文：这次运行里读清单项文字的地方都用它（§ 30.6）。
+ */
+export interface FlowGoal {
+  body: string;
+  title: string;
 }
 /**
  * `flow.run_cancel` 等按运行 id 操作的方法的参数。

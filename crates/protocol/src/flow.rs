@@ -996,6 +996,13 @@ pub struct FlowRunGetParams {
     pub after_seq: Option<u64>,
 }
 
+/// 运行开始时清单项的标题和正文：这次运行里读清单项文字的地方都用它（§ 30.6）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowGoal {
+    pub title: String,
+    pub body: String,
+}
+
 /// `flow.run_get` 的结果：`flow` 是开始时的快照（`id`、`name` 取自运行，时间戳为 0），`execs` 按 `seq` 升序，一页最多 200 条、1 MiB。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRunGetResult {
@@ -1003,6 +1010,9 @@ pub struct FlowRunGetResult {
     pub flow: Flow,
     pub execs: Vec<FlowExec>,
     pub has_more: bool,
+    /// 开始时清单项的标题和正文。没有记下它的运行（旧版本开始的）不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<FlowGoal>,
 }
 
 /// `flow.run_cancel` 等按运行 id 操作的方法的参数。

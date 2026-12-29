@@ -2440,6 +2440,7 @@ async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
         base_display: "main".into(),
         base_sha: "0".repeat(40),
         definition: crate::flows::store::encode_definition(flow.format, &flow.roles, &flow.body).unwrap(),
+        goal: None,
     };
     let mut conn = td.ctx.store.pool().acquire().await.unwrap();
     flow_run_insert_on(&mut conn, &new).await.unwrap();

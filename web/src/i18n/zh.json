@@ -246,6 +246,11 @@
     "start": "开始流程",
     "starting": "正在开始流程…",
     "started": "流程已开始",
+    "goal": {
+      "edited": "这次运行开始之后，清单项的文字改过。本次运行用的是开始时的文字；新的运行会用现在的文字。",
+      "show": "查看开始时的文字",
+      "finished": "这次运行开始时的文字（清单项后来改过）"
+    },
     "loadingRun": "正在读取流程运行…",
     "runLoadFailed": "无法读取流程运行。",
     "runOffline": "连接节点后可读取流程运行。",
@@ -840,6 +845,7 @@
     "ok": "知道了"
   },
   "dispatch": {
+    "unsaved": "这一项有节点还没保存的改动。agent 拿到的是节点上已经保存的文字。",
     "recentFlow": "这个项目上次用的流程：{{name}}",
     "recentFlowUse": "选它",
     "start": {

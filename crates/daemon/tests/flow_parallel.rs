@@ -42,7 +42,7 @@ async fn start_with_roles(f: &Fx, body: Vec<Value>, slots: u32, roles: &[&str]) 
         .call(
             &f.td,
             methods::TODO_ADD,
-            json!({"id":uuid::Uuid::new_v4().to_string(),"title":"Parallel","project":"proj"}),
+            json!({"id":uuid::Uuid::new_v4().to_string(),"title":"Parallel","body":"Parallel body","project":"proj"}),
         )
         .await
         .unwrap();

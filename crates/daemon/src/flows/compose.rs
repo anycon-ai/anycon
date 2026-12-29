@@ -284,7 +284,7 @@ pub fn compose_message(input: &ComposeInput) -> String {
 }
 
 /// 镜像 agent 不可用之后恢复时发的消息（§ 30.16「恢复时发什么」）：固定的两句，一个空行，再加这一步原来的第一条消息。
-/// `first` 取自会话里存着的那条用户消息，原样放进去、不重新组装（清单项的标题和正文可能已经被人改过）。
+/// `first` 取自会话里存着的那条用户消息，原样放进去、不重新组装（没记下开始时文字的旧运行，清单项的标题和正文可能已经被人改过）。
 pub fn resume_message(first: &str) -> String {
     format!("{RESUME_PREAMBLE}\n\n{first}")
 }

@@ -4193,6 +4193,22 @@
       ],
       "type": "object"
     },
+    "FlowGoal": {
+      "description": "运行开始时清单项的标题和正文：这次运行里读清单项文字的地方都用它（§ 30.6）。",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "body"
+      ],
+      "type": "object"
+    },
     "FlowHold": {
       "description": "`status = running` 但此刻没在往下走的原因（§ 30.7）；算出来的，不存。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
@@ -5632,6 +5648,17 @@
         },
         "flow": {
           "$ref": "#/definitions/Flow"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowGoal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "开始时清单项的标题和正文。没有记下它的运行（旧版本开始的）不带。"
         },
         "has_more": {
           "type": "boolean"

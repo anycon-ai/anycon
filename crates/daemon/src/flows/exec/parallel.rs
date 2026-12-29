@@ -627,9 +627,10 @@ pub(super) fn message(
     if !prompt.trim().is_empty() {
         segments.push(prompt.trim_end().to_string());
     }
-    let mut goal = format!("---\nOverall goal (the user's to-do item; your step is one part of it):\n{}", todo.title);
-    if !todo.body.trim().is_empty() {
-        goal.push_str(&format!("\n\n{}", todo.body.trim_end()));
+    let (title, body) = l.goal_text(todo);
+    let mut goal = format!("---\nOverall goal (the user's to-do item; your step is one part of it):\n{title}");
+    if !body.trim().is_empty() {
+        goal.push_str(&format!("\n\n{}", body.trim_end()));
     }
     segments.push(goal);
     let execs = l.exec_list();

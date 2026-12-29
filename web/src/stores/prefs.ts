@@ -96,14 +96,72 @@ export interface PrefsState {
   /** key = `${nodeId}:${project}`：这个浏览器在这个项目上次选的工作位置（ADR-34）。 */
   lastWorkspace: Record<string, SessionWorkspaceMode>
   customModels: Record<string, string[]>
-  set: (patch: Partial<Omit<PrefsState, 'set' | 'setLastUsed' | 'setLastWorkspace' | 'addCustomModel' | 'setInfoCollapsed' | 'setTwinCollapsed' | 'setAgentCollapsed' | 'setSidebarCollapsed'>>) => void
+  /** key = `${nodeId}:${project}`：这个浏览器上次在这个项目上开始的流程 id（只记 id，不记时间，spec/web.md § 17.1）。 */
+  lastFlow: Record<string, string>
+  set: (patch: Partial<Omit<PrefsState, 'set' | 'setLastUsed' | 'setLastWorkspace' | 'setLastFlow' | 'addCustomModel' | 'setInfoCollapsed' | 'setTwinCollapsed' | 'setAgentCollapsed' | 'setSidebarCollapsed'>>) => void
   setLastUsed: (key: string, value: Candidate) => void
   setLastWorkspace: (key: string, mode: SessionWorkspaceMode) => void
+  setLastFlow: (key: string, flowId: string) => void
   addCustomModel: (key: string, model: string) => void
   setInfoCollapsed: (key: string, collapsed: boolean) => void
   setTwinCollapsed: (nodeId: string, collapsed: boolean) => void
   setAgentCollapsed: (key: string, collapsed: boolean) => void
   setSidebarCollapsed: (key: string, collapsed: boolean) => void
+}
+
+/**
+ * 按节点记的偏好（键或值里是节点 id、节点上的项目或分组名）的初始值。换账号时整组清掉（`forgetNodePrefs`）：
+ * 另一个账号可能配对同一台节点。新增按节点记的字段要加进这里。外观、语言这类和账号、节点无关的偏好不在其中。
+ */
+function noNodePrefs() {
+  return {
+    lastNode: null,
+    lastTodoNode: null,
+    lastTodoNodeBySpace: {},
+    lastUsed: {},
+    lastWorkspace: {},
+    lastFlow: {},
+    customModels: {},
+    twinCollapsed: [],
+    agentCollapsed: [],
+    sidebarCollapsed: [],
+    sidebarNodes: null,
+    sidebarSpace: null,
+  } satisfies Partial<PrefsState>
+}
+
+/** 读出存着的 `lastFlow`；`{ flowId, at }` 形状（没有随发布版本出去过）只取 id。 */
+function flowIds(stored: unknown): Record<string, string> {
+  if (typeof stored !== 'object' || stored === null) return {}
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(stored)) {
+    const id: unknown = typeof value === 'object' && value !== null ? (value as { flowId?: unknown }).flowId : value
+    if (typeof id === 'string') out[key] = id
+  }
+  return out
+}
+
+/** 「记住上次的选择」这类顺手的写入：localStorage 满了会同步抛出，不能让已经成功的动作看起来失败。 */
+export function rememberQuietly(write: () => void): void {
+  try {
+    write()
+  } catch (e) {
+    console.warn('anycon: could not remember a preference', e)
+  }
+}
+
+/** 换账号时清掉按节点记的偏好。写不进去时删掉整份偏好，不把上一个账号的记录留在磁盘上。 */
+export function forgetNodePrefs(): void {
+  try {
+    usePrefs.setState(noNodePrefs())
+  } catch (e) {
+    console.warn('anycon: could not rewrite the preferences; removing them', e)
+    try {
+      localStorage.removeItem(PREFS_KEY)
+    } catch (removeError) {
+      console.warn('anycon: could not remove the preferences', removeError)
+    }
+  }
 }
 
 /** 这个浏览器在这次页面加载之前有没有存过偏好（有 = 老用户）。读不了 localStorage 时当作新用户：宁可不打扰。 */
@@ -164,27 +222,18 @@ export const usePrefs = create<PrefsState>()(
       filesShowHidden: false,
       infoPanelOpen: true,
       infoCollapsed: [],
-      twinCollapsed: [],
-      agentCollapsed: [],
       sidebarOpen: true,
       sidebarWidth: SIDEBAR_DEFAULT,
-      sidebarNodes: null,
-      sidebarSpace: null,
       sidebarRecent: true,
       sidebarFoldTodo: true,
-      sidebarCollapsed: [],
-      lastNode: null,
-      lastTodoNode: null,
-      lastTodoNodeBySpace: {},
+      ...noNodePrefs(),
       notifyBannerDismissed: false,
       homeNoticeSeen: !hadStoredPrefs(),
       setupSkipped: false,
-      lastUsed: {},
-      lastWorkspace: {},
-      customModels: {},
       set: (patch) => set(patch),
       setLastUsed: (key, value) => set((s) => ({ lastUsed: { ...s.lastUsed, [key]: value } })),
       setLastWorkspace: (key, mode) => set((s) => (s.lastWorkspace[key] === mode ? s : { lastWorkspace: { ...s.lastWorkspace, [key]: mode } })),
+      setLastFlow: (key, flowId) => set((s) => ({ lastFlow: { ...s.lastFlow, [key]: flowId } })),
       addCustomModel: (key, model) =>
         set((s) => {
           const cur = s.customModels[key] ?? []
@@ -225,6 +274,7 @@ export const usePrefs = create<PrefsState>()(
           palette: isPalette(p?.palette) ? p.palette : 'default',
           fontSize: p?.fontSize === 'sm' || p?.fontSize === 'lg' ? p.fontSize : 'md',
           compact: p?.compact === true,
+          lastFlow: flowIds(p?.lastFlow),
         }
       },
       partialize: (s) => ({
@@ -262,6 +312,7 @@ export const usePrefs = create<PrefsState>()(
         lastUsed: s.lastUsed,
         lastWorkspace: s.lastWorkspace,
         customModels: s.customModels,
+        lastFlow: s.lastFlow,
       }),
     },
   ),

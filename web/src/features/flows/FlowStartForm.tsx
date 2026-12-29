@@ -46,7 +46,7 @@ function agentFor(name: string, roles: Flow['roles'], choices: Record<string, Ro
   return defaultRoleAgent(agents)
 }
 
-export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBadBase, busy, setBusy, onClose }: {
+export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBadBase, busy, setBusy, onClose, onStarted }: {
   flowId: string
   item: ViewTodo
   project: string
@@ -58,6 +58,8 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
   busy: boolean
   setBusy: (busy: boolean) => void
   onClose: () => void
+  /** 开始成功之后（取消不调）。 */
+  onStarted?: () => void
 }) {
   const { t } = useTranslation()
   const entry = useNodes((s) => s.byId[item.node_id])
@@ -153,6 +155,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
       attempt.current = null
       toast.success(t('flows.started'))
       onClose()
+      onStarted?.()
     } catch (cause) {
       if (cause instanceof RpcCallError && cause.kind === 'rpc') attempt.current = null
       // 节点按存着的 `mirror.status` 拒绝了选的节点：重读一次，选项跟着更新

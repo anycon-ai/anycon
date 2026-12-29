@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Flows are quicker to reach in the web app. When you hand a to-do to an agent, the flow you last started for that project from this browser is offered as a one-click choice; it is never preselected. A flow’s page in the flow library has “Use this flow…”: pick an open to-do and the usual dialog opens with that flow selected.
 - The web app shows Codex automation references, citations, visualizations, suggested follow-ups, review comments and Git activity in replies. Open a marker to inspect or copy its original text. These are read-only and never trigger an action on their own.
 - Questions with options, drafts (email, message, post, document), created tasks and saved templates that Codex writes in a reply are shown as cards instead of raw `:::` and `::` text. A draft has a button that copies only its text. Answer a question in the message box; its options are not buttons. A marker that Anycon does not know yet is folded, with its original text one click away.
 - File citations show the page, or the sheet and range, that they point to; review comments show their priority; draft pull requests are marked as drafts. A Codex review link (`codex://review`) opens the pull request it names.
@@ -26,6 +27,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- Signing in to the web app as a different account now also clears what the browser remembered per node outside its local database: the last-used agent settings, workspace and flow, custom model names, the sidebar's node choices and today's count of answered requests. Before, only the local database was cleared, so a second account that could reach the same node saw the first account's choices. Theme, language and other interface preferences are kept. The privacy notes now say exactly what is cleared.
+- A full browser storage no longer makes a successful dispatch or flow start look like a failure.
 - The inbox's ready-for-review section now shows the result of a finished flow run. It used to look only at ordinary sessions, so a to-do finished by a flow showed no conclusion or an older one, and "Needs more work…" and "Open the changes" pointed at the wrong session. The inbox and the review page now pick the delivery the same way, by the order of events in the to-do's history rather than by timestamps.
 - "Needs more work…" on a flow result says which step's session receives the message and that the flow is not run again.
 - "Refresh" on the "A new version of the web app is ready" banner could seem to do nothing. If the old version still had an unfinished request, the browser waited for it, for up to 5 minutes in Chrome; the old version now drops the code highlighting files it is still loading. A tab opened with a hard reload never refreshed at all. The button now shows that the update is in progress, and the banner explains when the browser is still waiting. "Reload" on the "The hub does not support this version" banner now switches to the new version when one is ready. You will notice this from the update after this one, because the banner and its button belong to the version you are updating from.

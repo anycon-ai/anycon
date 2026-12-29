@@ -3,12 +3,14 @@ import { forgetLibrary } from './library/store'
 import { create } from 'zustand'
 import { METHODS, type FlowExec, type FlowGateAnswerParams, type FlowRun, type FlowRunChanged, type FlowRunExec, type FlowRunGetResult, type FlowRunResumeParams, type FlowRunsResult, type FlowStartParams, type FlowStartResult } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
+import { rememberQuietly, usePrefs } from '@/stores/prefs'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { applyConfirmedTodo, todoTickNow } from '@/features/todos/service'
 
 export const useFlowRuns = create<{ nodes: Record<string, Record<string, FlowRun>> }>()(() => ({ nodes: {} }))
 export const supportsFlow = (nodeId: string): boolean => useNodes.getState().byId[nodeId]?.info?.capabilities.flow === true
+export const lastFlowKey = (nodeId: string, project: string): string => `${nodeId}:${project}`
 export const isActiveRun = (run: FlowRun): boolean => run.status === 'running' || run.status === 'paused' || run.status === 'waiting'
 
 type RunUpdate = { run: FlowRun } | { exec: FlowExec }
@@ -139,6 +141,9 @@ export async function startFlow(nodeId: string, params: FlowStartParams & { run_
     await applyConfirmedTodo(nodeId, result.todo, sentAt)
     return result.run
   })
+  // 节点收下了才记，放在最后：按实际发出的项目记（这一项的项目可能是在这次派发里才选的）
+  const { project, flow_id } = params
+  if (project) rememberQuietly(() => usePrefs.getState().setLastFlow(lastFlowKey(nodeId, project), flow_id))
 }
 
 export const pauseFlow = (nodeId: string, id: string): Promise<void> => applyRunAction(nodeId, id, () => rpc().request<FlowRun>(nodeId, METHODS.FLOW_RUN_PAUSE, { id }))

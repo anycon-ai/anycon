@@ -1,7 +1,9 @@
+import { answeredToday, recordAnswered } from '@/features/inbox/today'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLIENT_ID, DAEMON_ID, FakeHub, FakeRpcError, FakeSocket, setupClient as setup, TEMP_ID, type AckMode } from '@/test/harness'
 import { IDLE_PROBE_MS, PAIR_ACK_TIMEOUT_MS, PROBE_TIMEOUT_MS } from '@/lib/constants'
-import { PairError, type AnyconClient, type PairStage } from './client'
+import { usePrefs } from '@/stores/prefs'
+import { idbStorage, PairError, type AnyconClient, type PairStage } from './client'
 import { encode } from '@msgpack/msgpack'
 import { decodeControl, makeEnvelope } from './wire'
 import { RpcCallError } from './rpcClient'
@@ -42,6 +44,44 @@ describe('AnyconClient — hub connection', () => {
     expect(t.storage.identity?.account_id).toBe('someone-else')
     expect(t.storage.identity?.device_token).toBeUndefined()
     t.client.stop()
+  })
+
+  it('forgets the preferences kept per node, and only those, when another account logs in', async () => {
+    const remember = () => {
+      const prefs = usePrefs.getState()
+      prefs.set({ theme: 'dark', language: 'zh', compact: true, lastNode: 'n1', lastTodoNode: 'n1', lastTodoNodeBySpace: { work: 'n1' }, sidebarNodes: ['n1'], sidebarSpace: 'work' })
+      prefs.setLastUsed('n1:mock', { model: 'm' })
+      prefs.setLastWorkspace('n1:proj', 'local')
+      prefs.setLastFlow('n1:proj', 'mine')
+      prefs.addCustomModel('n1:mock', 'secret-model')
+      prefs.setTwinCollapsed('n1', true)
+      prefs.setAgentCollapsed('n1:mock', true)
+      prefs.setSidebarCollapsed('n1:proj', true)
+    }
+    const stored = (): Record<string, unknown> => (JSON.parse(localStorage.getItem('anycon.prefs')!) as { state: Record<string, unknown> }).state
+    const login = async (account: string) => {
+      const t = setup()
+      t.storage.wipe = idbStorage.wipe
+      await t.client.start(account)
+      t.client.stop()
+    }
+
+    remember()
+    recordAnswered('n1')
+    const before = stored()
+    await login('acct1')
+    expect(stored()).toEqual(before)
+    expect(answeredToday(['n1'])).toBe(1)
+
+    await login('someone-else')
+    expect(localStorage.getItem('anycon.today')).toBeNull()
+    const after = stored()
+    expect(after).toMatchObject({
+      theme: 'dark', language: 'zh', compact: true,
+      lastNode: null, lastTodoNode: null, lastTodoNodeBySpace: {}, lastUsed: {}, lastWorkspace: {}, lastFlow: {}, customModels: {},
+      twinCollapsed: [], agentCollapsed: [], sidebarCollapsed: [], sidebarNodes: null, sidebarSpace: null,
+    })
+    expect(JSON.stringify(after)).not.toContain('n1')
   })
 
   it('does not reconnect after close code 4001 (superseded)', async () => {

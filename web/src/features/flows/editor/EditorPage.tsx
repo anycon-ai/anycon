@@ -14,6 +14,7 @@ import type { Flow, FlowValidateResult } from '@/protocol'
 import { Chip } from '@/ui/Misc'
 import { issueTarget, issueText } from '../model/issues'
 import { DeleteFlow, useNewFlow } from '../library/actions'
+import { UseFlow } from '../library/UseFlow'
 import { annotate, Control, Issues } from './Fields'
 import { roleName } from './summary'
 import { Outline } from './Outline'
@@ -72,6 +73,7 @@ export function Editor({ node, id, online, identify }: { node: string; id: strin
   // 空白的新流程一进来名称就是空的：离开过名称框或者改过之后才说它不对。
   const quiet = !!doc.fresh && !touched
   const nameError = !quiet && (!flow.name.trim() || Array.from(flow.name.trim()).length > 80) ? t('flows.nameLength') : undefined
+  const use = !edit.deleted && <UseFlow row={!flow.builtin} node={node} flow={flow} bounds={check?.bounds ?? flow.bounds} invalid={!!(check?.errors ?? flow.errors)?.length} unsaved={id === 'new' || dirty} />
   const top: ReactNode = flow.builtin && <div className="space-y-2 border-b border-border px-4 py-3 text-sm">
     <h2 className="text-lg font-semibold [overflow-wrap:anywhere]">{name}</h2>
     {/* 内置模板只读：页首横幅说明它能直接派发，要改先复制。 */}
@@ -79,27 +81,31 @@ export function Editor({ node, id, online, identify }: { node: string; id: strin
       <Lock aria-hidden className="size-4 shrink-0 text-fg-muted" />
       <p className="min-w-[12rem] flex-1">{t('flows.builtinNote')}</p>
       <Button variant="primary" size="sm" className="pointer-coarse:h-11" disabled={!online} onClick={() => create(node, flow)}>{t('flows.copyToEdit')}</Button>
+      {use}
     </div>
   </div>
   return <>
     {deleteDialog}
-    {top || <div className="flex flex-wrap items-end gap-2 border-b border-border px-4 py-2 text-sm">
-      <div className="min-w-0 flex-1"><Issues value={quiet ? [] : issues.filter(i => !i.node)}>
+    {/* 名称栏按自身宽度排（左栏占掉多少不一定）：窄时名称独占一行，保存和「…」一行，「用这份流程…」和它的原因一行；
+        宽时排成一行，原因插在状态左边，只让名称框变窄，行高和右边的控件都不动。 */}
+    {top || <div className="@container border-b border-border px-4 py-2 text-sm"><div className="flex flex-wrap items-end gap-2">
+      <div className="min-w-0 flex-1 basis-full @3xl:min-w-[12rem] @3xl:basis-0"><Issues value={quiet ? [] : issues.filter(i => !i.node)}>
         <Control readOnly={locked || busy} label={t('flows.name')} path="name" value={flow.name} inputRef={nameInput}
           placeholder={t('flows.namePlaceholder')} onChange={name => { setTouched(true); change({ ...flow, name }) }} onBlur={() => setTouched(true)} error={nameError} />
       </Issues></div>
       {!locked && <>
-        <span role="status" className="py-2 text-xs text-fg-muted">{t(busy ? 'flows.saving' : id === 'new' ? 'flows.notSaved' : dirty ? 'flows.unsaved' : 'flows.saved')}</span>
-        <Button variant="primary" loading={busy} disabled={!canSave || (!edit.deleted && doc.conflict != null)} onClick={() => void edit.save()}>{t(edit.deleted ? 'flows.saveAsNew' : 'common.save')}</Button>
+        <span role="status" className="py-2 text-xs text-fg-muted @3xl:order-2">{t(busy ? 'flows.saving' : id === 'new' ? 'flows.notSaved' : dirty ? 'flows.unsaved' : 'flows.saved')}</span>
+        <Button className="@3xl:order-2" variant="primary" loading={busy} disabled={!canSave || (!edit.deleted && doc.conflict != null)} onClick={() => void edit.save()}>{t(edit.deleted ? 'flows.saveAsNew' : 'common.save')}</Button>
       </>}
+      {use}
       {id !== 'new' && !edit.deleted && !edit.recovered && <Menu>
-        <MenuTrigger asChild><Button size="icon" disabled={busy} aria-label={t('flows.more')}><Ellipsis className="size-4" /></Button></MenuTrigger>
+        <MenuTrigger asChild><Button className="ml-auto @3xl:order-4 @3xl:ml-0" size="icon" disabled={busy} aria-label={t('flows.more')}><Ellipsis className="size-4" /></Button></MenuTrigger>
         <MenuContent align="end">
           <MenuItem disabled={!online} onSelect={() => create(node, flow)}>{t('flows.copy')}</MenuItem>
           <MenuItem danger disabled={!online} onSelect={() => setDeleting({ id, name })}>{t('flows.delete')}</MenuItem>
         </MenuContent>
       </Menu>}
-    </div>}
+    </div></div>}
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg-subtle">
       <div className="mx-auto w-full max-w-page-medium flex-1 space-y-6 px-3 py-5 text-sm sm:px-4 md:px-6 md:py-7">
         {!online && <p role="status">{t('flows.offline')}</p>}

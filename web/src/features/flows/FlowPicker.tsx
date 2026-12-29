@@ -1,3 +1,4 @@
+import type { Ref } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useNodeParam } from '@/lib/nav'
@@ -14,8 +15,10 @@ export function InvalidFlow({ node, id, name }: { node: string; id: string; name
   </p>
 }
 
-export function FlowPicker({ node, routing, flowId, busy, change }: {
+export function FlowPicker({ node, routing, flowId, busy, change, ref }: {
   node: string; routing: boolean; flowId: string; busy: boolean; change: (id: string) => void
+  /** 下拉本身：别处改了选择之后把焦点放到它上面。 */
+  ref?: Ref<HTMLButtonElement | HTMLSelectElement>
 }) {
   const { t } = useTranslation()
   const { items, failed, online } = useLibrary(node, routing)
@@ -24,7 +27,7 @@ export function FlowPicker({ node, routing, flowId, busy, change }: {
   return <>
     <label className="block space-y-1 font-medium">
       {t('flows.choose')}
-      <Select value={flowId} disabled={busy} onValueChange={change}>
+      <Select ref={ref} value={flowId} disabled={busy} onValueChange={change}>
         <SelectOption value="">{t('flows.single')}</SelectOption>
         {routing ? <>
           {groups.map(([label, list]) => !!list?.length && <SelectGroup key={label} label={label}>

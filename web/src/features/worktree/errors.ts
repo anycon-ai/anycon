@@ -1,7 +1,7 @@
 // git / worktree 相关错误的说明（ADR-34）：daemon 在 `data.reason` 里给稳定的原因，按原因查专门的说法，
 // 没有再退回按错误码的通用说法（`describeError`）。
 import type { TFunction } from 'i18next'
-import { describeError } from '@/lib/errors'
+import { describeError, describePlaceError } from '@/lib/errors'
 import { RpcCallError } from '@/transport/rpcClient'
 
 /** daemon 的 `data.reason`（只看 rpc 错误）。 */
@@ -24,6 +24,8 @@ export function describeGitError(e: unknown, t: TFunction): string {
     const text = t(`git.errors.${reason}`, { defaultValue: '' })
     if (text) return text
   }
+  const place = describePlaceError(e, t)
+  if (place) return place
   // `busy`：同步 base 时 turn 在跑（或另一次同步还没结束）
   if (e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'busy') return t('git.errors.busy')
   return describeError(e, t)
@@ -34,7 +36,8 @@ export function describeGitError(e: unknown, t: TFunction): string {
  * 不是同步 base 那句「agent 在跑 turn」。其余原因（worktree 处理失败等）照 `describeGitError`。
  */
 export function describeArchiveError(e: unknown, t: TFunction): string {
-  return e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'busy' ? t('info.archiveBusy') : describeGitError(e, t)
+  const running = e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'busy' && describePlaceError(e, t) === null
+  return running ? t('info.archiveBusy') : describeGitError(e, t)
 }
 
 /**

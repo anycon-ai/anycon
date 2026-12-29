@@ -96,7 +96,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
         </p>
       ) : !detail ? <p role="status" className="text-fg-muted">{t(online ? 'flows.loadingRun' : 'flows.runOffline')}</p> : null}
       {detail ? <RunOutline run={run} links={links} flow={detail.flow} execs={detail.execs} nodeParam={shortNodeId(nodeId, order)} /> : null}
-      {run?.gate && status === 'waiting' ? <FlowGate key={run.gate.seq} nodeId={nodeId} runId={id} gate={run.gate} detail={detail} loading={online && !detail && !error} disabled={!online || busy} /> : null}
+      {run?.gate && status === 'waiting' ? <FlowGate key={run.gate.seq} nodeId={nodeId} run={run} gate={run.gate} detail={detail} loading={online && !detail && !error} disabled={!online || busy} /> : null}
       {run && isActiveRun(run) ? (
         <div className="flex flex-wrap gap-2">
           {status === 'running' ? <Button size="sm" disabled={!online || busy} onClick={() => void act('pause')}>{t('flows.pause')}</Button> : null}

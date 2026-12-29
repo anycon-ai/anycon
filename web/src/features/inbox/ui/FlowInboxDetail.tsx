@@ -53,7 +53,7 @@ function GateDetail({ nodeId, run, gate, ...actions }: {
           <Button size="sm" disabled={actions.disabled} onClick={retry}>{t('todos.retry')}</Button>
         </p>
       ) : null}
-      <FlowGate nodeId={nodeId} runId={run.id} gate={gate} detail={detail} loading={online && !detail && !error} {...actions} />
+      <FlowGate nodeId={nodeId} run={run} gate={gate} detail={detail} loading={online && !detail && !error} {...actions} />
     </>
   )
 }

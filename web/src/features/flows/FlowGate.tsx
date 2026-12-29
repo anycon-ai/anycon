@@ -1,12 +1,14 @@
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { FlowGateDecision, FlowGateWait, FlowRunGetResult } from '@/protocol'
+import type { FlowGateDecision, FlowGateWait, FlowRun, FlowRunGetResult } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { RadioChoices } from '@/ui/Choice'
 import { Button } from '@/ui/Button'
 import { Textarea } from '@/ui/Field'
 import { utf8Bytes } from '@/features/todos/validate'
 import { flowError } from './errors'
+import { GateEstimate } from './GateEstimate'
+import { planRoles } from './planEstimate'
 import { BUILTIN_FLOW } from './labels'
 import { answerFlowGate } from './service'
 
@@ -34,9 +36,9 @@ function draftRows(draft: unknown[], fields: string[]): { index: number; values:
   return rows
 }
 
-export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAttempt, onFailure }: {
+export function FlowGate({ nodeId, run, gate, detail, loading, disabled, onAttempt, onFailure }: {
   nodeId: string
-  runId: string
+  run: FlowRun
   gate: FlowGateWait
   detail?: FlowRunGetResult
   loading: boolean
@@ -66,6 +68,8 @@ export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAtt
   const invalidLength = rows?.some(({ values }) => Object.values(values).some((value) => utf8Bytes(value) > 2048))
   const canApprove = !!exec && (gate.form === 'confirm' || !!answered || (review && !!original && !invalidLength))
 
+  const estimate = planRoles(run, gate, detail?.flow)
+
   async function answer(decision: FlowGateDecision): Promise<void> {
     if (disabled || busy || (decision === 'approve' && !canApprove)) return
     const approved = decision === 'approve' && review ? rows?.map((row) => row.values) : undefined
@@ -74,7 +78,7 @@ export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAtt
     onAttempt?.()
     try {
       await answerFlowGate(nodeId, {
-        run_id: runId, seq: gate.seq, decision, ...(approved === undefined ? {} : { approved }),
+        run_id: run.id, seq: gate.seq, decision, ...(approved === undefined ? {} : { approved }),
         ...(decision === 'approve' && question && { ...(choice && { choice }), ...(response && { answer: response }) }),
       })
     } catch (cause) {
@@ -130,6 +134,7 @@ export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAtt
           </ol>
         ) : <p>{t('flows.emptyDraft')}</p>
       ) : review ? <p role="status">{t(loading ? 'flows.loadingDraft' : 'flows.draftUnavailable')}</p> : null}
+      {estimate ? <GateEstimate nodeId={nodeId} run={run} roles={estimate} items={rows?.length} /> : null}
       {invalidLength ? <p className="text-danger">{t('flows.draftTooLong')}</p> : null}
       {error ? <p className="text-danger" role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">

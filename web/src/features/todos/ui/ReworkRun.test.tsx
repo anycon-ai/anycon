@@ -319,7 +319,7 @@ describe('the entry', () => {
     assertActions(false)
   })
 
-  it('keeps the phone inbox grid and spans both rows while no delivery session is known', async () => {
+  it('keeps the phone inbox grid and makes Approve span both columns without a delivery session', async () => {
     setViewport('phone')
     await seed()
     const history = rpc.handlers['todo.history']!

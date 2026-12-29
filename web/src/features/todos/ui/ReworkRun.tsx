@@ -12,7 +12,10 @@ import type { ViewTodo } from '../types'
 
 type ReworkSource = { detail: FlowRunGetResult; sessionId?: string }
 
-/** 只在读到可返工的交付后显示按钮；重读同一次交付时留着按钮，但不能打开对话框。 */
+/**
+ * 只在读到可返工的交付后显示按钮；重读同一次交付时留着按钮，但不能打开对话框。
+ * 旧节点会忽略 `rework`、当成普通开始，所以不显示入口。
+ */
 export function useReworkRun(item: ViewTodo, delivery: DeliveryState) {
   const supported = useNodes((s) => s.byId[item.node_id]?.info?.capabilities.flow_rework === true)
   const usable = supported && item.state !== 'done' && item.state !== 'dropped'

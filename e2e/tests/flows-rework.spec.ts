@@ -482,7 +482,7 @@ test.describe.serial('返工交付', () => {
       project,
     ])
     todoIds.push(ordinary.id)
-    await cli(['todo', 'run', ordinary.id, '--agent', 'mock'])
+    await cli(['todo', 'run', ordinary.id, '--agent', 'mock', '--mode', 'plan'])
 
     await showReview()
     await openReviewDialog()

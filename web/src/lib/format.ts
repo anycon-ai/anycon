@@ -107,6 +107,18 @@ export function formatDateTime(ts: number, lang: string): string {
   return formatDate(ts, dateTimeFormat(lang))
 }
 
+/**
+ * 窄行里写一个时刻（多半在将来，如自动恢复）：今天只写几点几分，别的日子前面加短日期，不是今年的日期带上年份。
+ * 按本地日历日算。完整的日期时间放在悬停提示里（`formatDateTime`）。
+ */
+export function formatShortDateTime(ts: number, lang: string, now: number = Date.now()): string {
+  const d = new Date(ts)
+  const today = new Date(now)
+  if (d.toDateString() === today.toDateString()) return formatTime(ts, lang)
+  const date = formatDate(ts, d.getFullYear() === today.getFullYear() ? shortDateFormat(lang) : shortYearDateFormat(lang))
+  return `${date} ${formatTime(ts, lang)}`
+}
+
 /** 分组标题用的日期：带星期，不带时间（例如「2026年12月14日周一」「Mon, December 14, 2026」）。 */
 export function formatDay(ts: number, lang: string): string {
   return formatDate(ts, dayFormat(lang))

@@ -306,6 +306,12 @@
     "dispatches": "已派发 {{used}} / {{limit}} 次",
     "runDeadline": "截止于 {{time}}",
     "autoResume": "将于 {{time}} 自动恢复",
+    "resumeShort": {
+      "text": "{{reason}} · {{time}} 自动恢复",
+      "usage_limit": "用量限额",
+      "agent_unavailable": "agent 不可用",
+      "node_unavailable": "节点不可用"
+    },
     "pausedByUser": "手动暂停",
     "roleMirrorNote": "这个角色的步骤由 {{name}} 上的 agent 来做，这次运行的内容会到那个节点。",
     "roleNotUnattended": "这个角色每一次改文件、每一条命令都会等你批准。如果 {{name}} 上的 agent 带审查器，可以到<settings>「镜像」</settings>设置里打开对 {{name}} 的信任，让审查器来放行。",

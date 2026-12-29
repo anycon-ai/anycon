@@ -311,6 +311,12 @@
     "dispatches": "{{used}} of {{limit}} dispatches used",
     "runDeadline": "Deadline {{time}}",
     "autoResume": "Resumes automatically at {{time}}",
+    "resumeShort": {
+      "text": "{{reason}} · resumes {{time}}",
+      "usage_limit": "Usage limit",
+      "agent_unavailable": "Agent unavailable",
+      "node_unavailable": "Node unavailable"
+    },
     "pausedByUser": "Paused by a person",
     "roleMirrorNote": "This role's steps run with the agent on {{name}}. The content of this run goes to that node.",
     "roleNotUnattended": "This role will ask for your approval before every file edit and command. If the agent on {{name}} has a reviewer, you can let it approve them instead by turning on trust for {{name}} in <settings>Mirror</settings> settings.",

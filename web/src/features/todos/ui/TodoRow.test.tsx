@@ -1,7 +1,8 @@
 // 清单行的触控行为（spec/web.md § 4.12）：长按弹菜单、抬手后的 click 不再「打开这一项」、多选时不滑动不长按、行不可选中文字。
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatShortDateTime } from '@/lib/format'
 import { handleFlowRunChanged, resetFlowRuns } from '@/features/flows/service'
 import { useNodes } from '@/stores/nodes'
 import { flowRun, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
@@ -96,7 +97,8 @@ describe('TodoRow with an unfinished flow run', () => {
   const node = (flow: boolean) => useNodes.setState({ byId: { n1: nodeEntry({ id: 'n1', info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow } }) }) } })
   const row = () => render(<TodoRow item={{ ...item(), id: 't1', project: 'proj' }} selected={false} multi={false} checked={false} {...handlers()} />)
   const put = (over: Parameters<typeof flowRun>[0]) => handleFlowRunChanged('n1', { run: flowRun({ dispatches: 3, ...over }) })
-  const name = 'Plan, build, review · 3 of 74 dispatches used'
+  const name = '3 of 74 dispatches used · Plan, build, review'
+  const shown = () => screen.getByTestId('todo-flow').querySelector('[aria-hidden]')!.textContent
   beforeEach(() => {
     resetFlowRuns()
     node(true)
@@ -109,13 +111,41 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(screen.getByTestId('todo-flow').parentElement).toHaveTextContent(`${name} · proj`)
   })
 
-  it.each(['usage_limit', 'agent_unavailable', 'node_unavailable'] as const)('a %s pause that resumes by itself says when and why, first', (reason) => {
+  it.each([
+    ['usage_limit', 'Usage limit'],
+    ['agent_unavailable', 'Agent unavailable'],
+    ['node_unavailable', 'Node unavailable'],
+  ] as const)('a %s pause that resumes by itself says why first, and keeps the full sentence in title and for screen readers', (reason, short) => {
     put({ status: 'paused', pause: { reason, resume_at_ms: at } })
     row()
-    const text = screen.getByTestId('todo-flow').textContent!
-    expect(text.startsWith(`Resumes automatically at ${formatDateTime(at, 'en')} · `)).toBe(true)
-    expect(text.endsWith(name)).toBe(true)
-    expect(text).not.toContain('Paused')
+    expect(shown()).toBe(`${short} · resumes ${formatShortDateTime(at, 'en')} · ${name}`)
+    const line = screen.getByTestId('todo-flow')
+    const full = line.getAttribute('title')!
+    expect(full.startsWith(`Resumes automatically at ${formatDateTime(at, 'en')} · `)).toBe(true)
+    expect(full.endsWith(name)).toBe(true)
+    expect(full).not.toContain('Paused')
+    expect(line.querySelector('.sr-only')!.textContent).toBe(full)
+  })
+
+  it.each([
+    ['en', new Date(2026, 11, 29, 16, 0), 'Usage limit · resumes 4:00 PM'],
+    ['en', new Date(2026, 11, 30, 16, 0), 'Usage limit · resumes Dec 30 4:00 PM'],
+    ['en', new Date(2027, 0, 2, 16, 0), 'Usage limit · resumes Jan 2, 2027 4:00 PM'],
+    ['zh', new Date(2026, 11, 29, 16, 0), '用量限额 · 16:00 自动恢复'],
+    ['zh', new Date(2026, 11, 30, 16, 0), '用量限额 · 12/30 16:00 自动恢复'],
+    ['zh', new Date(2027, 0, 2, 16, 0), '用量限额 · 2027/1/2 16:00 自动恢复'],
+  ])('writes the resume time short (%s, %s)', async (lang, when, expected) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 29, 9, 0))
+    await i18next.changeLanguage(lang)
+    try {
+      put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: when.getTime() } })
+      row()
+      expect(shown()!.startsWith(`${expected} · `)).toBe(true)
+    } finally {
+      await i18next.changeLanguage('en')
+      vi.useRealTimers()
+    }
   })
 
   it.each([
@@ -152,7 +182,8 @@ describe('TodoRow with an unfinished flow run', () => {
     const later = Date.now() + 3_600_000
     put({ status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: later } })
     render(<TodoRow item={{ ...item(), id: 't1', activity: 'waiting' as never }} selected={false} multi={false} checked={false} {...handlers()} />)
-    expect(screen.getByTestId('todo-flow').textContent).toBe(`Waiting for your decision · Resumes automatically at ${formatDateTime(later, 'en')} · the agent hit its usage limit · ${name}`)
+    expect(shown()).toBe(`Waiting for your decision · Usage limit · resumes ${formatShortDateTime(later, 'en')} · ${name}`)
+    expect(screen.getByTestId('todo-flow').getAttribute('title')).toBe(`Waiting for your decision · Resumes automatically at ${formatDateTime(later, 'en')} · the agent hit its usage limit · ${name}`)
   })
 
   it('does not promise a resume when the item is waiting and the time has passed', () => {

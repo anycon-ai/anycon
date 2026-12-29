@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { FlowRun } from '@/protocol'
 import { autoResumeAt, flowName, pauseText } from '@/features/flows/labels'
+import { shortResumeText } from '@/features/flows/resume'
 import { latestActiveRun, useFlowRuns } from '@/features/flows/service'
 import { useNodes } from '@/stores/nodes'
 import { formatDateTime } from '@/lib/format'
@@ -39,12 +40,15 @@ export interface TodoRowProps {
 }
 
 /**
- * 这一项没结束的流程运行在行里写的话。停着的时候状态写在最前面：窄屏上这一行会被截断，先留住「在等什么、到什么时候」。
+ * 这一项没结束的流程运行在行里写的话。窄屏上这一行会被截断，按有用的先后排：在等什么、派发次数、流程名。
+ * `text` 是行上看得见的；到点自己恢复时它把原因放在时刻前面并缩短时间（`shortResumeText`），`full` 是带完整日期时间的整句，
+ * 给悬停提示和读屏。别的情况两者相同。
  * `waiting`：这一项是「等你决定」。这时即使运行到点会自己恢复，也先写「等你决定」，免得看着像什么都不用做；
  * 恢复时刻已经过了（到点没恢复上）就不再说会自动恢复。
  */
-function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): string {
+function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): { text: string; full: string } {
   const state: string[] = []
+  let brief: string[] | undefined
   const pause = run.status === 'paused' ? run.pause : undefined
   if (pause) {
     const format = (ms: number): string => formatDateTime(ms, lang)
@@ -52,6 +56,7 @@ function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): s
     const at = autoResumeAt(run)
     if (at !== undefined && !(waiting && at <= Date.now())) {
       if (waiting) state.push(t('todos.activity.waiting'))
+      brief = [...state, shortResumeText(t, pause, at, lang)]
       state.push(t('flows.autoResume', { time: format(at) }))
     } else if (pause.reason !== 'user') {
       // 「手动暂停」本身就说了是暂停，不再在前面写一遍「已暂停」
@@ -63,7 +68,10 @@ function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): s
   } else if (run.hold === 'node_paused' || run.hold === 'capacity' || run.hold === 'judge') {
     state.push(t(`flows.hold.${run.hold}`))
   }
-  return [...state, flowName(t, run.flow_id, run.flow_name), t('flows.dispatches', { used: run.dispatches, limit: run.limits.max_dispatches })].join(' · ')
+  const name = flowName(t, run.flow_id, run.flow_name)
+  const dispatches = t('flows.dispatches', { used: run.dispatches, limit: run.limits.max_dispatches })
+  const text = [...(brief ?? state), dispatches, name].join(' · ')
+  return { text, full: brief ? [...state, dispatches, name].join(' · ') : text }
 }
 
 /**
@@ -160,7 +168,18 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
             <span className={cn('block truncate font-medium [overflow-wrap:anywhere]', closed && 'line-through')}>{cleanOneLine(item.title)}</span>
             {flow || meta ? (
               <span className="mt-0.5 block truncate text-xs text-fg-subtle">
-                {flow ? <span data-testid="todo-flow" title={flow}>{flow}</span> : null}
+                {flow ? (
+                  <span data-testid="todo-flow" title={flow.full}>
+                    {flow.full === flow.text ? (
+                      flow.text
+                    ) : (
+                      <>
+                        <span aria-hidden>{flow.text}</span>
+                        <span className="sr-only">{flow.full}</span>
+                      </>
+                    )}
+                  </span>
+                ) : null}
                 {flow && meta ? ' · ' : null}
                 {meta}
               </span>

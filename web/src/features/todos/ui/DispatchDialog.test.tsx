@@ -2,7 +2,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { gitProject, mockAgent, nodeEntry, nodeInfo, project, summary, todoItem, workspaceBranches } from '@/test/factories'
+import { builtinFlow, flowRun, gitProject, mockAgent, nodeEntry, nodeInfo, project, summary, todoItem, workspaceBranches } from '@/test/factories'
 import { mirroredAgent } from '@/test/fakeMirrorDaemon'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { linkError } from '@/test/fakeTodoDaemon'
@@ -14,7 +14,7 @@ import { resetTodosMemory } from '../service'
 import { useTodos } from '../store'
 import { useTodoHistory } from '../history'
 import type { ViewTodo } from '../types'
-import { DispatchDialog } from './DispatchDialog'
+import { DispatchDialog, type DispatchRework } from './DispatchDialog'
 import { chooseOption, optionsOf } from '@/test/select'
 
 const N = 'n'.repeat(32)
@@ -60,6 +60,25 @@ describe('changes the node has not saved', () => {
     render(<DispatchDialog item={item({ project: 'proj', ...over } as Partial<ViewTodo>)} open onOpenChange={vi.fn()} />)
     expect(screen.getByTestId('dispatch-unsaved')).toHaveTextContent('The agent will get the text the node has saved.')
     expect(screen.getByTestId('dispatch-send')).toBeEnabled()
+  })
+
+  it.each([
+    { kind: 'editing' },
+    { kind: 'moved', reviewed: 'c'.repeat(40), head: 'e'.repeat(40) },
+  ] as const)('hides dispatch notices above the changed warning (%s)', (phase) => {
+    const rework: DispatchRework = {
+      detail: { run: flowRun({ status: 'done' }), flow: builtinFlow(), execs: [], has_more: false },
+      phase,
+      changed: phase.kind === 'editing',
+      refreshDetail: vi.fn(),
+      submit: vi.fn(),
+      resend: vi.fn(),
+    }
+    render(<DispatchDialog item={item({ unsynced: true, unreviewed: true, source: { kind: 'agent' } })} rework={rework} open onOpenChange={vi.fn()} />)
+    const warning = screen.getByTestId('rework-changed')
+    expect(warning.parentElement?.firstElementChild).toBe(warning)
+    expect(screen.queryByTestId('dispatch-unsaved')).toBeNull()
+    expect(screen.queryByTestId('dispatch-accepts-note')).toBeNull()
   })
 
   it('says nothing for a saved item', () => {

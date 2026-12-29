@@ -11,6 +11,8 @@ import { rpc } from '@/transport/instance'
 import { Button } from '@/ui/Button'
 import { Textarea } from '@/ui/Field'
 import { isSessionActive } from '../review'
+import type { SentRework } from '../reworkDialog'
+import { ReworkRequestDetails } from './ReworkSent'
 
 export type DeliveryCommit =
   | { state: 'reading' }
@@ -125,30 +127,37 @@ export function ReworkFields({ nodeId, detail, delivery, note, onNote, runsLeft,
   )
 }
 
-/** 交付变了以后只显示提醒和草稿，焦点移到还能操作的关闭按钮。 */
-export function ReworkChanged({ note, reviewed, head, onClose }: {
+/** 交付变了以后先读提醒，焦点放在提醒上以免继续输入时误触关闭。 */
+export function ReworkChanged({ note, reviewed, head, refusal, request, onClose }: {
   note: string
   reviewed?: string
   head?: string
+  refusal?: 'first' | 'resend'
+  request?: SentRework
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const close = useRef<HTMLButtonElement>(null)
-  useEffect(() => close.current?.focus(), [])
+  const warning = useRef<HTMLDivElement>(null)
+  useEffect(() => warning.current?.focus(), [])
   return (
     <>
-      <div className="space-y-1 rounded-md border border-warning/40 bg-warning-subtle p-2" role="alert" data-testid="rework-changed">
+      <div className="space-y-1 rounded-md border border-warning/40 bg-warning-subtle p-2" ref={warning} tabIndex={-1} role="alert" data-testid="rework-changed">
         <p>{t('flows.rework.changed')}</p>
         {reviewed && head ? <p>{t('flows.rework.changedCommits', { reviewed: shortSha(reviewed), head: shortSha(head) })}</p> : null}
+        {refusal ? <p>{t(refusal === 'first' ? 'flows.rework.nothingStarted' : 'flows.rework.resendMoved')}</p> : null}
+        {request ? <p>{t('flows.rework.earlierRequestUnknown')}</p> : null}
       </div>
+      {request ? <ReworkRequestDetails request={request} /> : null}
       {note ? (
         <div className="space-y-1">
           <p>{t('flows.rework.noteKept')}</p>
-          <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{note}</pre>
+          {note !== request?.params.rework.note ? (
+            <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{note}</pre>
+          ) : null}
         </div>
       ) : null}
       <div className="flex justify-end">
-        <Button ref={close} onClick={onClose} data-testid="rework-close">{t('common.close')}</Button>
+        <Button onClick={onClose} data-testid="rework-close">{t('common.close')}</Button>
       </div>
     </>
   )

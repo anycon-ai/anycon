@@ -328,7 +328,8 @@ describe('the dialog', () => {
     const before = { diff: diffs(), git: gitReads() }
     await submit(user)
     assertChanged()
-    expect(screen.getByTestId('rework-close')).toHaveFocus()
+    expect(screen.getByTestId('rework-changed')).toHaveFocus()
+    expect(screen.getByTestId('rework-changed')).toHaveTextContent('Nothing was started.')
     expect(diffs()).toBeGreaterThan(before.diff)
     expect(gitReads()).toBeGreaterThan(before.git)
     expect(starts()).toHaveLength(1)
@@ -376,13 +377,23 @@ describe('an open dialog', () => {
     expect(starts()).toHaveLength(0)
   })
 
-  it('will not send once a run started elsewhere is in progress', async () => {
+  it('keeps the warning open when a run starts elsewhere while the person is typing', async () => {
     const user = userEvent.setup()
     await mount()
-    await fill(user)
+    await user.click(screen.getByTestId('review-rework-run'))
+    await user.type(await screen.findByTestId('rework-note'), 'abc d')
     act(() => handleFlowRunChanged(N, { run: flowRun({ id: 'r7', todo_id: 't1', status: 'running' }) }))
-    expect(screen.getByTestId('rework-changed')).toBeInTheDocument()
+    const warning = screen.getByTestId('rework-changed')
+    expect(warning).toHaveFocus()
+    await user.keyboard(' e')
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('dispatch-dialog')).toBeInTheDocument()
+    expect(warning).toHaveFocus()
+    expect(screen.getByText('abc d', { selector: 'pre' })).toBeVisible()
+    expect(useRunReworkNotes.getState().byKey[`${N}:t1`]).toBe('abc d')
     expect(screen.queryByRole('button', { name: 'Start flow' })).toBeNull()
+    await user.tab()
+    expect(screen.getByTestId('rework-close')).toHaveFocus()
   })
 
   it.each([
@@ -480,10 +491,16 @@ describe('an open dialog', () => {
     render(entry === 'review-rework-run' ? <Live online /> : <Inbox />)
     await settle()
     useRunReworkNotes.getState().set(N, 't1', 'Keep the query string  \n')
+    act(() => useTodos.getState().setOutbox([{
+      node_id: N, id: 't1', state: 'pending', created_at: 2000,
+      op: { kind: 'update', fields: { title: 'Edited locally' } },
+    }]))
     head = 'e'.repeat(40)
     await user.click(screen.getByTestId(entry))
     await screen.findByTestId('rework-changed')
     assertChanged()
+    expect(screen.queryByTestId('dispatch-unsaved')).toBeNull()
+    expect(screen.getByTestId('rework-changed')).not.toHaveTextContent('Nothing was started.')
     expect(starts()).toHaveLength(0)
   })
 
@@ -593,13 +610,32 @@ describe('a reply that never came', () => {
     expect(useReworkDialog.getState().target).toBeUndefined()
   })
 
-  it('a run that is not its own shows up: changed, cannot send', async () => {
+  it.each(['foreign run', 'moved during resend'] as const)('keeps the sent request and its uncertain outcome after %s', async (reason) => {
     losingStart()
     const user = userEvent.setup()
-    await loseReply(user)
-    act(() => handleFlowRunChanged(N, { run: flowRun({ id: 'r7', todo_id: 't1', status: 'running' }) }))
-    await settle()
-    expect(screen.getByTestId('rework-changed')).toHaveTextContent('Close this dialog')
+    const sent = await loseReply(user)
+    act(() => useRunReworkNotes.getState().set(N, 't1', 'A different draft'))
+    if (reason === 'foreign run') {
+      act(() => handleFlowRunChanged(N, { run: flowRun({ id: 'r7', todo_id: 't1', status: 'running' }) }))
+      await settle()
+    } else {
+      rpc.handlers[METHODS.FLOW_START] = () => refuse('invalid', 'rework.sha', 'moved', 'e'.repeat(40))
+      await user.click(resend())
+      await settle()
+      expect(starts()[1]).toEqual(sent)
+    }
+    const warning = screen.getByTestId('rework-changed')
+    expect(warning).toHaveTextContent('Close this dialog')
+    expect(warning).toHaveTextContent('The earlier request may still have started a run. If it did, the to-do will show it.')
+    expect(warning).not.toHaveTextContent('Nothing was started.')
+    if (reason === 'moved during resend') {
+      expect(warning).toHaveTextContent('The node refused the resend because the result changed.')
+      expect(warning).toHaveTextContent(`You looked at ${HEAD.slice(0, 12)}. The result is now at ${'e'.repeat(12)}.`)
+    }
+    expect(screen.getByTestId('rework-request')).toHaveTextContent('Flow: Plan, build, review')
+    expect(screen.getByTestId('rework-request')).toHaveTextContent(`Start commit sent: ${HEAD.slice(0, 12)}`)
+    expect(screen.getByTestId('rework-sent').textContent).toBe(`${REWORK_LABEL}\nKeep the query string`)
+    expect(screen.queryByTestId('rework-note')).toBeNull()
     expect(screen.queryByTestId('rework-resend')).toBeNull()
     expect(screen.getByTestId('rework-close')).toBeEnabled()
   })

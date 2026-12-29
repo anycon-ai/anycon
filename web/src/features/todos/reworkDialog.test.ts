@@ -77,6 +77,14 @@ describe('unknown', () => {
     for (const event of [send, resend, accepted, lost, runs('other'), runs('own')]) expect(reworkReducer(closed, event)).toBe(closed)
   })
 
+  it('resend refused with “moved”: keeps the original request and still recognizes its run', () => {
+    const moved = { reviewed: 'old', head: 'new' }
+    const changed = run(send, lost, resend, { ...refused, moved })
+    expect(changed).toEqual({ kind: 'changed', request: send.request, moved })
+    expect(reworkReducer(changed, resend)).toBe(changed)
+    expect(reworkReducer(changed, runs('own'))).toMatchObject({ kind: 'succeeded', frozen: true })
+  })
+
   it('resend lost again: still unknown', () => {
     expect(run(send, lost, resend, lost)).toMatchObject({ kind: 'unknown', resending: false })
   })

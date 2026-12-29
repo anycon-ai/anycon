@@ -1,4 +1,4 @@
-// 开着的那个返工对话框和它发出的请求（spec/web.md § 17.3）。放在页面之外：打开它的那一行、那一页会因为重读、或这一项离开「待验收」而卸掉，
+// 开着的那个返工对话框和它发出的请求（spec/web.md § 17.3）。放在页面之外：打开它的待验收详情、验收页会因为重读、或这一项离开「待验收」而卸掉，
 // 对话框不能跟着没。打开时把当时看到的运行固定下来，到关掉为止不换。只在内存里，关掉就丢。
 import { create } from 'zustand'
 import i18n from '@/i18n'
@@ -18,16 +18,21 @@ export interface SentRework {
   flowName: string
 }
 
+interface MovedDelivery {
+  reviewed: string
+  head?: string
+}
+
 export type ReworkPhase =
   | { kind: 'editing' }
   /** 节点说结果变了：记下核对的提交，只能关闭。 */
-  | { kind: 'moved'; reviewed: string; head?: string }
+  | ({ kind: 'moved' } & MovedDelivery)
   /** 第一次发出，还没回。 */
   | { kind: 'sending'; request: SentRework }
   /** 回执没到，不知道成没成：表单冻结，只能原样再发或关掉。 */
   | { kind: 'unknown'; request: SentRework; resending: boolean; error: string | null }
-  /** 结果不知道的时候出现了别的运行：不能再发，关掉重看。 */
-  | { kind: 'changed'; request: SentRework }
+  /** 回执丢了之后交付变了，可能已开始第一次发送的运行。 */
+  | { kind: 'changed'; request: SentRework; moved?: MovedDelivery }
   /** 原样再发被节点明确拒绝：只能关掉，重新打开从头来。 */
   | { kind: 'refused'; request: SentRework; error: string }
   /** `frozen`：是从结果不知道的状态走到这里的（对话框收起的那一下不换回表单）。 */
@@ -37,7 +42,7 @@ export type ReworkEvent =
   | { type: 'send'; request: SentRework }
   | { type: 'resend' }
   | { type: 'accepted' }
-  | { type: 'refused'; message: string; moved?: { reviewed: string; head?: string } }
+  | { type: 'refused'; message: string; moved?: MovedDelivery }
   | { type: 'lost'; message: string }
   /** 这一项现在有的、对话框打开时没有的运行。 */
   | { type: 'runs'; ids: readonly string[] }
@@ -54,9 +59,11 @@ export function reworkReducer(phase: ReworkPhase, event: ReworkEvent): ReworkPha
     case 'accepted':
       return phase.kind === 'sending' || resending ? { kind: 'succeeded', request: phase.request, frozen: resending } : phase
     case 'refused':
-      if (event.moved && (phase.kind === 'sending' || resending)) return { kind: 'moved', ...event.moved }
-      if (phase.kind === 'sending') return EDITING
-      return resending ? { kind: 'refused', request: phase.request, error: event.message } : phase
+      if (phase.kind === 'sending') return event.moved ? { kind: 'moved', ...event.moved } : EDITING
+      if (!resending) return phase
+      return event.moved
+        ? { kind: 'changed', request: phase.request, moved: event.moved }
+        : { kind: 'refused', request: phase.request, error: event.message }
     case 'lost':
       return phase.kind === 'sending' || resending ? { kind: 'unknown', request: phase.request, resending: false, error: event.message } : phase
     case 'runs': {
@@ -142,13 +149,13 @@ function succeed(target: ReworkDialogTarget, request: SentRework): void {
 }
 
 /** 发出请求，按回执推进状态。只有节点明确拒绝时返回错误。 */
-async function deliver(target: ReworkDialogTarget, request: SentRework): Promise<RpcCallError | undefined> {
+async function deliver(target: ReworkDialogTarget, request: SentRework, retry = false): Promise<RpcCallError | undefined> {
   target.onSending?.()
   try {
     await startFlow(target.nodeId, request.params)
   } catch (cause) {
     const message = reworkError(cause, i18n.t) ?? flowError(cause, i18n.t)
-    // 回了 RPC 错误才是确定没开；断线、超时都不知道
+    // RPC 错误只说明这一次发送被拒绝；第一次的回执丢了时，仍不知道它成没成。
     if (cause instanceof RpcCallError && cause.kind === 'rpc') {
       target.onFailed?.()
       const head = cause.rpc?.data?.head
@@ -158,6 +165,8 @@ async function deliver(target: ReworkDialogTarget, request: SentRework): Promise
       if (isCurrent(target)) {
         dispatch(target, { type: 'refused', message, moved })
         if (moved) target.onReload()
+      } else if (moved && retry) {
+        toast.error(`${i18n.t('flows.rework.resendMoved')} ${i18n.t('flows.rework.earlierRequestUnknown')}`)
       } else toast.error(message)
       return cause
     }
@@ -185,7 +194,7 @@ export async function resendRework(): Promise<void> {
   const { target, phase, open } = useReworkDialog.getState()
   if (!open || !target || phase.kind !== 'unknown' || phase.resending) return
   dispatch(target, { type: 'resend' })
-  await deliver(target, phase.request)
+  await deliver(target, phase.request, true)
 }
 
 /** 页面看到这一项有了打开时没有的运行。 */

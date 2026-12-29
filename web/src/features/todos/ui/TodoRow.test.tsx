@@ -109,7 +109,10 @@ describe('TodoRow with an unfinished flow run', () => {
     put({})
     row()
     expect(shown()).toBe(shortName)
-    expect(screen.getByTestId('todo-flow').getAttribute('title')).toBe(name)
+    const flow = screen.getByTestId('todo-flow')
+    expect(flow).toHaveAttribute('title', name)
+    expect(flow.nextSibling?.textContent).toBe(' · ')
+    expect(flow.nextSibling?.nextSibling?.textContent).toMatch(/^proj(?:$| · )/)
   })
 
   it.each([

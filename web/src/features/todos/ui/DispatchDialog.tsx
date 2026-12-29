@@ -232,7 +232,8 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
     ? { run_id: rework.detail.run.id, sha, note }
     : undefined
   // 请求发出去而结果还没定：只显示发出去的那一份，不给改
-  const frozen = !!phase && (phase.kind === 'unknown' || phase.kind === 'changed' || phase.kind === 'refused' || (phase.kind === 'succeeded' && phase.frozen))
+  const frozen = phase?.kind === 'unknown' || phase?.kind === 'refused' || (phase?.kind === 'succeeded' && phase.frozen)
+  const showDispatchNotes = !stale && !frozen
 
   // ---- 发送：`message_id` ----
   // 只有「回执丢了」（链路断了 / 超时，不知道这次派发有没有成功）之后的重试才沿用上一次的 id（同一个 id 不会开第二个会话）。
@@ -334,13 +335,13 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
   const dialog = (content: ReactNode) => (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t(rework ? 'flows.rework.title' : 'dispatch.title')} description={cleanOneLine(item.title, 80)} closeLabel={t('common.close')} testId="dispatch-dialog" size="lg" onCloseAutoFocus={onCloseAutoFocus}>
       <div className="space-y-3 text-sm">
-        {unreviewed && !frozen ? (
+        {unreviewed && showDispatchNotes ? (
           <p className="rounded-md border border-border bg-bg-subtle p-2 text-fg-muted" data-testid="dispatch-accepts-note">
             {t('dispatch.acceptsNote')}
           </p>
         ) : null}
 
-        {(item.unsynced || item.failed) && !frozen ? (
+        {(item.unsynced || item.failed) && showDispatchNotes ? (
           // 单次会话和流程都由节点用它存着的文字组装消息
           <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle p-2" role="note" data-testid="dispatch-unsaved">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
@@ -397,10 +398,13 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
 
   if (rework) {
     if (stale) {
+      const moved = phase?.kind === 'moved' ? phase : phase?.kind === 'changed' ? phase.moved : undefined
       return dialog(<ReworkChanged
         note={note}
-        reviewed={phase?.kind === 'moved' ? phase.reviewed : reviewed}
-        head={phase?.kind === 'moved' ? phase.head : mismatched ? sha : undefined}
+        reviewed={moved?.reviewed ?? reviewed}
+        head={moved ? moved.head : mismatched ? sha : undefined}
+        refusal={phase?.kind === 'moved' ? 'first' : moved ? 'resend' : undefined}
+        request={phase?.kind === 'changed' ? phase.request : undefined}
         onClose={() => onOpenChange(false)}
       />)
     }

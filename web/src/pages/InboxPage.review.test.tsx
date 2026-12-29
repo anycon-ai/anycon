@@ -279,7 +279,7 @@ describe('In progress lists the to-do items the agent is working on', () => {
   it('shows them under “In progress” (count includes them), links to the item, and does not list their running session a second time', async () => {
     const user = userEvent.setup()
     useSessions.setState({ list: { s1: { ...summary({ id: 's1', status: 'running', todo_id: 'w1', title: 'agent session' }), node_id: A, cached_seq: 0 } as never, s2: { ...summary({ id: 's2', status: 'running', title: 'by hand' }), node_id: A, cached_seq: 0 } as never }, pending: {}, open: {} })
-    await load(todoItem({ id: 'w1', title: 'Work item', activity: 'working' as never, sessions: ['s1'] as never }), todoItem({ id: 'plain', title: 'plain' }))
+    await load(todoItem({ id: 'w1', title: 'Work item', project: 'upload-service', activity: 'working' as never, sessions: ['s1'] as never }), todoItem({ id: 'plain', title: 'plain' }))
     expect(screen.getByTestId('inbox-in-progress-count')).toHaveTextContent('2')
     await user.click(screen.getByTestId('inbox-in-progress-toggle'))
     const todoRow = screen.getByTestId('inbox-in-progress-todo')
@@ -293,7 +293,7 @@ describe('In progress lists the to-do items the agent is working on', () => {
   it('keeps the “notify when done” marker of a session folded into its item’s row', async () => {
     const user = userEvent.setup()
     useSessions.setState({ list: { s1: { ...summary({ id: 's1', status: 'running', todo_id: 'w1', title: 'agent session', follow_up: true } as never), node_id: A, cached_seq: 0 } as never }, pending: {}, open: {} })
-    await load(todoItem({ id: 'w1', title: 'Work item', activity: 'working' as never, sessions: ['s1'] as never }))
+    await load(todoItem({ id: 'w1', title: 'Work item', project: 'upload-service', activity: 'working' as never, sessions: ['s1'] as never }))
     await user.click(screen.getByTestId('inbox-in-progress-toggle'))
     expect(screen.getByTestId('inbox-in-progress-todo')).toHaveTextContent(/notify|remind/i)
   })
@@ -613,26 +613,28 @@ describe('In progress: an item whose flow run resumes by itself', () => {
     await userEvent.setup().click(screen.getByTestId('inbox-in-progress-toggle'))
     return screen.getByTestId('inbox-in-progress-todo')
   }
-  const item = todoItem({ id: 'w1', title: 'Work item', activity: 'working' as never, sessions: ['s1'] as never })
+  const item = todoItem({ id: 'w1', title: 'Work item', project: 'upload-service', activity: 'working' as never, sessions: ['s1'] as never })
   const paused = { status: 'paused' as const, pause: { reason: 'usage_limit' as const, resume_at_ms: at } }
   afterEach(() => endRuns())
 
   it.each([
     ['en', 'Usage limit · resumes'],
     ['zh', '用量限额'],
-  ])('shows why it resumes and a short dispatch count (%s)', async (lang, reason) => {
+  ])('keeps project and time after the resume notice without adding a count (%s)', async (lang, reason) => {
     await i18next.changeLanguage(lang)
     try {
+      setViewport('phone')
       startRun(A, 'w1', { ...paused, dispatches: 1 })
       await load(item)
       const el = await row()
       const shown = el.querySelector('[aria-hidden]:not(svg)')!
       const full = el.querySelector('.sr-only')!.textContent!
-      expect(shown.textContent?.startsWith(
-        lang === 'en' ? `${reason} ${formatShortDateTime(at, lang)} · 1/74` : `${reason} · ${formatShortDateTime(at, lang)} 自动恢复 · 1/74`,
-      )).toBe(true)
+      const time = formatShortDateTime(at, lang)
+      const short = lang === 'en' ? `${reason} ${time}` : `${reason} · ${time} 自动恢复`
+      expect(shown.textContent).toMatch(new RegExp(`^${short} · upload-service · .+$`))
+      expect(shown).not.toHaveTextContent('1/74')
       expect(full).toContain(i18next.t('flows.autoResume', { time: formatDateTime(at, lang) }))
-      expect(full).toContain(i18next.t('flows.dispatches', { used: 1, limit: 74 }))
+      expect(full).not.toContain(i18next.t('flows.dispatches', { used: 1, limit: 74 }))
       expect(shown.parentElement).toHaveAttribute('title', full)
       expect(el).not.toHaveTextContent(i18next.t('todos.activity.working'))
     } finally {

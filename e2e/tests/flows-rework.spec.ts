@@ -118,28 +118,30 @@ test.describe.serial('返工交付', () => {
   })
 
   test.afterAll(async () => {
-    await device?.context.close()
+    await device?.context.close().catch(() => undefined)
+    const clean = (args: string[]) => cli(args).catch(() => undefined)
     for (const todo of todoIds) {
-      for (const run of await runs(todo)) {
+      const ownRuns = await runs(todo).catch(() => undefined)
+      for (const run of ownRuns ?? []) {
         if (run.status !== 'done' && run.status !== 'cancelled')
-          await cli(['flow', 'cancel', run.id])
+          await clean(['flow', 'cancel', run.id])
       }
-      await cli(['todo', 'rm', todo])
+      await clean(['todo', 'rm', todo])
     }
-    if (flowId) await cli(['flow', 'rm', flowId])
+    if (flowId) await clean(['flow', 'rm', flowId])
     if (!todoIds.length) return
     const projectArgs = ['--project', project]
-    const { sessions } = await cliJson<{ sessions: { id: string }[] }>(readState(), [
+    const sessionList = await cliJson<{ sessions: { id: string }[] }>(readState(), [
       'ls',
       ...projectArgs,
-    ])
-    for (const session of sessions) await cli(['delete', session.id, '--yes'])
-    const { worktrees } = await cliJson<{ worktrees: { id: string }[] }>(readState(), [
+    ]).catch(() => undefined)
+    for (const session of sessionList?.sessions ?? []) await clean(['delete', session.id, '--yes'])
+    const worktreeList = await cliJson<{ worktrees: { id: string }[] }>(readState(), [
       'worktrees',
       ...projectArgs,
-    ])
-    for (const worktree of worktrees)
-      await cli(['worktrees', 'remove', worktree.id, '--delete-branch', '--yes'])
+    ]).catch(() => undefined)
+    for (const worktree of worktreeList?.worktrees ?? [])
+      await clean(['worktrees', 'remove', worktree.id, '--delete-branch', '--yes'])
   })
 
   test('a. 交付后只有验收页和展开的卡片提供返工入口', async () => {
@@ -172,6 +174,9 @@ test.describe.serial('返工交付', () => {
     await expect(row.getByRole('button', { name: exactText('flows.rework.action') })).toHaveCount(0)
     await row.getByTestId('inbox-row-main').click()
     await expect(byId('inbox-detail-rework-run')).toBeEnabled(ready)
+    // 详情和摘要共享交付；读到以后再确认摘要没有返工入口。
+    await expect(row.getByTestId('inbox-rework')).toHaveText(exactText('todos.reviewPage.rework'))
+    await expect(row.getByRole('button', { name: exactText('flows.rework.action') })).toHaveCount(0)
     await expect(byId('inbox-detail-rework')).toHaveText(
       exactText('todos.reviewPage.reworkInSession'),
     )
@@ -218,11 +223,15 @@ test.describe.serial('返工交付', () => {
     await sessionLink.click()
     await expect(page).toHaveURL(new RegExp(`/s/${latest.session}$`))
     const prompt = byId('message-user').first().locator('p').first()
+    // compose.rs 用空行分段，返工说明紧跟总目标，下一段写运行的起点。
+    const goal = `---\nOverall goal (the user's to-do item; your step is one part of it):\n${title}`
     await expect
-      .poll(() => prompt.textContent(), ready)
-      .toContain(
-        `Overall goal (the user's to-do item; your step is one part of it):\n${title}\n\n${segment}`,
-      )
+      .poll(async () => {
+        const segments = (await prompt.textContent())?.split('\n\n') ?? []
+        const at = segments.indexOf(goal)
+        return at < 0 ? [] : segments.slice(at, at + 3)
+      }, ready)
+      .toEqual([goal, segment, `This run's branch started at commit ${original.sha}.`])
 
     await showReview()
     await expect(byId('flow-rework').locator('p').first()).toHaveText(
@@ -231,17 +240,33 @@ test.describe.serial('返工交付', () => {
   })
 
   test('d. 看过之后有新提交，警告取代起点和发送控件', async () => {
+    const draft = 'Keep the draft after reviewing the new commit.'
+    await openReviewDialog()
+    await runNote().fill(draft)
+    await formButton('common.cancel').click()
+    await expect(dialog()).toHaveCount(0)
+
+    // 重新读到原交付之后再提交，确保页面记录的是提交前的 HEAD。
+    await byId('review-back-to-item').click()
+    await byId('todo-review-link').click()
+    await expect(byId('review-file').filter({ hasText: 'anycon-mock.txt' })).toBeVisible(ready)
+
     const before = latest.sha
     commitFile(readState(), latest.directory, 'extra.txt', 'A later change\n', 'Update delivery')
     latest.sha = repo(latest.directory, 'rev-parse', 'HEAD')
     await openReviewDialog()
     const warning = byId('rework-changed')
-    await expect(warning).toHaveText(
-      /The result changed after you opened this page.*Close this dialog/,
-      ready,
-    )
-    await expect(warning).toContainText(short(before))
-    await expect(warning).toContainText(short(latest.sha))
+    await expect(warning.getByText(exactText('flows.rework.changed'))).toBeVisible(ready)
+    await expect(
+      warning.getByText(
+        exactText('flows.rework.changedCommits', {
+          reviewed: short(before),
+          head: short(latest.sha),
+        }),
+      ),
+    ).toBeVisible()
+    await expect(dialog().getByText(exactText('flows.rework.noteKept'))).toBeVisible()
+    await expect(dialog().locator('pre')).toHaveText(draft)
     await expect(byId('rework-start')).toHaveCount(0)
     await expect(runNote()).toHaveCount(0)
     await expect(startButton()).toHaveCount(0)
@@ -250,16 +275,21 @@ test.describe.serial('返工交付', () => {
     await expect(byId('review-file').filter({ hasText: 'extra.txt' })).toBeVisible(ready)
     await openReviewDialog()
     await expect(byId('rework-start')).toContainText(short(latest.sha), ready)
+    await expect(runNote()).toHaveValue(draft)
     await formButton('common.cancel').click()
   })
 
   test('e. 未跟踪的文件让节点拒绝，清理后可检查并重试', async () => {
+    const reviewedCommit = latest.sha
     const untracked = join(latest.directory, 'untracked.txt')
     writeFile(untracked, 'Uncommitted content\n')
     try {
       await openReviewDialog()
       const notice = byId('rework-dirty')
       await expect(notice).toBeVisible(ready)
+      await expect(byId('rework-start').locator('p').first()).toHaveText(
+        exactText('flows.rework.from', { sha: short(reviewedCommit) }),
+      )
       await runNote().fill('Retest with a clean worktree.')
       await expect(startButton()).toBeEnabled(ready)
       await startButton().click()
@@ -272,6 +302,7 @@ test.describe.serial('返工交付', () => {
       await startButton().click()
       await expect(dialog()).toHaveCount(0, ready)
       latest = await delivery(await runAt(primary(), 3))
+      expect(repo(latest.directory, 'rev-parse', 'HEAD^')).toBe(reviewedCommit)
     } finally {
       rmSync(untracked, { force: true })
     }
@@ -283,7 +314,9 @@ test.describe.serial('返工交付', () => {
     try {
       await showReview()
       await openReviewDialog()
-      await byId('rework-dirty').getByRole('link', { name: 'Open the session' }).click()
+      await byId('rework-dirty')
+        .getByRole('link', { name: exactText('todos.reviewPage.openSession') })
+        .click()
       await expect(page).toHaveURL(new RegExp(`/s/${latest.session}(?:\\?|$)`))
       await expect(dialog()).toHaveCount(0)
     } finally {

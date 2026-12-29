@@ -56,6 +56,15 @@ export function recordAnswered(nodeId: string, now: number = Date.now()): void {
   }
 }
 
+/** 换账号时清掉：里面的键是节点 id，另一个账号不该看到上一个账号在哪些节点上答复过请求。 */
+export function forgetAnswered(): void {
+  try {
+    localStorage.removeItem(KEY)
+  } catch {
+    // 读写不了 localStorage 时本来也没有记下东西
+  }
+}
+
 /** 今天在这个浏览器里、在这些节点上答复的请求数。 */
 export function answeredToday(nodes: readonly string[], now: number = Date.now()): number {
   const s = read(now)

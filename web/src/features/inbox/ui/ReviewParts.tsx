@@ -6,6 +6,7 @@ import { ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 import { Markdown } from '@/components/Markdown'
+import { GoalNote } from '@/features/flows/GoalNote'
 import { sendMessage } from '@/features/session/actions'
 import { setTodoState } from '@/features/todos/actions'
 import { execStepLabel, useDelivery, type DeliveryState } from '@/features/todos/delivery'
@@ -170,6 +171,7 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   }
   return (
     <div className="space-y-3" data-testid="inbox-review-detail">
+      {b.status === 'flow' && detail ? <GoalNote goal={detail.goal} nodeId={item.nodeId} todoId={item.todo.id} finished /> : null}
       <section className="space-y-1">
         <h4 className="text-sm font-semibold">{t('todos.reviewPage.conclusion')}</h4>
         {b.status === 'unknown' || b.status === 'error' ? (

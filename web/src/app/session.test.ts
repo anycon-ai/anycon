@@ -8,6 +8,7 @@ import { SHARE_DB, storeShared, takeShared } from '@/sw/shareStore'
 import { todoItem } from '@/test/factories'
 import { useDrafts } from '@/stores/drafts'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 import { setRpc } from '@/transport/instance'
 import { errorBody, installFakeApi } from '@/test/fakeApi'
 import { forgetSystemNotifyPrefs, pushEnabledFor } from '@/features/push/prefsCache'
@@ -28,6 +29,14 @@ beforeEach(async () => {
 })
 
 describe('wipeLocalData', () => {
+  it('forgets the remembered flows with the other preferences; an ordinary sign-out keeps them', async () => {
+    usePrefs.getState().setLastFlow('n1:proj', 'mine')
+    await resetClientState()
+    expect(localStorage.getItem('anycon.prefs')).toContain('mine')
+    await wipeLocalData()
+    expect(localStorage.getItem('anycon.prefs')).toBeNull()
+  })
+
   it('deletes the IndexedDB (private key, token, sessions, drafts) and clears localStorage / sessionStorage', async () => {
     await db.putIdentity({ id: 'self', device_id: 'dev1', device_token: 'tok', static_keypair: { public: new Uint8Array(32), secret: new Uint8Array(32).fill(9) }, device_name: 'x' })
     await db.putNode({ node_id: 'n1', name: 'n', public_key: new Uint8Array(32), paired_at: 1, last_seen: 1 })

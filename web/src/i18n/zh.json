@@ -215,6 +215,16 @@
     "notificationSettings": "通知设置"
   },
   "flows": {
+    "use": "用这份流程…",
+    "useSaveFirst": "先保存，才能用这份流程。",
+    "useUnsupported": "这台节点跑不了这份流程，请更新它上面的 daemon。",
+    "usePick": "选一个清单项",
+    "useFilter": "筛选清单项",
+    "useNone": "这台节点上现在没有能开始流程的未关闭清单项。",
+    "useNoMatch": "没有匹配的清单项。",
+    "useGoToList": "去清单记一项",
+    "useListIncomplete": "没能从节点读完整个清单，可能有项没列出来。",
+    "useBusyOmitted": "有没结束的流程运行的项不在列表里。",
     "choose": "用哪个流程",
     "single": "单次会话",
     "runs": "流程运行",
@@ -236,6 +246,11 @@
     "start": "开始流程",
     "starting": "正在开始流程…",
     "started": "流程已开始",
+    "goal": {
+      "edited": "这次运行开始之后，清单项的文字改过。本次运行用的是开始时的文字；新的运行会用现在的文字。",
+      "show": "查看开始时的文字",
+      "finished": "这次运行开始时的文字（清单项后来改过）"
+    },
     "loadingRun": "正在读取流程运行…",
     "runLoadFailed": "无法读取流程运行。",
     "runOffline": "连接节点后可读取流程运行。",
@@ -830,6 +845,9 @@
     "ok": "知道了"
   },
   "dispatch": {
+    "unsaved": "这一项有节点还没保存的改动。agent 拿到的是节点上已经保存的文字。",
+    "recentFlow": "这个项目上次用的流程：{{name}}",
+    "recentFlowUse": "选它",
     "start": {
       "label": "起点",
       "remote": "agent 从节点上次 fetch 到的 {{ref}} 开始（开始前不会再 fetch）。本地分支 {{current}} 上没有 push 的提交不包含在内。",

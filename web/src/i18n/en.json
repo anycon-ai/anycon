@@ -218,6 +218,16 @@
     "notificationSettings": "Notification settings"
   },
   "flows": {
+    "use": "Use this flow…",
+    "useSaveFirst": "Save the flow before using it.",
+    "useUnsupported": "This node cannot run this flow. Update the daemon on it.",
+    "usePick": "Pick a to-do",
+    "useFilter": "Filter to-dos",
+    "useNone": "No open to-dos on this node can start a flow now.",
+    "useNoMatch": "No to-dos match.",
+    "useGoToList": "Go to the to-do list to add one",
+    "useListIncomplete": "Could not read the whole to-do list from the node, so some to-dos may be missing.",
+    "useBusyOmitted": "To-dos with an unfinished flow run are not listed.",
     "choose": "Which flow to use",
     "single": "Single session",
     "runs": "Flow runs",
@@ -240,6 +250,11 @@
     "start": "Start flow",
     "starting": "Starting flow…",
     "started": "Flow started",
+    "goal": {
+      "edited": "The to-do’s text was edited after this run started. This run uses the text from when it started; a new run will use the current text.",
+      "show": "Show the text this run started with",
+      "finished": "Text this run started with (the to-do was edited later)"
+    },
     "loadingRun": "Loading flow run…",
     "runLoadFailed": "Could not load the flow run.",
     "runOffline": "Connect to the node to load the flow run.",
@@ -843,6 +858,9 @@
     "ok": "Got it"
   },
   "dispatch": {
+    "unsaved": "This to-do has changes this node hasn’t saved yet. The agent will get the text the node has saved.",
+    "recentFlow": "Recently used for this project: {{name}}",
+    "recentFlowUse": "Choose it",
     "start": {
       "label": "Start from",
       "remote": "The agent starts from {{ref}} as the node last fetched it (it does not fetch first). Commits on the local branch {{current}} that have not been pushed are not included.",

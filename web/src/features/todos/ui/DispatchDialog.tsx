@@ -12,6 +12,7 @@ import { useBranches } from '@/features/worktree/useBranches'
 import { refreshProjects } from '@/features/sync/notifications'
 import { FlowStartForm } from '@/features/flows/FlowStartForm'
 import { FlowPicker } from '@/features/flows/FlowPicker'
+import { RecentFlow } from '@/features/flows/RecentFlow'
 import { useLibraries } from '@/features/flows/library/store'
 import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { cleanHintText } from '@/lib/hint'
@@ -19,7 +20,7 @@ import { shortNodeId, uuid } from '@/lib/ids'
 import { navigateTo } from '@/lib/navigate'
 import { unreachableText } from '@/lib/unreachable'
 import { readyAgents, useNodes } from '@/stores/nodes'
-import { usePrefs } from '@/stores/prefs'
+import { rememberQuietly, usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Dialog } from '@/ui/Overlay'
@@ -51,7 +52,17 @@ export type DispatchBlock = 'offline' | 'noAgent' | 'mirrorUnavailable' | 'noPro
  * 没有隔离」）、新 worktree 的起点（普通派发和流程共用一个选择）、「不 push、不开 PR」（缺省勾上；所选 agent 做不到时说明，取消勾选才能派发）、能展开看 daemon 将要发出的完整第一条消息。
  * 派发要节点在线（不进待发队列）。带着同一个 `message_id` 重试不会开第二个会话。
  */
-export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; open: boolean; onOpenChange: (o: boolean) => void }) {
+export function DispatchDialog({ item, open, onOpenChange, initialFlow, onStarted, onCloseAutoFocus }: {
+  item: ViewTodo
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  /** 打开时就选中的流程（流程库里的「用这份流程」）；不给就从单次会话开始。 */
+  initialFlow?: string
+  /** 派发成功或流程开始之后（取消关掉时不调）。 */
+  onStarted?: () => void
+  /** 关掉时的焦点归还，同 `Dialog`。 */
+  onCloseAutoFocus?: (e: Event) => void
+}) {
   const { t } = useTranslation()
   const nodeId = item.node_id
   const entry = useNodes((s) => s.byId[nodeId])
@@ -63,14 +74,21 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const agent: AgentInfo | undefined = choices.find((a) => a.id === agentId) ?? agents[0]
   const offline = entry?.conn !== 'ready'
   const flowSupported = entry?.info?.capabilities.flow === true && item.source?.kind !== 'twin'
-  const [flowId, setFlowId] = useState('')
+  const [flowId, setFlowId] = useState(initialFlow ?? '')
   const routing = entry?.info?.capabilities.flow_routing === true
   const selected = useLibraries(s => s.nodes[nodeId]?.items?.find(item => item.id === flowId))
   const useFlow = flowSupported && !!flowId && (routing || flowId === BUILTIN_FLOW)
 
+  const flowPicker = useRef<HTMLButtonElement | HTMLSelectElement>(null)
+  // 快捷按钮点完就消失：焦点放到它改了的那个下拉上
+  const chooseRecentFlow = (id: string): void => {
+    setFlowId(id)
+    flowPicker.current?.focus()
+  }
+
   useEffect(() => {
-    if (!open) setFlowId('')
-  }, [open])
+    setFlowId(open ? initialFlow ?? '' : '')
+  }, [open, initialFlow])
 
   // 控件里不出现「不 push」这一格：它是下面单独的勾选框
   const controlAgent = useMemo<AgentInfo | undefined>(() => (agent ? { ...agent, options: (agent.options ?? []).filter((o) => o.id !== 'no_push') } : undefined), [agent])
@@ -189,6 +207,8 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     setPreview({ text: null, segments: [], error: null, loading: false })
     const pending = idRef.current
     if (pending && pending.sessions === sessionCount) {
+      // 那次是单次会话：带着 `initialFlow` 打开时也回到单次会话，否则看不到提示，还可能再开一个流程运行
+      setFlowId('')
       setNoPush(pending.attempt.noPush)
       setAgentId(pending.attempt.agentId)
       setProject(pending.attempt.project)
@@ -219,10 +239,11 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
       const res = await dispatchTodo(nodeId, { id: item.id, agent: agent.id, project, ...(workspace ? { workspace } : {}), settings, noPush, messageId: messageIdFor(`${agent.id}\u0000${project}\u0000${noPush}\u0000${worktreeReady ? mode : 'default'}\u0000${sentBase ?? ''}`, { agentId: agent.id, project, noPush, mode, base: sentBase }) })
       idRef.current = null
       setPendingNote(false)
-      setLastUsed(selectionKey(nodeId, agent.id), { model: selection.model, thinking: selection.thinking, mode: selection.mode, options })
       onOpenChange(false)
+      onStarted?.()
       const node = shortNodeId(nodeId, useNodes.getState().order)
       toast.info(t('dispatch.sent', { agent: cleanHintText(agent.label) || agent.id }), { label: t('dispatch.openSession'), run: () => navigateTo(`/n/${node}/s/${res.session.id}`) }, 10_000)
+      rememberQuietly(() => setLastUsed(selectionKey(nodeId, agent.id), { model: selection.model, thinking: selection.thinking, mode: selection.mode, options }))
     } catch (e) {
       // 节点明确回了错误（没有开会话）：下一次发送换新的 id；链路断了（不知道成没成）：留着 id，重试安全
       if (e instanceof RpcCallError && e.kind === 'rpc') {
@@ -258,7 +279,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   )
 
   const dialog = (content: ReactNode) => (
-    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t('dispatch.title')} description={cleanOneLine(item.title, 80)} closeLabel={t('common.close')} testId="dispatch-dialog" size="lg">
+    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t('dispatch.title')} description={cleanOneLine(item.title, 80)} closeLabel={t('common.close')} testId="dispatch-dialog" size="lg" onCloseAutoFocus={onCloseAutoFocus}>
       <div className="space-y-3 text-sm">
         {unreviewed ? (
           <p className="rounded-md border border-border bg-bg-subtle p-2 text-fg-muted" data-testid="dispatch-accepts-note">
@@ -266,7 +287,16 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           </p>
         ) : null}
 
-        {flowSupported && <FlowPicker node={nodeId} routing={routing} flowId={flowId} change={setFlowId} busy={busy} />}
+        {item.unsynced || item.failed ? (
+          // 单次会话和流程都由节点用它存着的文字组装消息
+          <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle p-2" role="note" data-testid="dispatch-unsaved">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+            {t('dispatch.unsaved')}
+          </p>
+        ) : null}
+
+        {flowSupported && <FlowPicker ref={flowPicker} node={nodeId} routing={routing} flowId={flowId} change={setFlowId} busy={busy} />}
+        {flowSupported && <RecentFlow node={nodeId} project={project} routing={routing} flowId={flowId} change={chooseRecentFlow} busy={busy} />}
 
         {content}
       </div>
@@ -319,7 +349,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
         {startField}
         {rulesField(true)}
         {routing && !selected ? <p role="alert">{t('flows.notFound')}</p> : routing && selected?.errors?.length ? null :
-        <FlowStartForm key={JSON.stringify([nodeId, flowId, selected?.updated_ms])} flowId={flowId} item={item} project={project} worktreeReady={flowWorktreeReady} base={base} onBadBase={reloadBranches} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />}
+        <FlowStartForm key={JSON.stringify([nodeId, flowId, selected?.updated_ms])} flowId={flowId} item={item} project={project} worktreeReady={flowWorktreeReady} base={base} onBadBase={reloadBranches} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} onStarted={onStarted} />}
       </>,
     )
   }

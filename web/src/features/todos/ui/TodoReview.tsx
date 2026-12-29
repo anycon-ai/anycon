@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { DiffFile } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
+import { GoalNote } from '@/features/flows/GoalNote'
 import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { sendMessage } from '@/features/session/actions'
 import { loadDiffPatch } from '@/features/worktree/diff'
@@ -229,6 +230,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
           </header>
 
           {flowDetail ? <FlowFinished run={flowDetail.run} /> : null}
+          {flowDetail ? <GoalNote goal={flowDetail.goal} nodeId={item.node_id} todoId={item.id} finished /> : null}
 
           <section className="space-y-2" aria-labelledby="review-conclusion" data-testid="review-conclusion">
             <h3 id="review-conclusion" className="text-sm font-semibold">

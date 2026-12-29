@@ -490,6 +490,27 @@ async fn judge_routes_a_choice_and_passes_reason_as_data() {
 }
 
 #[tokio::test]
+async fn judge_reads_the_text_the_run_started_with() {
+    let mut r = Rig::with(JUDGE).await;
+    let judge = fake(r.td());
+    judge.push(response(r#"{"value":"left"}"#));
+    let flow = r.put(vec![ask(), decision(0)]).await;
+    let (run, todo) = r.start(&flow).await;
+    r.wait_status(&run, FlowRunStatus::Waiting).await;
+    let mut c = r.td().local_cli_client();
+    let _: Todo = c
+        .call(r.td(), methods::TODO_UPDATE, json!({ "id": todo, "title": "Edited title", "body": "Edited body" }))
+        .await
+        .unwrap();
+    answer_gate(&r, &run, 1, json!({"choice":"yes"})).await.unwrap();
+    r.wait_status(&run, FlowRunStatus::Done).await;
+    let prompt = judge.requests.lock().unwrap()[0].prompt.clone();
+    assert!(prompt.contains("Item title") && prompt.contains("Item body"), "{prompt}");
+    assert!(!prompt.contains("Edited"), "{prompt}");
+    r.finish().await;
+}
+
+#[tokio::test]
 async fn judge_retries_bad_output_and_reports_backend_errors_without_dispatch() {
     let mut r = Rig::with(JUDGE).await;
     let judge = fake(r.td());

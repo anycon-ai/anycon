@@ -239,6 +239,8 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         base_display,
         base_sha,
         definition: encode_definition(flow.format, &flow.roles, &flow.body).map_err(internal)?,
+        // `old` 是这一次持清单锁期间读到（或核对过没变）的，和插入在同一把锁里
+        goal: Some(FlowGoal { title: old.title.clone(), body: old.body.clone() }),
     };
     let mut new = old.clone();
     let project_changed =

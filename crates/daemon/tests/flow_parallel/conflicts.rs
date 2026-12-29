@@ -114,6 +114,35 @@ async fn an_agent_committed_merge_is_accepted() {
 }
 
 #[tokio::test]
+async fn the_resolver_gets_the_text_the_run_started_with() {
+    let f = Fx::new().await;
+    let mut body = branches(vec![agent("a")], vec![agent("b")]);
+    body[0]["resolve"] = json!({"role":"w","prompt":"RESOLVE hold","retries":0});
+    let run = start(&f, body, 3).await;
+    running(&f, &run, 2).await;
+    let todo = f.td.ctx.store.flow_run_get(&run).await.unwrap().unwrap().todo_id;
+    let _: Todo =
+        f.td.local_cli_client()
+            .call(&f.td, methods::TODO_UPDATE, json!({"id":todo,"title":"Edited title","body":"Edited body"}))
+            .await
+            .unwrap();
+    finish(&f, &run, 1, Some(("README.md", "left\n"))).await;
+    finish(&f, &run, 2, Some(("README.md", "right\n"))).await;
+    let e = resolver(&f, &run).await;
+    let sid = e.session_id.as_ref().unwrap();
+    let (message, _) =
+        f.td.ctx
+            .store
+            .user_message_first(sid, &anycon_daemon::flows::engine::exec_message_id(&run, e.seq))
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(message.contains("your step is one part of it):\nParallel\n\nParallel body\n\n"), "{message}");
+    assert!(!message.contains("Edited"), "{message}");
+    handle(&f, sid).release();
+}
+
+#[tokio::test]
 async fn unresolved_conflicts_retry_from_the_original_input_then_pause() {
     let f = Fx::new().await;
     let (run, dir) = conflict(&f, true, 1).await;

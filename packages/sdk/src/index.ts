@@ -150,6 +150,7 @@ export type {
   FlowGateDecision,
   FlowGateForm,
   FlowGateWait,
+  FlowGoal,
   FlowHold,
   FlowIdParams,
   FlowInput,

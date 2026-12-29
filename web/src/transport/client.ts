@@ -8,6 +8,8 @@ import { isValidPairCode } from '@/lib/code'
 import { isRecord } from '@/lib/guards'
 import { defaultDeviceName } from '@/lib/device'
 import { mark, shortId } from '@/lib/timing'
+import { forgetNodePrefs } from '@/stores/prefs'
+import { forgetAnswered } from '@/features/inbox/today'
 import * as db from '@/db'
 import {
   hubReduce,
@@ -75,7 +77,12 @@ export const idbStorage: ClientStorage = {
   saveDirect: db.putDirect,
   updateDirectPort: db.updateDirectPort,
   deleteDirect: db.deleteDirect,
-  wipe: db.wipeAll,
+  // 换账号：本地库和 localStorage 里按节点记的东西（偏好、当天答复过的请求数）一起清
+  wipe: async () => {
+    forgetNodePrefs()
+    forgetAnswered()
+    await db.wipeAll()
+  },
 }
 
 export interface HubSnapshot {

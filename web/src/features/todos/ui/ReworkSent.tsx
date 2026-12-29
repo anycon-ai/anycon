@@ -18,7 +18,7 @@ export function ReworkSent({ phase, offline, unsupported, onResend, onClose }: {
   const resend = useRef<HTMLButtonElement>(null)
   // 表单卸掉之后焦点落到「原样再发」上
   useEffect(() => resend.current?.focus(), [])
-  if (phase.kind === 'editing' || phase.kind === 'sending') return null
+  if (phase.kind === 'editing' || phase.kind === 'sending' || phase.kind === 'moved' || phase.kind === 'changed') return null
   const { params, flowName } = phase.request
   const waiting = phase.kind === 'unknown' || phase.kind === 'succeeded'
   return (
@@ -29,7 +29,6 @@ export function ReworkSent({ phase, offline, unsupported, onResend, onClose }: {
           <p>{t('flows.rework.unknownClosed')}</p>
         </div>
       ) : null}
-      {phase.kind === 'changed' ? <p role="alert" className="text-warning" data-testid="rework-changed">{t('flows.rework.changed')}</p> : null}
       {phase.kind === 'refused' ? (
         <div className="space-y-1" role="alert" data-testid="rework-refused">
           <p className="text-danger">{phase.error}</p>

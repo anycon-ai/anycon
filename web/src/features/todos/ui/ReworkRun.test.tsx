@@ -44,8 +44,8 @@ let cacheEpoch = 0
 let daemon: FakeTodoDaemon
 
 const run = (over: Parameters<typeof flowRun>[0] = {}) => flowRun({ status: 'done', finished_ms: 5000, project: 'proj', worktree: worktree(), ...over })
-const refuse = (code: string, field: string, reason: string): never => {
-  const error: RpcError = { code: -32000, message: reason, data: { code, field: field || undefined, reason } as never }
+const refuse = (code: string, field: string, reason: string, head?: string): never => {
+  const error: RpcError = { code: -32000, message: reason, data: { code, field: field || undefined, reason, head } as never }
   throw new RpcCallError('rpc', reason, error)
 }
 
@@ -184,15 +184,33 @@ describe('the entry', () => {
     expect(await screen.findByTestId('rework-runs-left')).toHaveTextContent('2 more flow runs')
   })
 
-  it('is on the inbox card and its row too', async () => {
+  it.each([true, false])('keeps the row actions and label with flow_rework=%s', async (flow_rework) => {
+    capabilities({ flow_rework })
     await seed()
     render(<Inbox />)
     await settle()
-    expect(screen.getByTestId('inbox-rework-run')).toBeEnabled()
-    expect(screen.getByTestId('inbox-detail-rework-run')).toBeEnabled()
-    expect(screen.getByTestId('inbox-detail-rework')).toHaveTextContent('Ask in the session…')
+    expect(screen.queryByTestId('inbox-rework-run')).toBeNull()
+    expect(screen.getByTestId('inbox-rework')).toHaveTextContent('Needs more work…')
+    expect(screen.getByTestId('inbox-approve')).toBeEnabled()
+    expect(screen.getByTestId('inbox-open-changes')).toBeInTheDocument()
+    if (flow_rework) expect(screen.getByTestId('inbox-detail-rework-run')).toBeEnabled()
+    else expect(screen.queryByTestId('inbox-detail-rework-run')).toBeNull()
+    expect(screen.getByTestId('inbox-detail-rework')).toHaveTextContent(flow_rework ? 'Ask in the session…' : 'Needs more work…')
   })
 })
+
+function assertChanged() {
+  const warning = screen.getByTestId('rework-changed')
+  expect(warning).toHaveTextContent('The result changed after you opened this page.')
+  expect(warning).toHaveTextContent(`You looked at ${HEAD.slice(0, 12)}. The result is now at ${'e'.repeat(12)}.`)
+  expect(warning).toHaveTextContent('Close this dialog and look at the result again.')
+  expect(screen.getByText('Your note is kept', { exact: false })).toBeVisible()
+  expect(screen.getByText('Keep the query string', { selector: 'pre' })).toBeVisible()
+  expect(screen.queryByTestId('rework-start')).toBeNull()
+  expect(screen.queryByTestId('rework-note')).toBeNull()
+  expect(screen.queryByRole('combobox')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Start flow' })).toBeNull()
+}
 
 describe('the dialog', () => {
   it('sends the run, the commit the worktree is at now and the note, without a base', async () => {
@@ -301,7 +319,7 @@ describe('the dialog', () => {
     rpc.handlers['session.git_status'] = () => gitStatus({ head_sha: head })
     rpc.handlers[METHODS.FLOW_START] = () => {
       head = 'e'.repeat(40)
-      return refuse('invalid', 'rework.sha', 'moved')
+      return refuse('invalid', 'rework.sha', 'moved', head)
     }
     const user = userEvent.setup()
     await mount()
@@ -309,14 +327,13 @@ describe('the dialog', () => {
     const diffs = () => rpc.calls.filter((c) => c.method === 'session.diff').length
     const before = { diff: diffs(), git: gitReads() }
     await submit(user)
-    expect(screen.getByText(/Nothing was started\. Close this dialog/)).toBeInTheDocument()
-    expect(screen.getByTestId('rework-changed')).toHaveTextContent('changed since you looked')
-    expect(screen.getByRole('button', { name: 'Start flow' })).toBeDisabled()
+    assertChanged()
+    expect(screen.getByTestId('rework-close')).toHaveFocus()
     expect(diffs()).toBeGreaterThan(before.diff)
     expect(gitReads()).toBeGreaterThan(before.git)
     expect(starts()).toHaveLength(1)
     // 关掉看过之后再开：按新的提交开始
-    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByTestId('rework-close'))
     await user.click(screen.getByTestId('review-rework-run'))
     expect(await screen.findByTestId('rework-note')).toHaveValue('Keep the query string  \n')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start flow' })).toBeEnabled())
@@ -354,8 +371,8 @@ describe('an open dialog', () => {
     await newerFinished('r7')
     expect(screen.getByTestId('dispatch-dialog')).toBeInTheDocument()
     expect(screen.getByTestId('rework-changed')).toHaveTextContent('Close this dialog')
-    expect(start()).toBeDisabled()
-    expect(screen.getByTestId('rework-note')).toHaveValue('Keep the query string  \n')
+    expect(screen.queryByRole('button', { name: 'Start flow' })).toBeNull()
+    expect(screen.getByText('Keep the query string', { selector: 'pre' })).toBeVisible()
     expect(starts()).toHaveLength(0)
   })
 
@@ -365,7 +382,7 @@ describe('an open dialog', () => {
     await fill(user)
     act(() => handleFlowRunChanged(N, { run: flowRun({ id: 'r7', todo_id: 't1', status: 'running' }) }))
     expect(screen.getByTestId('rework-changed')).toBeInTheDocument()
-    expect(start()).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Start flow' })).toBeNull()
   })
 
   it.each([
@@ -418,22 +435,20 @@ describe('an open dialog', () => {
     expect(await screen.findByTestId('rework-note')).toHaveValue('Keep the query string  \n')
   })
 
-  it('shares the note between the inbox row, the inbox detail and the review page', async () => {
+  it('shares the note between the expanded inbox card and the review page', async () => {
     const user = userEvent.setup()
     await seed()
     const inbox = render(<Inbox />)
     await settle()
-    await user.click(screen.getByTestId('inbox-rework-run'))
-    fireEvent.change(await screen.findByTestId('rework-note'), { target: { value: 'from the row' } })
-    await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await user.click(screen.getByTestId('inbox-detail-rework-run'))
-    expect(await screen.findByTestId('rework-note')).toHaveValue('from the row')
+    fireEvent.change(await screen.findByTestId('rework-note'), { target: { value: 'from the inbox' } })
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
     inbox.unmount()
     useReworkDialog.getState().reset()
     render(<Live online />)
     await settle()
     await user.click(screen.getByTestId('review-rework-run'))
-    expect(await screen.findByTestId('rework-note')).toHaveValue('from the row')
+    expect(await screen.findByTestId('rework-note')).toHaveValue('from the inbox')
   })
 
   it('stays open when the row and detail that opened it are gone', async () => {
@@ -464,23 +479,12 @@ describe('an open dialog', () => {
     await seed()
     render(entry === 'review-rework-run' ? <Live online /> : <Inbox />)
     await settle()
+    useRunReworkNotes.getState().set(N, 't1', 'Keep the query string  \n')
     head = 'e'.repeat(40)
     await user.click(screen.getByTestId(entry))
-    fireEvent.change(await screen.findByTestId('rework-note'), { target: { value: 'x' } })
-    expect(await screen.findByTestId('rework-changed')).toBeInTheDocument()
-    expect(start()).toBeDisabled()
-  })
-
-  it('the inbox row acts on the summary only, so it takes the HEAD it reads', async () => {
-    const user = userEvent.setup()
-    await seed()
-    render(<Inbox />)
-    await settle()
-    rpc.handlers['session.git_status'] = () => gitStatus({ head_sha: 'e'.repeat(40) })
-    await user.click(screen.getByTestId('inbox-rework-run'))
-    fireEvent.change(await screen.findByTestId('rework-note'), { target: { value: 'x' } })
-    await waitFor(() => expect(start()).toBeEnabled())
-    expect(screen.queryByTestId('rework-changed')).toBeNull()
+    await screen.findByTestId('rework-changed')
+    assertChanged()
+    expect(starts()).toHaveLength(0)
   })
 
   it('“Check again” finds out that the worktree was removed after the run was read', async () => {

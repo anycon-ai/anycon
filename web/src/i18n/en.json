@@ -232,7 +232,9 @@
         "failed": "Could not read which commit the result is at now."
       },
       "dirty": "The earlier run’s worktree shows uncommitted changes. If the node finds them too, it will not start the run until they are committed or discarded there.",
-      "changed": "The result has changed since you looked. Close this dialog, look at the result again, then start the rework from it.",
+      "changed": "The result changed after you opened this page. Close this dialog and look at the result again.",
+      "changedCommits": "You looked at {{reviewed}}. The result is now at {{head}}.",
+      "noteKept": "Your note is kept for the next time you open this dialog.",
       "rereading": "Reading the result again. Nothing can be sent until then.",
       "rereadFailed": "Could not read the result again, so nothing can be sent for now.",
       "unsupported": "This node does not offer rework now, so nothing can be sent.",
@@ -309,6 +311,7 @@
     "runLoadFailed": "Could not load the flow run.",
     "runOffline": "Connect to the node to load the flow run.",
     "dispatches": "{{used}} of {{limit}} dispatches used",
+    "dispatchesShort": "{{used}}/{{limit}}",
     "runDeadline": "Deadline {{time}}",
     "autoResume": "Resumes automatically at {{time}}",
     "resumeShort": {

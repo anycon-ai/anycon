@@ -1,5 +1,5 @@
 // 返工对话框里比普通开始多出来的部分（spec/web.md § 17.3）：起点提交怎么来、要改什么、agent 会收到的原文。
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { FlowRunGetResult, SessionGitStatus } from '@/protocol'
@@ -122,5 +122,34 @@ export function ReworkFields({ nodeId, detail, delivery, note, onNote, runsLeft,
         <p className="text-xs text-fg-muted">{t('flows.rework.sentNote')}</p>
       </div>
     </div>
+  )
+}
+
+/** 交付变了以后只显示提醒和草稿，焦点移到还能操作的关闭按钮。 */
+export function ReworkChanged({ note, reviewed, head, onClose }: {
+  note: string
+  reviewed?: string
+  head?: string
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const close = useRef<HTMLButtonElement>(null)
+  useEffect(() => close.current?.focus(), [])
+  return (
+    <>
+      <div className="space-y-1 rounded-md border border-warning/40 bg-warning-subtle p-2" role="alert" data-testid="rework-changed">
+        <p>{t('flows.rework.changed')}</p>
+        {reviewed && head ? <p>{t('flows.rework.changedCommits', { reviewed: shortSha(reviewed), head: shortSha(head) })}</p> : null}
+      </div>
+      {note ? (
+        <div className="space-y-1">
+          <p>{t('flows.rework.noteKept')}</p>
+          <pre className="scroll-thin max-h-48 overflow-auto rounded-md border border-border bg-bg-subtle p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{note}</pre>
+        </div>
+      ) : null}
+      <div className="flex justify-end">
+        <Button ref={close} onClick={onClose} data-testid="rework-close">{t('common.close')}</Button>
+      </div>
+    </>
   )
 }

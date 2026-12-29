@@ -12,7 +12,7 @@ const send: ReworkEvent = { type: 'send', request: request('own') }
 const lost: ReworkEvent = { type: 'lost', message: 'timeout' }
 const resend: ReworkEvent = { type: 'resend' }
 const accepted: ReworkEvent = { type: 'accepted' }
-const refused: ReworkEvent = { type: 'refused', message: 'no', moved: false }
+const refused: ReworkEvent = { type: 'refused', message: 'no' }
 const runs = (...ids: string[]): ReworkEvent => ({ type: 'runs', ids })
 
 describe('the first request', () => {
@@ -27,8 +27,8 @@ describe('the first request', () => {
   })
 
   it('refused with “moved”: nothing more can be sent', () => {
-    const moved = run(send, { type: 'refused', message: 'moved', moved: true })
-    expect(moved).toEqual({ kind: 'editing', moved: true })
+    const moved = run(send, { type: 'refused', message: 'moved', moved: { reviewed: 'old', head: 'new' } })
+    expect(moved).toEqual({ kind: 'moved', reviewed: 'old', head: 'new' })
     expect(reworkReducer(moved, send)).toBe(moved)
   })
 

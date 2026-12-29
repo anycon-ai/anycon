@@ -363,10 +363,10 @@ function InProgressTodoMeta({ todo, nodeName }: { todo: ViewTodo; nodeName: stri
   const resume = useResumeNotice(todo, t, i18n.language)
   const line = (parts: (string | null | undefined)[]): string => [...parts, formatRelative(todo.updated_ms, i18n.language)].filter(Boolean).join(' · ')
   if (!resume) return <span className="block truncate text-xs text-fg-subtle">{line([todo.project, nodeName, t('todos.activity.working')])}</span>
-  const full = line([todo.project, nodeName, resume.when, resume.reason])
+  const full = line([resume.when, resume.reason, t('flows.dispatches', resume.dispatches), todo.project, nodeName])
   return (
     <span className="block truncate text-xs text-fg-subtle" title={full}>
-      <span aria-hidden>{line([resume.short, todo.project, nodeName])}</span>
+      <span aria-hidden>{line([resume.short, t('flows.dispatchesShort', resume.dispatches), todo.project, nodeName])}</span>
       <span className="sr-only">{full}</span>
     </span>
   )

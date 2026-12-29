@@ -18,6 +18,7 @@ export interface ResumeNotice {
   reason: string
   /** 列表的窄行上写的短句：原因在前，时间缩短（`shortResumeText`）。 */
   short: string
+  dispatches: { used: number; limit: number }
 }
 
 /**
@@ -42,5 +43,5 @@ export function useResumeNotice(item: { node_id: string; id: string; sessions?: 
   if (!supported || busy || !run?.pause || at === undefined) return undefined
   const format = (ms: number): string => formatDateTime(ms, lang)
   const time = format(at)
-  return { time, when: t('flows.autoResume', { time }), reason: pauseText(t, run.pause, format, { roles: run.roles, checks: run.checks }).label, short: shortResumeText(t, run.pause, at, lang) }
+  return { time, when: t('flows.autoResume', { time }), reason: pauseText(t, run.pause, format, { roles: run.roles, checks: run.checks }).label, short: shortResumeText(t, run.pause, at, lang), dispatches: { used: run.dispatches, limit: run.limits.max_dispatches } }
 }

@@ -35,7 +35,7 @@ import { ReworkSent } from './ReworkSent'
 import { isHumanSource } from '../source'
 import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
-import { ReworkFields, useDeliveryCommit } from './ReworkFields'
+import { ReworkChanged, ReworkFields, useDeliveryCommit } from './ReworkFields'
 import { PromptSegments } from './StateBits'
 import { Select, SelectOption } from '@/ui/Select'
 
@@ -223,7 +223,10 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
   const phase = rework?.phase
   const sha = commit.commit.state === 'ok' ? commit.commit.sha : undefined
   // 节点说过 `moved`，或读到的提交不是页面上看过的那个：这个对话框里不能再发。发出去之后不再说
-  const stale = !!rework && phase?.kind === 'editing' && (rework.changed || phase.moved || (!!sha && !!rework.reviewedSha && sha !== rework.reviewedSha))
+  const reviewed = rework?.reviewedSha
+  const mismatched = !!sha && !!reviewed && sha !== reviewed
+  const stale = phase?.kind === 'moved' || phase?.kind === 'changed' ||
+    (phase?.kind === 'editing' && (rework?.changed || mismatched))
   const hold = phase?.kind === 'editing' ? rework?.hold : undefined
   const reworkParams = rework && sha && !stale && !hold && !commit.working && noteSendable(note) && entry?.info?.capabilities.flow_rework === true
     ? { run_id: rework.detail.run.id, sha, note }
@@ -393,13 +396,20 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
     ) : null
 
   if (rework) {
+    if (stale) {
+      return dialog(<ReworkChanged
+        note={note}
+        reviewed={phase?.kind === 'moved' ? phase.reviewed : reviewed}
+        head={phase?.kind === 'moved' ? phase.head : mismatched ? sha : undefined}
+        onClose={() => onOpenChange(false)}
+      />)
+    }
     if (frozen) {
       return dialog(<ReworkSent phase={rework.phase} offline={offline ? unreachableText(t, entry?.conn, 'dispatch.blocked.offline') : undefined} unsupported={entry?.info?.capabilities.flow_rework !== true} onResend={rework.resend} onClose={() => onOpenChange(false)} />)
     }
     return dialog(
       <>
         <ReworkFields nodeId={nodeId} detail={rework.detail} delivery={commit} note={note} onNote={setNote} runsLeft={MAX_RUNS_PER_TODO - (item.runs?.length ?? 0)} disabled={busy} onRecheck={() => { commit.reload(); rework.refreshDetail() }} />
-        {stale ? <p role="alert" className="text-warning" data-testid="rework-changed">{t('flows.rework.changed')}</p> : null}
         {hold ? (
           <div className="flex flex-wrap items-center gap-2 text-fg-muted" role="status" data-testid="rework-hold">
             <p>{hold}</p>

@@ -42,7 +42,7 @@ export interface TodoRowProps {
 /**
  * 这一项没结束的流程运行在行里写的话。窄屏上这一行会被截断，按有用的先后排：在等什么、派发次数、流程名。
  * `text` 是行上看得见的；到点自己恢复时它把原因放在时刻前面并缩短时间（`shortResumeText`），`full` 是带完整日期时间的整句，
- * 给悬停提示和读屏。别的情况两者相同。
+ * 给悬停提示和读屏。行上用 N/M 写派发次数。
  * `waiting`：这一项是「等你决定」。这时即使运行到点会自己恢复，也先写「等你决定」，免得看着像什么都不用做；
  * 恢复时刻已经过了（到点没恢复上）就不再说会自动恢复。
  */
@@ -69,9 +69,11 @@ function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): {
     state.push(t(`flows.hold.${run.hold}`))
   }
   const name = flowName(t, run.flow_id, run.flow_name)
-  const dispatches = t('flows.dispatches', { used: run.dispatches, limit: run.limits.max_dispatches })
-  const text = [...(brief ?? state), dispatches, name].join(' · ')
-  return { text, full: brief ? [...state, dispatches, name].join(' · ') : text }
+  const count = { used: run.dispatches, limit: run.limits.max_dispatches }
+  return {
+    text: [...(brief ?? state), t('flows.dispatchesShort', count), name].join(' · '),
+    full: [...state, t('flows.dispatches', count), name].join(' · '),
+  }
 }
 
 /**
@@ -170,14 +172,8 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
               <span className="mt-0.5 block truncate text-xs text-fg-subtle">
                 {flow ? (
                   <span data-testid="todo-flow" title={flow.full}>
-                    {flow.full === flow.text ? (
-                      flow.text
-                    ) : (
-                      <>
-                        <span aria-hidden>{flow.text}</span>
-                        <span className="sr-only">{flow.full}</span>
-                      </>
-                    )}
+                    <span aria-hidden>{flow.text}</span>
+                    <span className="sr-only">{flow.full}</span>
                   </span>
                 ) : null}
                 {flow && meta ? ' · ' : null}

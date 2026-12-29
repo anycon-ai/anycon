@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { METHODS, type NodeInfo } from '@/protocol'
 import * as db from '@/db'
+import i18next from '@/i18n'
 import { builtinFlow, diffFile, flowExec, flowRun, nodeEntry, nodeInfo, summary, todoItem, worktree } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
@@ -616,14 +617,27 @@ describe('In progress: an item whose flow run resumes by itself', () => {
   const paused = { status: 'paused' as const, pause: { reason: 'usage_limit' as const, resume_at_ms: at } }
   afterEach(() => endRuns())
 
-  it('says when it resumes and why, not that the agent is working', async () => {
-    startRun(A, 'w1', paused)
-    await load(item)
-    const el = await row()
-    expect(el).toHaveTextContent(`Resumes automatically at ${formatDateTime(at, 'en')} · the agent hit its usage limit`)
-    expect(el).not.toHaveTextContent('Agent is working')
-    // 看得见的是短句：原因在前
-    expect(el.querySelector('[aria-hidden]:not(svg)')!.textContent).toMatch(new RegExp(`^Usage limit · resumes ${formatShortDateTime(at, 'en')} · `))
+  it.each([
+    ['en', 'Usage limit · resumes'],
+    ['zh', '用量限额'],
+  ])('shows why it resumes and a short dispatch count (%s)', async (lang, reason) => {
+    await i18next.changeLanguage(lang)
+    try {
+      startRun(A, 'w1', { ...paused, dispatches: 1 })
+      await load(item)
+      const el = await row()
+      const shown = el.querySelector('[aria-hidden]:not(svg)')!
+      const full = el.querySelector('.sr-only')!.textContent!
+      expect(shown.textContent?.startsWith(
+        lang === 'en' ? `${reason} ${formatShortDateTime(at, lang)} · 1/74` : `${reason} · ${formatShortDateTime(at, lang)} 自动恢复 · 1/74`,
+      )).toBe(true)
+      expect(full).toContain(i18next.t('flows.autoResume', { time: formatDateTime(at, lang) }))
+      expect(full).toContain(i18next.t('flows.dispatches', { used: 1, limit: 74 }))
+      expect(shown.parentElement).toHaveAttribute('title', full)
+      expect(el).not.toHaveTextContent(i18next.t('todos.activity.working'))
+    } finally {
+      await i18next.changeLanguage('en')
+    }
   })
 
   it.each(['item', 'run'] as const)('keeps “Agent is working” while a session of the %s is still busy', async (whose) => {

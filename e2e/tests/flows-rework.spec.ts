@@ -53,8 +53,9 @@ const cleanupWarning =
     console.warn(`Flow rework cleanup failed (${step})`, error)
   }
 
-async function checkGrid(page: Page, ids: readonly string[]) {
-  let measurements: { top: number; width: number }[] = []
+async function checkGrid(page: Page, firstRow: readonly string[], secondRow: readonly string[]) {
+  const ids = [...firstRow, ...secondRow]
+  let measurements: { left: number; top: number; width: number }[] = []
   await expect(async () => {
     await page
       .getByTestId(ids[0]!)
@@ -75,24 +76,26 @@ async function checkGrid(page: Page, ids: readonly string[]) {
         }),
       ),
     )
-    expect(boxes.map(({ top }) => top)).toEqual([
-      boxes[0]!.top,
-      boxes[0]!.top,
-      boxes[2]!.top,
-      boxes[2]!.top,
-    ])
-    expect(boxes[2]!.top).toBeGreaterThan(boxes[0]!.top)
-    expect(boxes[1]!.left).toBeGreaterThan(boxes[0]!.left)
-    expect(boxes[3]!.left).toBeGreaterThan(boxes[2]!.left)
+    const top = boxes.slice(0, firstRow.length)
+    const bottom = boxes.slice(firstRow.length)
+    expect(bottom[0]!.top).toBeGreaterThan(top[0]!.top)
+    for (const row of [top, bottom]) {
+      expect(row.map(({ top }) => top)).toEqual(row.map(() => row[0]!.top))
+      if (row.length === 2) {
+        expect(row[1]!.left).toBeGreaterThan(row[0]!.left)
+        expect(Math.abs(row[1]!.width - row[0]!.width)).toBeLessThanOrEqual(1)
+      }
+    }
+    expect(Math.abs(top[0]!.left - bottom[0]!.left)).toBeLessThanOrEqual(1)
+    expect(Math.abs(top.at(-1)!.right - bottom.at(-1)!.right)).toBeLessThanOrEqual(1)
     for (const box of boxes) {
-      expect(Math.abs(box.width - boxes[0]!.width)).toBeLessThanOrEqual(1)
       expect(box.left).toBeGreaterThanOrEqual(0)
       expect(box.right).toBeLessThanOrEqual(viewport.width)
       expect(box.top).toBeGreaterThanOrEqual(0)
       expect(Math.round(box.bottom)).toBeLessThanOrEqual(viewport.height)
       expect(box.fits).toBe(true)
     }
-    measurements = boxes.map(({ top, width }) => ({ top, width }))
+    measurements = boxes.map(({ left, top, width }) => ({ left, top, width }))
   }).toPass(ready)
   return measurements
 }
@@ -155,6 +158,7 @@ test.describe.serial('返工交付', () => {
   let reviewUrl: string
   let original: Delivery
   let latest: Delivery
+  let originalMaxSessions: number | undefined
 
   type Delivery = { id: string; branch: string; directory: string; sha: string; session: string }
 
@@ -214,8 +218,10 @@ test.describe.serial('返工交付', () => {
   })
 
   test.afterAll(async () => {
-    await device?.context.close().catch(cleanupWarning('close browser context'))
     const clean = (args: string[]) => cli(args).catch(cleanupWarning(args.join(' ')))
+    if (originalMaxSessions !== undefined)
+      await clean(['flow', 'config', '--max-sessions', String(originalMaxSessions)])
+    await device?.context.close().catch(cleanupWarning('close browser context'))
     for (const todo of todoIds) {
       const ownRuns = await runs(todo).catch(cleanupWarning(`list runs for ${todo}`))
       for (const run of ownRuns ?? []) {
@@ -467,6 +473,17 @@ test.describe.serial('返工交付', () => {
   })
 
   test('g. 英文和中文的手机验收动作与清单流程行', async ({ browser }, testInfo) => {
+    const ordinaryTitle = `Ordinary write ${suffix}`
+    const ordinary = await cliJson<{ id: string }>(readState(), [
+      'todo',
+      'add',
+      ordinaryTitle,
+      '--project',
+      project,
+    ])
+    todoIds.push(ordinary.id)
+    await cli(['todo', 'run', ordinary.id, '--agent', 'mock'])
+
     await showReview()
     await openReviewDialog()
     // 工具审批让 mock 保持在运行中，直到完成测量。
@@ -481,6 +498,7 @@ test.describe.serial('返工交付', () => {
       'flow',
       'config',
     ])
+    originalMaxSessions = config.max_sessions
     const progressTitle = `Waiting for a slot ${suffix}`
     let progressRun: string | undefined
     try {
@@ -528,23 +546,45 @@ test.describe.serial('返工交付', () => {
             .filter({ hasText: nextTitle })
           await row.getByTestId('inbox-row-main').click()
           await expect(mobile.getByTestId('inbox-detail-rework-run')).toBeEnabled(ready)
-          const inbox = await checkGrid(mobile, [
-            'inbox-detail-rework',
-            'inbox-detail-rework-run',
-            'inbox-detail-open-changes',
-            'inbox-detail-approve',
-          ])
+          const inbox = await checkGrid(
+            mobile,
+            ['inbox-detail-rework', 'inbox-detail-rework-run'],
+            ['inbox-detail-open-changes', 'inbox-detail-approve'],
+          )
           await mobile.getByTestId('inbox-detail-review-page').click()
           await expect(mobile.getByTestId('review-rework-run')).toBeEnabled(ready)
           await expect(mobile.getByTestId('review-approve')).toHaveText(
             locale === 'en-US' ? 'Approve' : '通过',
           )
-          const review = await checkGrid(mobile, [
-            'review-rework',
-            'review-rework-run',
-            'review-drop',
-            'review-approve',
-          ])
+          const review = await checkGrid(
+            mobile,
+            ['review-rework', 'review-rework-run'],
+            ['review-drop', 'review-approve'],
+          )
+
+          await mobile.goto('/inbox')
+          await mobile
+            .getByTestId('inbox-section-review')
+            .getByTestId('inbox-row')
+            .filter({ hasText: ordinaryTitle })
+            .getByTestId('inbox-row-main')
+            .click()
+          await mobile.getByTestId('inbox-detail-review-page').click()
+          await expect(mobile.getByTestId('review-result')).toContainText('Mock reply', ready)
+          await expect(mobile.getByTestId('review-rework-run')).toHaveCount(0)
+          await expect(mobile.getByTestId('review-rework')).toHaveText(
+            locale === 'en-US' ? 'Needs more work…' : '再改改…',
+          )
+          const ordinaryReview = await checkGrid(
+            mobile,
+            ['review-rework'],
+            ['review-drop', 'review-approve'],
+          )
+          for (const [index, box] of ordinaryReview.slice(1).entries()) {
+            const flowBox = review[index + 2]!
+            expect(Math.abs(box.left - flowBox.left)).toBeLessThanOrEqual(1)
+            expect(Math.abs(box.width - flowBox.width)).toBeLessThanOrEqual(1)
+          }
 
           await mobile.goto('/todos')
           const flow = mobile
@@ -617,7 +657,16 @@ test.describe.serial('返工交付', () => {
           expect(inboxResume.parts.every((part) => part.fits)).toBe(true)
           await testInfo.attach(`phone-layout-${locale}`, {
             body: JSON.stringify(
-              { inbox, review, narrow, resume, waitingResume, inboxLine, inboxResume },
+              {
+                inbox,
+                review,
+                ordinaryReview,
+                narrow,
+                resume,
+                waitingResume,
+                inboxLine,
+                inboxResume,
+              },
               null,
               2,
             ),

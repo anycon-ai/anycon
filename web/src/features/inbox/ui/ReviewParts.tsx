@@ -125,7 +125,7 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
         }}
         data-testid="inbox-rework"
       >
-        {t(reworkRun.visible ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
+        {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
       </Button>
       {session ? (
         <Link to="/n/$node/s/$session" params={{ node: shortNodeId(item.nodeId, order), session: session.id }} search={{ view: 'changes' } as never} className={`inline-flex h-control-sm select-none items-center rounded-md border border-border-strong px-3 text-control-sm font-medium text-fg hover:bg-bg-hover ${small}`} data-testid="inbox-open-changes">
@@ -154,7 +154,7 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
   const reworkKey = useReviewUi((s) => s.reworkKey)
   const reworkRun = useReworkRun(item.todo, b)
   const wide = useIsWide()
-  const gridActions = !wide && reworkRun.visible
+  const gridActions = !wide
   const [text, setText, clearText] = useReworkDraft(item.nodeId, item.todo.id)
   const [sending, setSending] = useState(false)
   // 写了一半的话还在（切到别的条目再回来）时输入框也开着
@@ -191,13 +191,13 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
     }
   }
   const approveButton = (
-    <Button key="approve" variant="primary" disabled={!online || !canApprove(item.todo, b)} onClick={() => approve(item.todo)} data-testid="inbox-detail-approve">
+    <Button key="approve" className={gridActions && !session ? 'col-span-2' : undefined} variant="primary" disabled={!online || !canApprove(item.todo, b)} onClick={() => approve(item.todo)} data-testid="inbox-detail-approve">
       {t('todos.reviewPage.approve')}
     </Button>
   )
   const ask = (
-    <Button key="ask" disabled={!online || !session || session.archived === true || busy || resolving} onClick={() => useReviewUi.getState().open(open && text.trim() === '' ? null : item.key)} aria-expanded={open} data-testid="inbox-detail-rework">
-      {t(reworkRun.visible ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
+    <Button key="ask" className={gridActions && !reworkRun.source ? 'col-span-2' : undefined} disabled={!online || !session || session.archived === true || busy || resolving} onClick={() => useReviewUi.getState().open(open && text.trim() === '' ? null : item.key)} aria-expanded={open} data-testid="inbox-detail-rework">
+      {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
     </Button>
   )
   const rerun = (
@@ -209,12 +209,6 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
       <ExternalLink className="size-3.5" aria-hidden />
     </Link>
   ) : null
-  const unavailableChanges = (
-    <Button key="changes" variant="outline" className="gap-1 px-3 max-md:min-h-11" disabled data-testid="inbox-detail-open-changes">
-      {t('inbox.openChanges')}
-      <ExternalLink className="size-3.5" aria-hidden />
-    </Button>
-  )
   const reviewPage = (
     <Link key="reviewPage" to="/todos/$node/$todo/review" params={{ node, todo: item.todo.id }} className="inline-flex min-h-control items-center text-sm font-medium text-accent-text hover:underline max-md:min-h-11" data-testid="inbox-detail-review-page">
       {t('inbox.openReviewPage')}
@@ -281,7 +275,7 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
       {gridActions ? why : null}
       <ReworkRunHint blocked={reworkRun.blocked} />
       <div className={gridActions ? reviewActionGrid : 'flex flex-wrap items-center gap-2'}>
-        {gridActions ? [ask, rerun, changes ?? unavailableChanges, approveButton] : [approveButton, ask, rerun, changes, reviewPage]}
+        {gridActions ? [ask, rerun, changes, approveButton] : [approveButton, ask, rerun, changes, reviewPage]}
       </div>
       {gridActions ? reviewPage : null}
       {gridActions ? null : why}

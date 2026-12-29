@@ -64,7 +64,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const closed = item.state === 'done' || item.state === 'dropped'
   const reworkRun = useReworkRun(item, delivery)
   const wide = useIsWide()
-  const gridActions = !wide && reworkRun.visible
+  const gridActions = !wide
 
   // ---- 改动统计 ----
   const sessionId = session?.id
@@ -223,8 +223,8 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
     </Button>
   )
   const ask = (
-    <Button key="ask" disabled={!canRework} onClick={() => setReworking((r) => !r)} aria-expanded={reworking} data-testid="review-rework">
-      {t(reworkRun.visible ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
+    <Button key="ask" className={gridActions && !reworkRun.source ? 'col-span-2' : undefined} disabled={!canRework} onClick={() => setReworking((r) => !r)} aria-expanded={reworking} data-testid="review-rework">
+      {t(reworkRun.source ? 'todos.reviewPage.reworkInSession' : 'todos.reviewPage.rework')}
     </Button>
   )
   const rerun = (

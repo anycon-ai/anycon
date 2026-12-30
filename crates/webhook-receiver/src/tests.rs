@@ -812,8 +812,9 @@ async fn idle_loopback_connections_from_a_front_proxy_do_not_block_further_ones(
     for _ in 0..10 {
         idle.push(TcpStream::connect(f.receiver.raw).await.unwrap());
     }
-    // 被拒绝的连接会立即关闭，读到结束。被接受的连接仍在等 ClientHello。
-    for stream in idle.iter_mut().rev() {
+    // 被拒绝的连接会立即关闭，读到结束。被接受的连接仍在等 ClientHello。只查第 8 个之后的连接，
+    // 总等待时间要远小于 ClientHello 超时。
+    for stream in idle.iter_mut().skip(8) {
         let mut byte = [0];
         assert!(tokio::time::timeout(Duration::from_millis(200), stream.read(&mut byte)).await.is_err());
     }

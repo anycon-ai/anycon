@@ -1,8 +1,7 @@
 //! 公网 Webhook 登记和出站领取。hub 只处理路由元数据，节点直接连接用户同意的接收服务。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex as SyncMutex;
 use std::time::Duration;
@@ -94,8 +93,8 @@ pub(crate) struct Gateway {
     claimant: String,
     tickets: Mutex<BTreeMap<String, TicketSlot>>,
     failures: SyncMutex<HeadFailures>,
-    /// 时钟落后的告警发过之后，等有条目能正常打开再发下一次。
-    clock_warned: AtomicBool,
+    /// 发过时钟落后告警的入口。该入口有条目能正常打开后才会再发。
+    clock_warned: SyncMutex<BTreeSet<String>>,
 }
 
 /// 插件调用失败可能只是一时的。同一条目失败达到这个次数、并且跨过这段单调时间后才隔离。
@@ -233,7 +232,7 @@ impl Gateway {
             claimant: random_hex::<16>(),
             tickets: Mutex::new(BTreeMap::new()),
             failures: Default::default(),
-            clock_warned: AtomicBool::new(false),
+            clock_warned: Default::default(),
         })
     }
 
@@ -498,6 +497,7 @@ impl Gateway {
         loop {
             let routes = integrations.gateway_routes().await;
             self.failures.lock().unwrap().retain(&routes);
+            self.clock_warned.lock().unwrap().retain(|id| routes.iter().any(|route| &route.id == id));
             if !routes.is_empty() {
                 if let Ok(offer) = self.preview().await {
                     stream::iter(routes)
@@ -534,7 +534,7 @@ impl Gateway {
             }
             let operation = match open_delivery(route, &owner, offer, &path, &item, now_ms()) {
                 Ok((delivery, headers)) => {
-                    self.clock_warned.store(false, Ordering::Relaxed);
+                    self.clock_warned.lock().unwrap().remove(&route.id);
                     match integrations
                         .receive(
                             &delivery.path,
@@ -560,7 +560,7 @@ impl Gateway {
                 }
                 // 不确认也不隔离，时钟校准后再处理。接收服务按原到期时间保留它。
                 Err(OpenError::ClockBehind) => {
-                    if !self.clock_warned.swap(true, Ordering::Relaxed) {
+                    if self.clock_warned.lock().unwrap().insert(route.id.clone()) {
                         tracing::warn!("node clock is behind the webhook receiver; hosted deliveries stay queued");
                     }
                     return Ok(());

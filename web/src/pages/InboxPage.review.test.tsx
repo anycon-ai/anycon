@@ -304,6 +304,82 @@ describe('In progress lists the to-do items the agent is working on', () => {
   })
 })
 
+describe('the time an item was finished', () => {
+  const MIN = 60_000
+  const NOW = Date.UTC(2026, 0, 10, 12)
+  const ago = (minutes: number): number => NOW - minutes * MIN
+  const times = async (): Promise<void> => {
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('inbox-row-main'))
+    await flush()
+  }
+  const expectTime = (text: string): void => {
+    expect(screen.getByTestId('inbox-row-main')).toHaveTextContent(text)
+    expect(screen.getByTestId('inbox-detail-since')).toHaveTextContent(text)
+  }
+  const flowSupport = (): void => useNodes.setState({ byId: { [A]: nodeEntry({ id: A, name: 'alpha', info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_follow_up: true } }), conn: 'ready' }) } })
+  const detail = { run: flowRun({ status: 'done', finished_ms: ago(5) }), flow: builtinFlow(), has_more: false, execs: [flowExec({ status: 'ok', session_id: 's1' })] }
+  const finished = { seq: 3, ts_ms: ago(5), kind: 'flow_finished', run_id: 'r1', outcome: 'done', dispatches: 1 } as never
+
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW)
+    useSessions.setState({ list: { s1: { ...summary({ id: 's1', status: 'idle', worktree: worktree(), updated_at_ms: ago(20) }), node_id: A, cached_seq: 0 } as never }, pending: {}, open: {} })
+  })
+
+  it('is the latest result of an ordinary delivery, and the session’s last activity until that is read', async () => {
+    let release!: (v: unknown) => void
+    rpc.handlers['todo.history'] = () => new Promise((r) => (release = r))
+    await load(reviewItem('r1'))
+    await times()
+    expectTime('Ready 20 min. ago')
+    await act(async () => release({ events: [{ ...(result('Done.') as object), ts_ms: ago(3) }], has_more: false }))
+    await flush()
+    expectTime('Ready 3 min. ago')
+  })
+
+  it('is when the result of another node arrived', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [{ seq: 3, ts_ms: ago(4), kind: 'remote_result', node_id: 'b', session_id: 'there', text: 'Done there.' }], has_more: false })
+    await load(reviewItem('r1', { sessions: [] as never }))
+    await times()
+    expectTime('Ready 4 min. ago')
+  })
+
+  it('stays with the local result that is shown when another node’s result arrived later', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [{ seq: 3, ts_ms: ago(1), kind: 'remote_result', node_id: 'b', session_id: 'there', text: 'Done there.' }, { ...(result('Done here.') as object), ts_ms: ago(9) }], has_more: false })
+    await load(reviewItem('r1'))
+    await times()
+    expectTime('Ready 9 min. ago')
+  })
+
+  it.each([
+    ['a little ago', 0.5],
+    ['a little ahead by the node’s clock', -0.5],
+  ])('says “just now” for a time %s', async (_, minutes) => {
+    rpc.handlers['todo.history'] = () => ({ events: [{ ...(result('Done.') as object), ts_ms: ago(minutes) }], has_more: false })
+    await load(reviewItem('r1'))
+    await times()
+    expectTime('Ready just now')
+  })
+
+  it('is when the flow run ended', async () => {
+    flowSupport()
+    rpc.handlers['todo.history'] = () => ({ events: [finished], has_more: false })
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => detail
+    await load(reviewItem('r1', { runs: ['r1'] as never }))
+    await times()
+    expectTime('Ready 5 min. ago')
+  })
+
+  it('is the follow-up result recorded after the flow ended', async () => {
+    flowSupport()
+    rpc.handlers['todo.history'] = () => ({ events: [{ seq: 4, ts_ms: ago(2), kind: 'result', session_id: 's1', turn: 2, text: 'More.', truncated: false, run_id: 'r1' }, finished], has_more: false })
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => detail
+    await load(reviewItem('r1', { runs: ['r1'] as never }))
+    await times()
+    expectTime('Ready 2 min. ago')
+  })
+})
+
 describe('an item delivered by a flow run', () => {
   const finished = { seq: 3, ts_ms: 1000, kind: 'flow_finished', run_id: 'r1', outcome: 'done', dispatches: 2 } as never
   const detail = {
@@ -631,7 +707,10 @@ describe('In progress: an item whose flow run resumes by itself', () => {
       const full = el.querySelector('.sr-only')!.textContent!
       const time = formatShortDateTime(at, lang)
       const short = lang === 'en' ? `${reason} ${time}` : `${reason} · ${time} 自动恢复`
-      expect(shown.textContent).toMatch(new RegExp(`^${short} · upload-service · .+$`))
+      expect(shown).toHaveClass('max-md:max-h-[2lh]')
+      expect([...shown.querySelectorAll('[data-row-line-part]')].map((part) => part.textContent)).toEqual([
+        short, 'upload-service', expect.stringMatching(/.+/),
+      ])
       expect(shown).not.toHaveTextContent('1/74')
       expect(full).toContain(i18next.t('flows.autoResume', { time: formatDateTime(at, lang) }))
       expect(full).not.toContain(i18next.t('flows.dispatches', { used: 1, limit: 74 }))

@@ -1,5 +1,6 @@
 // 「返工」（spec/web.md § 17.3，daemon.md § 30.6「返工」）的纯逻辑：发给 agent 的那一段、长度限制、节点拒绝时的说法。
 import type { TFunction } from 'i18next'
+import type { AgentInfo, Flow, FlowRunGetResult } from '@/protocol'
 import { utf8Bytes } from '@/features/todos/validate'
 import { RpcCallError } from '@/transport/rpcClient'
 
@@ -50,4 +51,59 @@ export function reworkError(cause: unknown, t: TFunction): string | undefined {
   if (reason === 'run_active') return t('flows.rework.error.runActive')
   if (reason === 'too_many_runs') return t('flows.rework.error.tooManyRuns')
   return undefined
+}
+
+/** 返工时一个角色预填什么。 */
+export interface RolePrefill {
+  /** 上一次用的 agent；这会儿不可用时没有（角色照普通开始的缺省选）。 */
+  agent?: string
+  /** 沿用的上一次的模型；没有时（那次没记、现在不提供、agent 不可用）和普通开始一样选。 */
+  model?: string
+  /** 上一次用、这会儿不可用的 agent。 */
+  missingAgent?: string
+  /** 上一次用、这个 agent 现在不提供的模型。 */
+  missingModel?: string
+}
+
+export interface ReworkPrefill {
+  /** 只有定义没改过、上一次运行里有的角色。 */
+  roles: Record<string, RolePrefill>
+  maxDispatches?: number
+  /** 角色上面那一行说哪一句：全部 / 只有各角色 / 只有派发上限 / 只填了一部分；什么都没填时没有。 */
+  notice?: 'all' | 'roles' | 'limit' | 'some'
+}
+
+/** agent 现在能不能用这个模型。 */
+export const offersModel = (agent: AgentInfo, model: string): boolean => agent.allow_custom_model === true || (agent.models ?? []).some((m) => m.id === model)
+
+const same = (a: string | null | undefined, b: string | null | undefined): boolean => (a ?? null) === (b ?? null)
+
+/**
+ * 返工对话框按上一次运行预填的值（spec/web.md § 17.3）。只在对话框里选的还是那个流程时有；流程在那次运行之后改过的地方以现在的定义为准
+ * （和运行里存的定义快照比：角色的 `agent`、`model`、`differ_from`，以及派发上限）。`ready` 是这会儿可用的 agent。
+ */
+export function reworkPrefill(detail: Pick<FlowRunGetResult, 'run' | 'flow'>, flow: Flow, flowId: string, ready: readonly AgentInfo[]): ReworkPrefill | undefined {
+  const { run, flow: snapshot } = detail
+  if (flowId !== run.flow_id) return undefined
+  const roles: Record<string, RolePrefill> = {}
+  for (const [name, role] of Object.entries(flow.roles)) {
+    const before = snapshot.roles[name]
+    const used = run.roles[name]
+    if (!before || !used || !same(role.agent, before.agent) || !same(role.model, before.model) || !same(role.differ_from, before.differ_from)) continue
+    const agent = ready.find((a) => a.id === used.agent)
+    if (!agent) {
+      roles[name] = { missingAgent: used.agent }
+      continue
+    }
+    const model = used.model
+    if (!model) roles[name] = { agent: agent.id }
+    else roles[name] = offersModel(agent, model) ? { agent: agent.id, model } : { agent: agent.id, missingModel: model }
+  }
+  const bound = flow.bounds?.max_dispatches
+  const maxDispatches = bound !== undefined && bound === snapshot.bounds?.max_dispatches ? run.limits.max_dispatches : undefined
+  const names = Object.keys(flow.roles)
+  const whole = names.length > 0 && names.every((name) => roles[name]?.agent !== undefined && roles[name]?.missingModel === undefined)
+  const any = names.some((name) => roles[name]?.agent !== undefined)
+  const notice = whole ? (maxDispatches !== undefined ? 'all' : 'roles') : any ? 'some' : maxDispatches !== undefined ? 'limit' : undefined
+  return { roles, maxDispatches, notice }
 }

@@ -437,7 +437,7 @@ export function DispatchDialog({ item, open, onOpenChange, initialFlow: wantedFl
             busy={busy}
             setBusy={setBusy}
             onClose={() => onOpenChange(false)}
-            rework={{ params: reworkParams, submit: rework.submit, errorText: (cause) => reworkError(cause, t) }}
+            rework={{ detail: rework.detail, params: reworkParams, submit: rework.submit, errorText: (cause) => reworkError(cause, t) }}
           />
         )}
       </>,

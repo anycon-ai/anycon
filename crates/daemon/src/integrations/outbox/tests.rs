@@ -238,3 +238,46 @@ async fn flow_waiting_delivery_requires_the_deciding_run_to_still_need_attention
         assert_eq!(delivery.attempts, u32::from(sent), "{status:?}");
     }
 }
+
+#[tokio::test]
+async fn a_plugin_that_exited_while_idle_is_restarted_for_the_next_message() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let first = i.send(manual(&conn.id, "exit after sending")).await.unwrap();
+    i.run_delivery(job(&i, &first.id).await).await.unwrap();
+    assert_eq!(job(&i, &first.id).await.public().state, IntegrationDeliveryState::Sent);
+    let slot = i.slot(&conn.id);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !slot.lock().await.as_mut().unwrap().1.exited() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let second = i.send(manual(&conn.id, "after restart")).await.unwrap();
+    i.run_delivery(job(&i, &second.id).await).await.unwrap();
+    let delivery = job(&i, &second.id).await.public();
+    assert_eq!(delivery.state, IntegrationDeliveryState::Sent);
+    assert_eq!(delivery.attempts, 1);
+}
+
+#[tokio::test]
+async fn a_request_that_could_not_be_written_is_retried() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    // 这个插件答完第一条就关掉标准输入但不退出，下一条请求写不进去。
+    let first = i.send(manual(&conn.id, "close input after sending")).await.unwrap();
+    i.run_delivery(job(&i, &first.id).await).await.unwrap();
+    let second = i.send(manual(&conn.id, "still to be sent")).await.unwrap();
+    i.run_delivery(job(&i, &second.id).await).await.unwrap();
+    let queued = job(&i, &second.id).await;
+    assert_eq!(queued.public().state, IntegrationDeliveryState::Queued);
+    assert_eq!(queued.attempts, 1);
+    assert_eq!(queued.text.as_deref(), Some("still to be sent"));
+
+    i.run_delivery(queued).await.unwrap();
+    let sent = job(&i, &second.id).await.public();
+    assert_eq!(sent.state, IntegrationDeliveryState::Sent);
+    assert_eq!(sent.attempts, 2);
+}

@@ -61,7 +61,7 @@ label = { zh = "房间 ID", en = "Room ID" }
 {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"plugin_id":"example-chat"}}
 ```
 
-握手成功后才传递连接设置和凭据。插件应能随时退出或重启，不能依赖正常关闭时再保存游标。参考[官方程序入口](../../crates/integration-platforms/src/main.rs)和[宿主进程管理](../../crates/daemon/src/integrations/plugin.rs)。
+握手成功后才传递连接设置和凭据。插件应能随时退出或重启，不能依赖正常关闭时再保存游标。宿主复用进程前先确认它仍在运行，已经退出就启动新进程。参考[官方程序入口](../../crates/integration-platforms/src/main.rs)和[宿主进程管理](../../crates/daemon/src/integrations/plugin.rs)。
 
 ## 4. 什么时候算收到
 
@@ -107,7 +107,7 @@ label = { zh = "房间 ID", en = "Room ID" }
 - 发送先入库。每个目标连接顺序发送，连接间可并行。重复规则按同一事件和同一目标合并，来源别名不一致时省略别名。重新提交同一次人工操作应使用相同的 `request_id`。发送前复查连接、授权版本、到期时间和关联对象。
 - `sent` 表示平台已接受，可附 `external_id`。`failed` 表示确定失败。`unauthorized` 表示平台拒绝发信凭据。宿主将该连接的 [`outbound_paused`](../../crates/daemon/migrations/0041_integration_outbound_pause.sql) 持久化，取消剩余待发任务，拒绝新的发送和回复，保留入站处理及暂存领取。恢复授权后由节点主人显式恢复发送。
 - `retry` 仅用于确定未发送成功且可以安全重试的情况，可附 `retry_after_ms`。宿主按平台要求和指数退避调度，最多尝试 5 次。等待时间超出任务有效期时直接失败。
-- `uncertain` 表示可能已经发出。请求发出后失联、超时或重启时发现上次仍在发送，都不能盲目重发。跨平台交付不保证恰好一次。
+- `uncertain` 表示可能已经发出。请求发出后失联、超时或重启时发现上次仍在发送，都不能盲目重发。只有请求本身没能完整写给插件（不含结尾换行）时可以确定没有发出，按 `retry` 处理；写换行及之后的任何失败和任何超时都记为 `uncertain`。跨平台交付不保证恰好一次。
 - 节点通知复用 [Notifier](../../crates/daemon/src/notify.rs) 的判定，先交给有界的内部队列，再异步落库。队列溢出或落库前进程退出可能漏掉这类提醒。不会为了发消息阻塞正常会话或依赖某一台配对设备。
 
 ### 5.3 托管暂存与清理

@@ -83,6 +83,14 @@ while IFS= read -r line; do
             esac ;;
         *delivery.send*)
             case "$line" in
+                *"exit after sending"*)
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"status":"sent"}}\n' "$n"
+                    exit 0 ;;
+                *"close input after sending"*)
+                    exec 0<&-
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"status":"sent"}}\n' "$n"
+                    sleep 30
+                    exit 0 ;;
                 *"outbound-fixture-secret"*|*"inbound-fixture-secret"*|*"external original"*) exit 4 ;;
                 *"rate limited"*) result='{"status":"retry","retry_after_ms":25000}' ;;
                 *"delivery uncertain"*) result='{"status":"uncertain"}' ;;

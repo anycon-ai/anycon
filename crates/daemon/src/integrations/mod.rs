@@ -59,6 +59,9 @@ enum Error {
     Busy,
     #[error("platform plugin could not complete the request")]
     Plugin,
+    /// 请求没有完整写给插件进程，插件不可能执行过它。
+    #[error("platform plugin could not complete the request")]
+    NotSent,
     #[error("public webhook gateway is unavailable")]
     Gateway,
     #[error("integration storage is unavailable")]
@@ -77,7 +80,7 @@ impl From<Error> for RpcError {
             Error::Invalid(_) | Error::TooLarge => ErrorCode::Invalid,
             Error::NotFound => ErrorCode::NotFound,
             Error::Forbidden => ErrorCode::Forbidden,
-            Error::Plugin | Error::Busy | Error::Gateway => ErrorCode::Busy,
+            Error::Plugin | Error::NotSent | Error::Busy | Error::Gateway => ErrorCode::Busy,
             _ => ErrorCode::Internal,
         };
         RpcError::new(code, value.to_string())
@@ -672,8 +675,9 @@ impl Integrations {
         conn: &Connection,
         slot: &mut Option<(String, plugin::Process)>,
     ) -> Result<plugin::Process> {
-        if let Some((revision, process)) = slot.take() {
-            if revision == conn.revision {
+        if let Some((revision, mut process)) = slot.take() {
+            // 插件可以随时退出，缓存的进程已经退出时换一个新的。
+            if revision == conn.revision && !process.exited() {
                 return Ok(process);
             }
         }

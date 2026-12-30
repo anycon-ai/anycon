@@ -173,7 +173,7 @@ fn validate(m: &IntegrationPluginManifest) -> Result<()> {
 
 pub(super) struct Process {
     tree: proctree::Tree,
-    _child: Child,
+    child: Child,
     _work: tempfile::TempDir,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -226,7 +226,7 @@ impl Process {
         let tree = proctree::Tree::attach(&child);
         let input = child.stdin.take().ok_or(Error::Plugin)?;
         let output = BufReader::new(child.stdout.take().ok_or(Error::Plugin)?);
-        let mut proc = Self { tree, _child: child, _work: work, input, output, id: 0 };
+        let mut proc = Self { tree, child, _work: work, input, output, id: 0 };
         let initialize =
             IntegrationPluginInitialize { protocol: INTEGRATION_PLUGIN_PROTOCOL, plugin_id: manifest.id.clone() };
         let negotiated: IntegrationPluginInitialize =
@@ -235,6 +235,11 @@ impl Process {
             return Err(Error::Plugin);
         }
         Ok(proc)
+    }
+
+    /// 进程是否已经退出；查不到状态时也按退出处理。
+    pub(super) fn exited(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
     }
 
     pub(super) async fn call<P: Serialize, T: DeserializeOwned>(
@@ -250,7 +255,9 @@ impl Process {
             return Err(Error::TooLarge);
         }
         tokio::time::timeout(limit, async {
-            self.input.write_all(&request).await?;
+            // 只有这一步失败能确定插件没有拿到完整请求（JSON 不完整，无从执行），返回 `NotSent`。
+            // 之后的任何失败和超时，请求都可能已经被处理。
+            self.input.write_all(&request).await.map_err(|_| Error::NotSent)?;
             self.input.write_all(b"\n").await?;
             self.input.flush().await?;
             let mut reply = Vec::new();

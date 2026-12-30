@@ -356,6 +356,7 @@ impl Integrations {
             Ok(IntegrationPluginSendResult::Retry { retry_after_ms }) => {
                 self.retry(&job, retry_after_ms.unwrap_or(0), true).await
             }
+            Err(Error::NotSent) => self.retry(&job, 0, true).await,
             Ok(IntegrationPluginSendResult::Uncertain) | Err(_) => self.finish(&job, "uncertain").await,
         }
     }

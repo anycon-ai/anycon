@@ -200,6 +200,19 @@ cargo build --release -p anycon-hub -p anycon-webhook-receiver
 
 1. 为 `inbox.hooks.example.net` 配置 HTTPS 证书。对应反代保留原始 Host、Authorization 和验证头，在本机转发至 `127.0.0.1:8960`。开放 `/v1/` 的控制接口，并支持 `/v1/passthrough/` 的 WebSocket 升级。托管还要转发 `POST /hooks/v1/` 下的回调。禁止改写载荷、重定向、自动重放 POST 或缓存响应。
 2. hub 会永久保留透传主机名摘要及原账号与节点组合的摘要，账号删除后也不会将该主机名转给其他节点。新设备要分配新名字。为透传主机名配置 DNS 并将公网 TCP 443 的相应 SNI 流量原样转发到 `127.0.0.1:8961`，TLS 在节点终止。此端口不能接收已解开的 HTTP 或附加的 PROXY 协议头。可以使用独立 IP，也可以用支持 [SNI 分流](https://nginx.org/en/docs/stream/ngx_stream_ssl_preread_module.html)的四层入口。限定可信租户，配置连接数、速率和超时限制。
+
+   按来源限制连接数只能在这个前置代理上做。经代理到达接收服务的连接都来自回环地址，接收服务不对回环地址按来源限数，只保留全部透传连接合计 128 条的上限。代理不设限时，单个来源就能占满这个额度，挡住所有节点。以 nginx 为例：
+
+   ```nginx
+   stream {
+       limit_conn_zone $binary_remote_addr zone=passthrough:10m;
+       server {
+           listen 443;
+           limit_conn passthrough 8;
+           proxy_pass 127.0.0.1:8961;
+       }
+   }
+   ```
 3. 关闭敏感请求的访问日志、完整路径、请求头、请求体采集和明文落盘缓冲，检查前置代理和监控的配置。让节点、接收服务和 hub 的时钟保持同步。不要把暂存库做成长周期备份。数据库删除可能在日志、快照或介质上留下残余。
 4. 在运维环境检查 `GET /v1/offer` 和 `GET /v1/passthrough`，只检查已启用的方式。核对运营者、地址和托管的限制。以专用测试连接走完平台验证、停机收件、再次上线和停用的流程。hub 不可达、账号停用或接收服务无法确认授权时，公网接收可能失败。
 

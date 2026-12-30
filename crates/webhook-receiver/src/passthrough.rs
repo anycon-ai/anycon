@@ -36,7 +36,7 @@ struct Socket {
     io: TcpStream,
     initial: Vec<u8>,
     _global: tokio::sync::OwnedSemaphorePermit,
-    _address: CountPermit<IpAddr>,
+    _address: Option<CountPermit<IpAddr>>,
 }
 
 struct Slot {
@@ -239,7 +239,13 @@ pub(crate) async fn serve(app: Arc<App>, listener: TcpListener) {
         };
         let Some(ingress) = &app.passthrough else { return };
         let Ok(global) = Arc::clone(&ingress.connections).try_acquire_owned() else { continue };
-        let Some(address) = ingress.per_address.enter(peer.ip(), 8) else { continue };
+        let address = match address_key(peer.ip()) {
+            Some(key) => match ingress.per_address.enter(key, 8) {
+                Some(permit) => Some(permit),
+                None => continue,
+            },
+            None => None,
+        };
         let app = Arc::clone(&app);
         tokio::spawn(async move {
             let Ok(Some((hostname, initial))) = tokio::time::timeout(CLIENT_HELLO_TIMEOUT, server_name(&mut io)).await
@@ -251,6 +257,13 @@ pub(crate) async fn serve(app: Arc<App>, listener: TcpListener) {
             }
         });
     }
+}
+
+/// 返回按来源限数时用的地址。回环来的连接返回 `None`：前置四层代理不附加 PROXY 头，
+/// 经它转发的所有连接都是同一个回环地址，这时只有全局上限有效，按来源限制由代理负责。
+fn address_key(peer: IpAddr) -> Option<IpAddr> {
+    let peer = peer.to_canonical();
+    (!peer.is_loopback()).then_some(peer)
 }
 
 async fn server_name(io: &mut TcpStream) -> Option<(String, Vec<u8>)> {
@@ -301,5 +314,20 @@ async fn relay(mut socket: Socket, mut ws: WebSocket) -> Option<()> {
                 _ => return None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_direct_peers_are_limited_per_address() {
+        for loopback in ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(address_key(loopback.parse().unwrap()), None, "{loopback}");
+        }
+        let public: IpAddr = "203.0.113.7".parse().unwrap();
+        assert_eq!(address_key(public), Some(public));
+        assert_eq!(address_key("::ffff:203.0.113.7".parse().unwrap()), Some(public));
     }
 }

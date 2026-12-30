@@ -804,3 +804,18 @@ async fn run_test_tls_uplink(
     };
     tokio::join!(node, pump);
 }
+
+#[tokio::test]
+async fn idle_loopback_connections_from_a_front_proxy_do_not_block_further_ones() {
+    let f = Fixture::setup().await;
+    let mut idle = Vec::new();
+    for _ in 0..10 {
+        idle.push(TcpStream::connect(f.receiver.raw).await.unwrap());
+    }
+    // 被拒绝的连接会立即关闭，读到结束。被接受的连接仍在等 ClientHello。
+    for stream in idle.iter_mut().rev() {
+        let mut byte = [0];
+        assert!(tokio::time::timeout(Duration::from_millis(200), stream.read(&mut byte)).await.is_err());
+    }
+    f.hub.shutdown().await;
+}

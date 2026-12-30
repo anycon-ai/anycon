@@ -165,6 +165,13 @@ where
         match response.status {
             StatusCode::TOO_MANY_REQUESTS => Err(retry_after(retry_seconds)),
             StatusCode::FORBIDDEN if retry_seconds.is_some() => Err(retry_after(retry_seconds)),
+            // GitHub 的发评论请求遇到锁定的 Issue 或归档仓库也返回 403，只让这一条失败。
+            StatusCode::FORBIDDEN if host == "api.github.com" && side_effect => {
+                let secondary = response.data["message"]
+                    .as_str()
+                    .is_some_and(|message| message.to_ascii_lowercase().contains("secondary rate limit"));
+                Err(if secondary { retry_after(Some(60)) } else { Outcome::Failed })
+            }
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Outcome::Unauthorized),
             // 飞书在 HTTP 400 返回应用权限、目标范围以及限流等具体错误。
             StatusCode::BAD_REQUEST
@@ -370,5 +377,21 @@ mod tests {
             assert!(api.execute("synthetic", post(address), true).await.is_ok());
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn github_forbidden_pauses_only_when_the_credentials_are_refused() {
+        let reply = |status, message: &str| FakeResponse::json(status, json!({ "message": message }));
+        let (api, _) = Api::with_fake([
+            reply(StatusCode::FORBIDDEN, "Unable to create comment because issue is locked."),
+            reply(StatusCode::FORBIDDEN, "You have exceeded a Secondary Rate Limit."),
+            reply(StatusCode::UNAUTHORIZED, "Bad credentials"),
+            reply(StatusCode::FORBIDDEN, "Resource not accessible by integration"),
+        ]);
+        let send = |side_effect| api.request("api.github.com", "/synthetic", None, Some(json!({})), side_effect);
+        assert!(matches!(send(true).await, Err(Outcome::Failed)));
+        assert!(matches!(send(true).await, Err(Outcome::Retry { retry_after_ms: Some(60_000) })));
+        assert!(matches!(send(true).await, Err(Outcome::Unauthorized)));
+        assert!(matches!(send(false).await, Err(Outcome::Unauthorized)));
     }
 }

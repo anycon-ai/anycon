@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::Connector;
 
-use super::{origin, Gateway, GatewayError, GatewayRoute, HookError, Integrations, PassthroughConfig, Result};
+use super::{origin, Gateway, GatewayError, GatewayRoute, Integrations, PassthroughConfig, Result};
 use crate::hub::WsStream;
 use crate::util::now_ms;
 
@@ -237,12 +237,6 @@ async fn webhook_inner(
     let body =
         Limited::new(body, MAX_BODY_BYTES).collect().await.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?.to_bytes();
     let received =
-        integrations.receive_passthrough(path, &parts.headers, &body, now_ms()).await.map_err(|err| match err {
-            HookError::Authentication => StatusCode::UNAUTHORIZED,
-            HookError::NotFound => StatusCode::NOT_FOUND,
-            HookError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            HookError::Unsupported => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            HookError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        })?;
+        integrations.receive_passthrough(path, &parts.headers, &body, now_ms()).await.map_err(|err| err.status())?;
     Ok(received.challenge)
 }

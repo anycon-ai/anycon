@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex as SyncMutex;
 use std::time::Duration;
 
 use anycon_protocol::webhook::{
@@ -92,8 +93,44 @@ pub(crate) struct Gateway {
     passthrough: Option<PassthroughConfig>,
     claimant: String,
     tickets: Mutex<BTreeMap<String, TicketSlot>>,
+    failures: SyncMutex<HeadFailures>,
     /// 时钟落后的告警发过之后，等有条目能正常打开再发下一次。
     clock_warned: AtomicBool,
+}
+
+/// 插件调用失败可能只是一时的。同一条目失败达到这个次数、并且跨过这段单调时间后才隔离。
+const CALL_FAILURES_MIN: u32 = 5;
+const CALL_FAILURE_SPAN: Duration = Duration::from_secs(10 * 60);
+
+/// 接收服务只交付队首，所以每个入口记一条。只存在内存里。
+#[derive(Default)]
+struct HeadFailures(BTreeMap<String, HeadFailure>);
+
+struct HeadFailure {
+    delivery: String,
+    count: u32,
+    first: Instant,
+}
+
+impl HeadFailures {
+    /// 记一次调用失败，返回这个条目是否应当隔离。队首换了就重新计数。
+    fn record(&mut self, route: &str, delivery: &str, now: Instant) -> bool {
+        let fresh = || HeadFailure { delivery: delivery.to_owned(), count: 0, first: now };
+        let head = self.0.entry(route.to_owned()).or_insert_with(fresh);
+        if head.delivery != delivery {
+            *head = fresh();
+        }
+        head.count = head.count.saturating_add(1);
+        head.count >= CALL_FAILURES_MIN && now.duration_since(head.first) >= CALL_FAILURE_SPAN
+    }
+
+    fn clear(&mut self, route: &str) {
+        self.0.remove(route);
+    }
+
+    fn retain(&mut self, routes: &[GatewayRoute]) {
+        self.0.retain(|id, _| routes.iter().any(|route| &route.id == id));
+    }
 }
 
 type TicketSlot = Arc<Mutex<Option<CachedTicket>>>;
@@ -174,6 +211,7 @@ impl Gateway {
             passthrough: config.passthrough,
             claimant: random_hex::<16>(),
             tickets: Mutex::new(BTreeMap::new()),
+            failures: Default::default(),
             clock_warned: AtomicBool::new(false),
         })
     }
@@ -443,6 +481,7 @@ impl Gateway {
     async fn poll_hosted(&self, integrations: Arc<Integrations>) {
         loop {
             let routes = integrations.gateway_routes().await;
+            self.failures.lock().unwrap().retain(&routes);
             if !routes.is_empty() {
                 if let Ok(offer) = self.preview().await {
                     stream::iter(routes)
@@ -470,6 +509,7 @@ impl Gateway {
                 .receiver(route, Method::POST, "/next", Some(&claim), MAX_BODY_BYTES + 2 * MAX_HEADER_BYTES + 4096)
                 .await?;
             if bytes.is_empty() {
+                self.failures.lock().unwrap().clear(&route.id);
                 return Ok(());
             }
             let item: ClaimedDelivery = rmp_serde::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)?;
@@ -489,8 +529,16 @@ impl Gateway {
                         )
                         .await
                     {
-                        Ok(response) if response.challenge.is_none() => "ack",
+                        Ok(response) if response.challenge.is_none() => {
+                            self.failures.lock().unwrap().clear(&route.id);
+                            "ack"
+                        }
                         Err(HookError::Unavailable) => return Err(GatewayError::Unavailable),
+                        Err(HookError::PluginFailed)
+                            if !self.failures.lock().unwrap().record(&route.id, &item.delivery.id, Instant::now()) =>
+                        {
+                            return Err(GatewayError::Unavailable)
+                        }
                         _ => "quarantine",
                     }
                 }
@@ -515,6 +563,7 @@ impl Gateway {
                 0,
             )
             .await?;
+            self.failures.lock().unwrap().clear(&route.id);
         }
         Ok(())
     }
@@ -814,5 +863,188 @@ mod tests {
         assert!(open_delivery(&route, &wrong, &offer, &path, &item, expires - 1).is_err());
         item.delivery.expires_at_ms += 1;
         assert!(open_delivery(&route, &owner, &offer, &path, &item, expires - 1).is_err());
+    }
+
+    #[test]
+    fn a_failing_head_is_quarantined_only_after_enough_attempts_over_enough_time() {
+        let mut failures = HeadFailures::default();
+        let start = Instant::now();
+        let late = start + CALL_FAILURE_SPAN;
+        // 次数够了但时间不够。
+        for _ in 0..50 {
+            assert!(!failures.record("route", "head", start));
+        }
+        assert!(failures.record("route", "head", late));
+        // 队首换了重新计数。时间够了但次数不够。
+        assert!(!failures.record("route", "next", start));
+        for _ in 0..3 {
+            assert!(!failures.record("route", "next", late));
+        }
+        assert!(failures.record("route", "next", late));
+        failures.clear("route");
+        assert!(!failures.record("route", "next", late));
+        failures.retain(&[]);
+        assert!(failures.0.is_empty());
+    }
+
+    /// 只交付队首的接收服务。回执按到达顺序记录。
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct FakeReceiver {
+        queue: std::collections::VecDeque<ClaimedDelivery>,
+        receipts: Vec<(String, String)>,
+    }
+
+    #[cfg(unix)]
+    async fn fake_receiver(state: Arc<SyncMutex<FakeReceiver>>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let state = Arc::clone(&state);
+                let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let mut state = state.lock().unwrap();
+                    let parts: Vec<_> = req.uri().path().split('/').collect();
+                    let body = match parts.as_slice() {
+                        [.., "next"] => {
+                            state.queue.front().map(|item| rmp_serde::to_vec_named(item).unwrap()).unwrap_or_default()
+                        }
+                        [.., "deliveries", id, operation] => {
+                            state.receipts.push(((*id).to_owned(), (*operation).to_owned()));
+                            state.queue.pop_front();
+                            Vec::new()
+                        }
+                        _ => Vec::new(),
+                    };
+                    async move { Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(Bytes::from(body)))) }
+                });
+                tokio::spawn(
+                    hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), service),
+                );
+            }
+        });
+        url
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_bad_head_does_not_block_later_hosted_deliveries() {
+        use crate::integrations::tests::{fixture_connection, fixture_headers, fixture_host_with_gateway};
+
+        let temp = tempfile::tempdir().unwrap();
+        let service = random_hex::<32>();
+        let mut config = anycon_hub::Config::new("https://hub.example.test", temp.path().join("hub")).unwrap();
+        config.listen = "127.0.0.1:0".parse().unwrap();
+        config.webhook_service_token = Some(service);
+        let hub = anycon_hub::run(config).await.unwrap();
+        let account = hub.state.admin.as_ref().unwrap().account_id.clone();
+        let (node, token) = (random_hex::<16>(), random_hex::<32>());
+        hub.store()
+            .create_device(
+                anycon_hub::store::NewDevice {
+                    id: node.clone(),
+                    account_id: account.clone(),
+                    kind: anycon_protocol::DeviceKind::Daemon,
+                    name: "Test node".into(),
+                    platform: "test".into(),
+                    origin: None,
+                    token_hash: anycon_hub::util::hash_token(&token),
+                },
+                now_ms(),
+            )
+            .await
+            .unwrap();
+
+        let receiver = Arc::new(SyncMutex::new(FakeReceiver::default()));
+        let receiver_url = fake_receiver(Arc::clone(&receiver)).await;
+        let mut gateway_slot = None;
+        let (_dir, integrations) = fixture_host_with_gateway(|path| {
+            std::fs::write(path.join("device-token"), &token).unwrap();
+            std::fs::write(path.join("device-id"), &node).unwrap();
+            let make = || {
+                let config = GatewayConfig { receiver_url: receiver_url.clone(), passthrough: None };
+                Gateway::new(config, &hub.base_url(), path.join("device-token")).unwrap()
+            };
+            gateway_slot = Some(make());
+            make()
+        })
+        .await;
+        let gateway = gateway_slot.unwrap();
+        let route = gateway.new_route("Example Receiver");
+        gateway.register(&route, RouteMode::Hosted, None).await.unwrap();
+
+        let connection = integrations.put_connection(fixture_connection("room-X")).await.unwrap();
+        let path = integrations.connection(&connection.id).await.unwrap().path;
+        let authorization = integrations.authorization(Some(&connection.id)).await.unwrap();
+        sqlx::query("UPDATE integration_connections SET mode='hosted' WHERE id=?")
+            .bind(&connection.id)
+            .execute(integrations.store.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO integration_routes(connection_id,route_id) VALUES(?,?)")
+            .bind(&connection.id)
+            .bind(&route.id)
+            .execute(integrations.store.pool())
+            .await
+            .unwrap();
+
+        // 两种失败分别走到各自的错误和状态码。
+        let mut headers = fixture_headers();
+        for (marker, status) in [
+            ("synthetic-undeclared", StatusCode::UNPROCESSABLE_ENTITY),
+            ("synthetic-crash", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            headers.insert("x-test-token", HeaderValue::from_static(marker));
+            let error = integrations.receive(&path, &headers, b"{}", now_ms(), Some(&authorization)).await.unwrap_err();
+            assert_eq!(error.status(), status);
+            assert_eq!(matches!(error, HookError::PluginFailed), marker == "synthetic-crash");
+        }
+        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM integration_seen")
+            .fetch_one(integrations.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+
+        let owner = gateway.owner(&route, RouteMode::Hosted).await.unwrap();
+        let offer = offer_for(&receiver_url);
+        let item = |marker: &str| {
+            let mut item = seal(&route, &owner, &path, &authorization, now_ms(), "application/json");
+            let secret = crypto_box::SecretKey::from(route.decryption_key);
+            let clear = secret.unseal(&item.delivery.ciphertext.0).unwrap();
+            let mut delivery: HostedDelivery = rmp_serde::from_slice(&clear).unwrap();
+            delivery.headers.push(("x-test-token".into(), ByteString(marker.as_bytes().to_vec())));
+            let clear = rmp_serde::to_vec_named(&delivery).unwrap();
+            item.delivery.ciphertext = ByteString(secret.public_key().seal(&mut OsRng, &clear).unwrap());
+            item
+        };
+        let receipts = || std::mem::take(&mut receiver.lock().unwrap().receipts);
+        let queue = |items: Vec<ClaimedDelivery>| {
+            let ids: Vec<_> = items.iter().map(|item| item.delivery.id.clone()).collect();
+            receiver.lock().unwrap().queue.extend(items);
+            ids
+        };
+
+        let ids = queue(vec![item("synthetic-undeclared"), item("synthetic")]);
+        gateway.poll_route(&route, &offer, &integrations).await.unwrap();
+        assert_eq!(receipts(), [(ids[0].clone(), "quarantine".into()), (ids[1].clone(), "ack".into())]);
+
+        // 插件调用失败先留在队首。
+        let ids = queue(vec![item("synthetic-crash"), item("synthetic-secondary")]);
+        assert!(gateway.poll_route(&route, &offer, &integrations).await.is_err());
+        assert!(receipts().is_empty());
+        // 补上此前跨过时限的失败，下一次轮询达到阈值。
+        let earlier = Instant::now() - CALL_FAILURE_SPAN;
+        {
+            let mut failures = gateway.failures.lock().unwrap();
+            failures.clear(&route.id);
+            for _ in 1..CALL_FAILURES_MIN {
+                assert!(!failures.record(&route.id, &ids[0], earlier));
+            }
+        }
+        gateway.poll_route(&route, &offer, &integrations).await.unwrap();
+        assert_eq!(receipts(), [(ids[0].clone(), "quarantine".into()), (ids[1].clone(), "ack".into())]);
+        hub.shutdown().await;
     }
 }

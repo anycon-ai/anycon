@@ -69,6 +69,8 @@ while IFS= read -r line; do
         *webhook.handle*)
             case "$line" in
                 *not-in-forwarded-request*) exit 3 ;;
+                *x-test-token*synthetic-crash*) exit 6 ;;
+                *x-test-token*synthetic-undeclared*) result='{"kind":"events","events":[{"id":"delivery-3","name":"message.unknown","kind":"message","fields":{}}]}' ;;
                 *x-test-token*synthetic-ignore*) result='{"kind":"ignore"}' ;;
                 *x-test-token*synthetic-secondary*) result='{"kind":"events","events":[{"id":"delivery-2","name":"message.command","kind":"message","fields":{"room_id":"room-X"},"business_key":"message-2","sender":"sender-A","text":"external second","reply_ref":"room-X/message-2"}]}' ;;
                 *x-test-token*synthetic*) result='{"kind":"events","events":[{"id":"delivery-1","name":"message.command","kind":"message","fields":{"room_id":"room-X"},"business_key":"message-1","sender":"sender-A","text":"external original","reply_ref":"room-X/message-1"}]}' ;;

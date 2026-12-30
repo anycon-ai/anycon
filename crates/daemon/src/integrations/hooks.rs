@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,16 +39,21 @@ pub(crate) enum HookError {
     TooLarge,
     Unsupported,
     Unavailable,
+    /// 插件交回的事件没有通过校验，重试结果不变。
+    InvalidEvent,
+    /// `webhook.handle` 调用失败（崩溃、超时、回复格式错误），可能只是一时的。
+    PluginFailed,
 }
 
 impl HookError {
-    fn status(&self) -> StatusCode {
+    pub(super) fn status(&self) -> StatusCode {
         match self {
             Self::Authentication => StatusCode::UNAUTHORIZED,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Unsupported => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unavailable | Self::PluginFailed => StatusCode::SERVICE_UNAVAILABLE,
+            Self::InvalidEvent => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 }
@@ -97,6 +103,8 @@ impl Integrations {
         if headers.contains_key(header::CONTENT_ENCODING) {
             return Err(HookError::Unsupported);
         }
+        // 总时限可能比插件自己的时限先到，这时仍算插件调用失败。
+        let calling = AtomicBool::new(false);
         tokio::time::timeout(RECEIVE_LIMIT, async {
             let conn: Connection = sqlx::query_as("SELECT * FROM integration_connections WHERE path=?")
                 .bind(path)
@@ -135,8 +143,10 @@ impl Integrations {
             self.check_live_hook(&conn).await?;
             let mut process = self.prepare(&conn, &mut slot).await.map_err(|_| HookError::Unavailable)?;
             let p = IntegrationWebhookRequest { headers: allowed, body_base64: STANDARD.encode(body), received_at_ms };
+            calling.store(true, Ordering::Relaxed);
             let outcome = process.call("webhook.handle", &p, Duration::from_millis(settings.timeout_ms)).await;
-            let outcome: IntegrationWebhookResult = outcome.map_err(|_| HookError::Unavailable)?;
+            calling.store(false, Ordering::Relaxed);
+            let outcome: IntegrationWebhookResult = outcome.map_err(|_| HookError::PluginFailed)?;
             *slot = Some((conn.revision.clone(), process));
             self.check_live_hook(&conn).await?;
             let outcome = match outcome {
@@ -158,16 +168,25 @@ impl Integrations {
                     Some(challenge)
                 }
                 IntegrationWebhookResult::Events { events } => {
-                    self.commit_events(&conn, &manifest, events, None, received_at_ms, authorization)
-                        .await
-                        .map_err(|_| HookError::Unavailable)?;
+                    self.commit_events(&conn, &manifest, events, None, received_at_ms, authorization).await.map_err(
+                        |error| match error {
+                            Error::Plugin => HookError::InvalidEvent,
+                            _ => HookError::Unavailable,
+                        },
+                    )?;
                     None
                 }
             };
             Ok(HookResponse { challenge })
         })
         .await
-        .map_err(|_| HookError::Unavailable)?
+        .map_err(|_| {
+            if calling.load(Ordering::Relaxed) {
+                HookError::PluginFailed
+            } else {
+                HookError::Unavailable
+            }
+        })?
     }
 
     async fn check_live_hook(&self, expected: &Connection) -> std::result::Result<(), HookError> {

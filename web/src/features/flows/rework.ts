@@ -57,8 +57,8 @@ export function reworkError(cause: unknown, t: TFunction): string | undefined {
 export interface RolePrefill {
   /** 上一次用的 agent；这会儿不可用时没有（角色照普通开始的缺省选）。 */
   agent?: string
-  /** 空串 = agent 的缺省模型。 */
-  model: string
+  /** 沿用的上一次的模型；没有时（那次没记、现在不提供、agent 不可用）和普通开始一样选。 */
+  model?: string
   /** 上一次用、这会儿不可用的 agent。 */
   missingAgent?: string
   /** 上一次用、这个 agent 现在不提供的模型。 */
@@ -72,6 +72,9 @@ export interface ReworkPrefill {
   /** 角色上面那一行说哪一句：全部 / 只有各角色 / 只有派发上限 / 只填了一部分；什么都没填时没有。 */
   notice?: 'all' | 'roles' | 'limit' | 'some'
 }
+
+/** agent 现在能不能用这个模型。 */
+export const offersModel = (agent: AgentInfo, model: string): boolean => agent.allow_custom_model === true || (agent.models ?? []).some((m) => m.id === model)
 
 const same = (a: string | null | undefined, b: string | null | undefined): boolean => (a ?? null) === (b ?? null)
 
@@ -89,12 +92,12 @@ export function reworkPrefill(detail: Pick<FlowRunGetResult, 'run' | 'flow'>, fl
     if (!before || !used || !same(role.agent, before.agent) || !same(role.model, before.model) || !same(role.differ_from, before.differ_from)) continue
     const agent = ready.find((a) => a.id === used.agent)
     if (!agent) {
-      roles[name] = { model: '', missingAgent: used.agent }
+      roles[name] = { missingAgent: used.agent }
       continue
     }
-    const model = used.model ?? ''
-    const offered = model === '' || agent.allow_custom_model === true || (agent.models ?? []).some((m) => m.id === model)
-    roles[name] = offered ? { agent: agent.id, model } : { agent: agent.id, model: '', missingModel: model }
+    const model = used.model
+    if (!model) roles[name] = { agent: agent.id }
+    else roles[name] = offersModel(agent, model) ? { agent: agent.id, model } : { agent: agent.id, missingModel: model }
   }
   const bound = flow.bounds?.max_dispatches
   const maxDispatches = bound !== undefined && bound === snapshot.bounds?.max_dispatches ? run.limits.max_dispatches : undefined

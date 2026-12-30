@@ -68,7 +68,10 @@ export interface DeliveryState {
   /** 从「经过」认出的运行；详情还在读时也有。 */
   runId?: string
   conclusion?: Conclusion
-  /** 这次交付做完的时刻（节点的时钟）：之后记下的结果、否则流程运行结束；普通派发是最后一条结果。还没读到时没有。 */
+  /**
+   * 这次交付做完的时刻（节点的时钟）：之后记下的结果、否则流程运行结束；普通派发是最后一条结果。在别的节点上处理的项
+   * 只有 `remote_result`，它的时间是本节点收到结果的时刻。还没读到时没有。
+   */
   finishedMs?: number
   /** 这次交付的会话：改动、「打开改动」和「再改改」都用它。定不下来时没有，不退回更早的普通会话。 */
   session?: SessionItem
@@ -106,6 +109,13 @@ function fetchRunDetail(nodeId: string, runId: string): void {
       finish({ failed: true })
     },
   )
+}
+
+/** 普通交付做完的时刻：`result` 和别的节点传回的 `remote_result` 里 `seq` 最大的那条。 */
+function latestResultMs(events: readonly TodoEvent[]): number | undefined {
+  let last: TodoEvent | undefined
+  for (const e of events) if ((e.kind === 'result' || e.kind === 'remote_result') && (!last || e.seq > last.seq)) last = e
+  return last?.ts_ms
 }
 
 function flowConclusion(detail: FlowRunGetResult, exec: FlowExec | undefined): Conclusion {
@@ -187,7 +197,7 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
     status,
     runId,
     conclusion,
-    finishedMs: delivery.kind === 'flow' ? concludedMs ?? undefined : result?.ts_ms,
+    finishedMs: delivery.kind === 'flow' ? concludedMs ?? undefined : status === 'ordinary' ? latestResultMs(history.events) : undefined,
     session: linked.session,
     // 离线时什么都不会读到，不能写「正在找」
     resolving: status === 'pending' ? online : linked.resolving,

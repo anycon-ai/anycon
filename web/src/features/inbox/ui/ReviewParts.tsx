@@ -13,11 +13,10 @@ import { setTodoState } from '@/features/todos/actions'
 import { execStepLabel, useDelivery, type DeliveryState } from '@/features/todos/delivery'
 import { isSessionActive, loadChangeSummary, readAfterHead, type ChangeSummary } from '@/features/todos/review'
 import { useReworkDraft } from '@/features/todos/reworkDraft'
-import { formatRelative } from '@/lib/format'
-import { useMinute } from './info'
 import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
 import { reviewActionGrid, ReworkRunAction, ReworkRunHint, useReworkRun } from '@/features/todos/ui/ReworkRun'
 import type { ViewTodo } from '@/features/todos/types'
+import { formatRelative, RELATIVE_NOW_MS } from '@/lib/format'
 import { shortNodeId } from '@/lib/ids'
 import { useIsWide } from '@/lib/useMediaQuery'
 import { useNodes } from '@/stores/nodes'
@@ -27,6 +26,7 @@ import { Textarea } from '@/ui/Field'
 import { Spinner } from '@/ui/Misc'
 import { holdHandled, unmarkHandled } from '@/features/session/inflight'
 import type { ReviewInboxItem } from '../derive'
+import { useMinute } from './info'
 import { inboxFocusReturn } from '../useSelection'
 
 /** 哪一条的「再改改」输入框开着（行上的按钮把它打开，详情里显示）。 */
@@ -95,7 +95,10 @@ export function ReviewSince({ item }: { item: ReviewInboxItem }) {
   useMinute()
   const online = useNodes((s) => s.byId[item.nodeId]?.conn === 'ready')
   const { finishedMs } = useDelivery(item.todo, online)
-  return <>{t('inbox.reviewSince', { time: formatRelative(finishedMs ?? item.sinceMs, i18n.language) })}</>
+  const at = finishedMs ?? item.sinceMs
+  // 「现在做完的」不成话，单独一句；节点的时钟可能略快，前后都算
+  if (Math.abs(Date.now() - at) < RELATIVE_NOW_MS) return <>{t('inbox.reviewJustNow')}</>
+  return <>{t('inbox.reviewSince', { time: formatRelative(at, i18n.language) })}</>
 }
 
 /** 行上的一行字：结果开头的一段（去掉 Markdown 记号）+ 改了几个文件和行数。都读不到时什么都不画。 */

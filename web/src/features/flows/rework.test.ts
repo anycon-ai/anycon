@@ -16,7 +16,7 @@ const ready = [mockAgent({ id: 'alpha', models: [{ id: 'fast', label: 'Fast' }] 
 describe('what a rework prefills from the previous run', () => {
   it('takes the agents, models and dispatch limit of the run of the same flow', () => {
     expect(reworkPrefill(detail(), flow(), 'mine', ready)).toEqual({
-      roles: { build: { agent: 'alpha', model: 'fast' }, review: { agent: 'beta', model: '' } },
+      roles: { build: { agent: 'alpha', model: 'fast' }, review: { agent: 'beta' } },
       maxDispatches: 14,
       notice: 'all',
     })
@@ -54,27 +54,27 @@ describe('what a rework prefills from the previous run', () => {
 
   it('names an agent that is not ready now', () => {
     const got = reworkPrefill(detail(), flow(), 'mine', [ready[1]!])
-    expect(got!.roles.build).toEqual({ model: '', missingAgent: 'alpha' })
+    expect(got!.roles.build).toEqual({ missingAgent: 'alpha' })
     expect(got!.notice).toBe('some')
   })
 
   it('drops a model the agent no longer offers, unless it takes any model', () => {
     const run = detail({ build: used('alpha', 'gone'), review: used('beta') })
     const got = reworkPrefill(run, flow(), 'mine', ready)
-    expect(got!.roles.build).toEqual({ agent: 'alpha', model: '', missingModel: 'gone' })
+    expect(got!.roles.build).toEqual({ agent: 'alpha', missingModel: 'gone' })
     expect(got!.notice).toBe('some')
     const custom = [mockAgent({ id: 'alpha', allow_custom_model: true }), ready[1]!]
     expect(reworkPrefill(run, flow(), 'mine', custom)!.roles.build).toEqual({ agent: 'alpha', model: 'gone' })
   })
 
-  it('takes the agent’s default model when the run had none, over the model of the definition', () => {
-    const defined = flow({ roles: { build: { model: 'fast' } } })
+  it('carries no model when the run had none, leaving it to the ordinary default', () => {
+    const defined = flow({ roles: { build: { agent: 'alpha', model: 'fast' } } })
     const got = reworkPrefill(detail({ build: used('alpha', null) }, defined), defined, 'mine', ready)
-    expect(got!.roles.build).toEqual({ agent: 'alpha', model: '' })
+    expect(got!.roles.build).toEqual({ agent: 'alpha' })
   })
 
   it('finds a mirrored agent by its id', () => {
     const got = reworkPrefill(detail({ build: used('claude@m1'), review: used('beta') }), flow(), 'mine', [...ready, mirroredAgent({ id: 'claude@m1' })])
-    expect(got!.roles.build).toEqual({ agent: 'claude@m1', model: '' })
+    expect(got!.roles.build).toEqual({ agent: 'claude@m1' })
   })
 })

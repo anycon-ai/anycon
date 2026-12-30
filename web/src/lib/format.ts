@@ -75,11 +75,14 @@ export function formatBytes(n: number): string {
   return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`
 }
 
+/** 和现在差不到这么多时，相对时间写「现在」。 */
+export const RELATIVE_NOW_MS = 45_000
+
 export function formatRelative(ts: number, lang: string, now: number = Date.now()): string {
   const diff = ts - now
   const abs = Math.abs(diff)
   const rtf = relativeFormat(lang)
-  if (abs < 45_000) return rtf.format(0, 'second')
+  if (abs < RELATIVE_NOW_MS) return rtf.format(0, 'second')
   if (abs < 3_600_000) return rtf.format(Math.round(diff / 60_000), 'minute')
   if (abs < 86_400_000) return rtf.format(Math.round(diff / 3_600_000), 'hour')
   if (abs < 30 * 86_400_000) return rtf.format(Math.round(diff / 86_400_000), 'day')

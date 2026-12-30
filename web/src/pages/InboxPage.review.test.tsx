@@ -337,6 +337,23 @@ describe('the time an item was finished', () => {
     expectTime('Ready 3 min. ago')
   })
 
+  it('is when the result of another node arrived', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [{ seq: 3, ts_ms: ago(4), kind: 'remote_result', node_id: 'b', session_id: 'there', text: 'Done there.' }], has_more: false })
+    await load(reviewItem('r1', { sessions: [] as never }))
+    await times()
+    expectTime('Ready 4 min. ago')
+  })
+
+  it.each([
+    ['a little ago', 0.5],
+    ['a little ahead by the node’s clock', -0.5],
+  ])('says “just now” for a time %s', async (_, minutes) => {
+    rpc.handlers['todo.history'] = () => ({ events: [{ ...(result('Done.') as object), ts_ms: ago(minutes) }], has_more: false })
+    await load(reviewItem('r1'))
+    await times()
+    expectTime('Ready just now')
+  })
+
   it('is when the flow run ended', async () => {
     flowSupport()
     rpc.handlers['todo.history'] = () => ({ events: [finished], has_more: false })

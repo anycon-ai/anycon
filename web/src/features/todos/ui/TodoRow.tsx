@@ -10,6 +10,7 @@ import { useNodes } from '@/stores/nodes'
 import { formatDateTime } from '@/lib/format'
 import { Chip } from '@/ui/Misc'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
+import { RowLineParts } from '@/ui/RowLineParts'
 import { cn } from '@/ui/cn'
 import { LONG_PRESS_MS, LONG_PRESS_SLOP, swipeOffset, swipeVerdict } from '../swipe'
 import { HandlerChip, LinkedStatus } from './ActivityBits'
@@ -40,13 +41,13 @@ export interface TodoRowProps {
 }
 
 /**
- * 这一项没结束的流程运行在行里写的话。窄屏上这一行会被截断，按有用的先后排：在等什么、派发次数、流程名。
- * `text` 是行上看得见的；到点自己恢复时它把原因放在时刻前面并缩短时间（`shortResumeText`），`full` 是带完整日期时间的整句，
+ * 这一项没结束的流程运行在行里写的话。窄屏上最多两行，按有用的先后排：在等什么、派发次数、流程名。
+ * `parts` 是行上看得见的各段；到点自己恢复时它把原因放在时刻前面并缩短时间（`shortResumeText`），`full` 是带完整日期时间的整句，
  * 给悬停提示和读屏。行上的 N/M 带简短的派发标签，以免和日期混淆。
  * `waiting`：这一项是「等你决定」。这时即使运行到点会自己恢复，也先写「等你决定」，免得看着像什么都不用做；
  * 恢复时刻已经过了（到点没恢复上）就不再说会自动恢复。
  */
-function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): { text: string; full: string } {
+function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): { parts: string[]; full: string } {
   const state: string[] = []
   let brief: string[] | undefined
   const pause = run.status === 'paused' ? run.pause : undefined
@@ -71,7 +72,7 @@ function flowLine(t: TFunction, run: FlowRun, lang: string, waiting: boolean): {
   const name = flowName(t, run.flow_id, run.flow_name)
   const count = { used: run.dispatches, limit: run.limits.max_dispatches }
   return {
-    text: [...(brief ?? state), t('flows.dispatchesShort', count), name].join(' · '),
+    parts: [...(brief ?? state), t('flows.dispatchesShort', count), name],
     full: [...state, t('flows.dispatches', count), name].join(' · '),
   }
 }
@@ -140,7 +141,7 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
   const repeatLine = item.repeat ? (closed ? repeatSummary(t, i18n.language, { ...item.repeat, next_ms: null }) : repeatSummary(t, i18n.language, item.repeat)) : undefined
   // 已关闭的行写这一项开始的时间（记下 / 周期项复制出来的那一刻，`created_ms`）：关闭的项多是一串同名的周期副本，靠它分辨哪一次
   const startedLine = closed ? t('todos.startedAt', { time: formatDateTime(item.created_ms, i18n.language) }) : undefined
-  const meta = [item.project, nodeName, repeatLine, startedLine, item.due_ms ? t('todos.dueAt', { time: formatDateTime(item.due_ms, i18n.language) }) : undefined].filter(Boolean).join(' · ')
+  const meta = [item.project, nodeName, repeatLine, startedLine, item.due_ms ? t('todos.dueAt', { time: formatDateTime(item.due_ms, i18n.language) }) : undefined].filter((part): part is string => !!part)
   // 整行 overflow-hidden（左右滑动时把移出去的部分裁掉）：里面按钮的焦点框往里画（-outline-offset-2），不然三边被裁掉
   return (
     <li className={cn('relative select-none overflow-hidden rounded-lg border', selected ? 'border-accent bg-accent-subtle' : 'border-border bg-surface')} data-testid="todo-row" data-id={item.id} data-state={item.state} data-selected={selected ? 'true' : undefined}>
@@ -168,17 +169,13 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
           {/* 选中 / 光标所在的行整张卡换底色和边框色，不加行首标记：加标记会把标题挤开，选中时行会跳 */}
           <span className={cn('min-w-0 flex-1', closed && 'text-fg-subtle')}>
             <span className={cn('block truncate font-medium [overflow-wrap:anywhere]', closed && 'line-through')}>{cleanOneLine(item.title)}</span>
-            {flow || meta ? (
-              <span className="mt-0.5 block truncate text-xs text-fg-subtle">
-                {flow ? (
-                  <span data-testid="todo-flow" title={flow.full}>
-                    <span aria-hidden>{flow.text}</span>
-                    <span className="sr-only">{flow.full}</span>
-                  </span>
-                ) : null}
-                {flow && meta ? ' · ' : null}
-                {meta}
+            {flow ? (
+              <span className="mt-0.5 block text-xs text-fg-subtle" data-testid="todo-flow" title={flow.full}>
+                <RowLineParts parts={[...flow.parts, ...meta]} />
+                <span className="sr-only">{[flow.full, ...meta].join(' · ')}</span>
               </span>
+            ) : meta.length ? (
+              <span className="mt-0.5 block truncate text-xs text-fg-subtle">{meta.join(' · ')}</span>
             ) : null}
           </span>
           <LinkedStatus item={item} />

@@ -65,6 +65,8 @@ export interface Conclusion {
 export interface DeliveryState {
   /** `flow`：运行详情已经读到。`error`：运行详情读失败。`unknown`：从「经过」里定不下来。 */
   status: 'ordinary' | 'flow' | 'pending' | 'unknown' | 'error'
+  /** 从「经过」认出的运行；详情还在读时也有。 */
+  runId?: string
   conclusion?: Conclusion
   /** 这次交付的会话：改动、「打开改动」和「再改改」都用它。定不下来时没有，不退回更早的普通会话。 */
   session?: SessionItem
@@ -182,6 +184,7 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
 
   return {
     status,
+    runId,
     conclusion,
     session: linked.session,
     // 离线时什么都不会读到，不能写「正在找」

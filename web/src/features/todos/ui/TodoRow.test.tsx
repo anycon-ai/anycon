@@ -99,7 +99,9 @@ describe('TodoRow with an unfinished flow run', () => {
   const put = (over: Parameters<typeof flowRun>[0]) => handleFlowRunChanged('n1', { run: flowRun({ dispatches: 3, ...over }) })
   const name = '3 of 74 dispatches used · Plan, build, review'
   const shortName = '3/74 dispatches · Plan, build, review'
-  const shown = () => screen.getByTestId('todo-flow').querySelector('[aria-hidden]')!.textContent
+  const parts = () => screen.getByTestId('todo-flow').querySelector('[aria-hidden]')!
+  const chunks = () => [...parts().querySelectorAll('[data-row-line-part]')].map((part) => part.textContent)
+  const shown = () => chunks().join(' · ').replace(/ · proj$/, '')
   beforeEach(() => {
     resetFlowRuns()
     node(true)
@@ -111,8 +113,10 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(shown()).toBe(shortName)
     const flow = screen.getByTestId('todo-flow')
     expect(flow).toHaveAttribute('title', name)
-    expect(flow.nextSibling?.textContent).toBe(' · ')
-    expect(flow.nextSibling?.nextSibling?.textContent).toMatch(/^proj(?:$| · )/)
+    expect(chunks()).toEqual(['3/74 dispatches', 'Plan, build, review', 'proj'])
+    expect(parts()).toHaveClass('max-md:max-h-[2lh]')
+    expect(parts().querySelector('[data-row-line-part]')?.parentElement).toHaveClass('max-md:whitespace-pre')
+    expect(flow.querySelector('.sr-only')!.textContent).toBe(`${name} · proj`)
   })
 
   it.each([
@@ -128,7 +132,7 @@ describe('TodoRow with an unfinished flow run', () => {
     expect(full.startsWith(`Resumes automatically at ${formatDateTime(at, 'en')} · `)).toBe(true)
     expect(full.endsWith(name)).toBe(true)
     expect(full).not.toContain('Paused')
-    expect(line.querySelector('.sr-only')!.textContent).toBe(full)
+    expect(line.querySelector('.sr-only')!.textContent).toBe(`${full} · proj`)
   })
 
   const today = new Date(2026, 11, 30, 9, 0)
@@ -153,10 +157,15 @@ describe('TodoRow with an unfinished flow run', () => {
       put({ status, dispatches: 12, pause: when ? { reason: 'usage_limit', resume_at_ms: when.getTime() } : undefined })
       row()
       expect(shown()).toBe(expected)
+      if (when === tomorrow) {
+        expect(chunks()).toEqual(lang === 'en'
+          ? ['Usage limit · resumes Dec 31 9:00 AM', '12/74 dispatches', 'Plan, build, review', 'proj']
+          : ['用量限额 · 12/31 09:00 自动恢复', '派发 12/74', '规划、实现、审查', 'proj'])
+      }
       const line = screen.getByTestId('todo-flow')
       const full = line.getAttribute('title')
       expect(full).toContain(lang === 'en' ? '12 of 74 dispatches used' : '已派发 12 / 74 次')
-      expect(line.querySelector('.sr-only')!.textContent).toBe(full)
+      expect(line.querySelector('.sr-only')!.textContent).toBe(`${full} · proj`)
     } finally {
       await i18next.changeLanguage('en')
       vi.useRealTimers()
@@ -199,6 +208,22 @@ describe('TodoRow with an unfinished flow run', () => {
     render(<TodoRow item={{ ...item(), id: 't1', activity: 'waiting' as never }} selected={false} multi={false} checked={false} {...handlers()} />)
     expect(shown()).toBe(`Waiting for your decision · Usage limit · resumes ${formatShortDateTime(later, 'en')} · ${shortName}`)
     expect(screen.getByTestId('todo-flow').getAttribute('title')).toBe(`Waiting for your decision · Resumes automatically at ${formatDateTime(later, 'en')} · the agent hit its usage limit · ${name}`)
+  })
+
+  it.each([
+    ['en', 'Waiting for your decision', 'Usage limit · resumes Dec 31 9:00 AM', '12/74 dispatches', 'Plan, build, review'],
+    ['zh', '等你决定', '用量限额 · 12/31 09:00 自动恢复', '派发 12/74', '规划、实现、审查'],
+  ])('keeps decision, other-day resume, and dispatch count in order in %s', async (lang, waiting, resume, count, flow) => {
+    vi.setSystemTime(new Date(2026, 11, 30, 8, 0))
+    await i18next.changeLanguage(lang)
+    try {
+      put({ status: 'paused', dispatches: 12, pause: { reason: 'usage_limit', resume_at_ms: tomorrow.getTime() } })
+      render(<TodoRow item={{ ...item(), id: 't1', project: 'upload-service', activity: 'waiting' }} selected={false} multi={false} checked={false} {...handlers()} />)
+      expect(chunks()).toEqual([waiting, resume, count, flow, 'upload-service'])
+      expect(screen.getByTestId('todo-flow')).toHaveAttribute('title', expect.stringContaining(lang === 'en' ? '12 of 74 dispatches used' : '已派发 12 / 74 次'))
+    } finally {
+      await i18next.changeLanguage('en')
+    }
   })
 
   it('does not promise a resume when the item is waiting and the time has passed', () => {

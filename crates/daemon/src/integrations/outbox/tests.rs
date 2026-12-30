@@ -1,0 +1,182 @@
+//! 通过本机合成插件检查投递状态、出站权限和正文清理。
+
+use super::*;
+use crate::integrations::tests::{fixture_connection, fixture_headers, fixture_host};
+
+async fn job(i: &Integrations, id: &str) -> Delivery {
+    sqlx::query_as("SELECT * FROM integration_deliveries WHERE id=?").bind(id).fetch_one(i.store.pool()).await.unwrap()
+}
+
+fn manual(connection: &str, text: &str) -> IntegrationSendParams {
+    IntegrationSendParams {
+        id: connection.into(),
+        request_id: new_id(),
+        text: text.into(),
+        target: IntegrationFields::from([("chat".into(), "target".into())]),
+    }
+}
+
+fn rule(source: Option<&str>, target: Option<&str>, event: &str) -> IntegrationRulePutParams {
+    IntegrationRulePutParams {
+        id: None,
+        source_connection_id: source.map(str::to_owned),
+        event: event.into(),
+        filters: Default::default(),
+        action: if target.is_some() { IntegrationAction::Send } else { IntegrationAction::Inbox },
+        target_connection_id: target.map(str::to_owned),
+        target: target.map(|_| Default::default()),
+        source_label: None,
+    }
+}
+
+#[tokio::test]
+async fn throttling_reuses_the_queued_delivery_and_uncertainty_is_terminal() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let queued = i.send(manual(&conn.id, "rate limited")).await.unwrap();
+    let before = now_ms();
+    i.run_delivery(job(&i, &queued.id).await).await.unwrap();
+    let retry = job(&i, &queued.id).await;
+    let next_at_ms: i64 = sqlx::query_scalar("SELECT next_at_ms FROM integration_deliveries WHERE id=?")
+        .bind(&retry.id)
+        .fetch_one(i.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(retry.public().state, IntegrationDeliveryState::Queued);
+    assert_eq!(retry.attempts, 1);
+    assert!(next_at_ms as u64 >= before + 25_000);
+    assert_eq!(retry.text.as_deref(), Some("rate limited"));
+
+    let second = i.send(manual(&conn.id, "delivery uncertain")).await.unwrap();
+    i.run_delivery(job(&i, &second.id).await).await.unwrap();
+    let uncertain = job(&i, &second.id).await;
+    assert_eq!(uncertain.public().state, IntegrationDeliveryState::Uncertain);
+    assert_eq!(uncertain.attempts, 1);
+    assert!(uncertain.text.is_none() && uncertain.target.is_none() && uncertain.reply_ref.is_none());
+}
+
+#[tokio::test]
+async fn outbound_auth_failure_preserves_hosted_ingress_and_source_grants() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let other = i.put_connection(fixture_connection("room-Y")).await.unwrap();
+    i.put_rule(rule(Some(&conn.id), None, "message.command")).await.unwrap();
+    i.put_rule(rule(Some(&conn.id), Some(&other.id), "message.command")).await.unwrap();
+    i.put_rule(rule(Some(&other.id), Some(&conn.id), "message.command")).await.unwrap();
+    let auth = i.authorization(Some(&conn.id)).await.unwrap();
+    let upstream_auth = i.authorization(Some(&other.id)).await.unwrap();
+
+    let route = i.gateway().unwrap().new_route("fixture");
+    i.write_secret(&route.id, &route).unwrap();
+    sqlx::query("INSERT INTO integration_routes(connection_id,route_id) VALUES(?,?)")
+        .bind(&conn.id)
+        .bind(&route.id)
+        .execute(i.store.pool())
+        .await
+        .unwrap();
+    let terms = IntegrationHostedPreview {
+        operator: "fixture".into(),
+        origin: "http://127.0.0.1:9001".into(),
+        notice_version: 1,
+        retention_ms: DAY_MS,
+        max_events: 1_000,
+        max_bytes: 64 * 1024 * 1024,
+        verifier: "fixture.test".into(),
+        credentials: Vec::new(),
+        confirmation: "confirmed".into(),
+    };
+    sqlx::query("UPDATE integration_connections SET mode='hosted',terms=? WHERE id=?")
+        .bind(encode(&terms).unwrap())
+        .bind(&conn.id)
+        .execute(i.store.pool())
+        .await
+        .unwrap();
+
+    let denied = i.send(manual(&conn.id, "sender rejected")).await.unwrap();
+    let queued = i.send(manual(&conn.id, "another outgoing message")).await.unwrap();
+    i.run_delivery(job(&i, &denied.id).await).await.unwrap();
+    assert_eq!(job(&i, &denied.id).await.public().state, IntegrationDeliveryState::Failed);
+    assert_eq!(job(&i, &queued.id).await.public().state, IntegrationDeliveryState::Canceled);
+    let live = i.connection(&conn.id).await.unwrap();
+    assert!(live.enabled && live.outbound_paused);
+    assert_eq!(live.public(false).unwrap().condition, IntegrationCondition::Failed);
+    assert_eq!(i.authorization(Some(&conn.id)).await.unwrap(), auth);
+    assert_eq!(i.authorization(Some(&other.id)).await.unwrap(), upstream_auth);
+    assert_eq!(i.hosted_route_path(&route.id).await.as_deref(), Some(live.path.as_str()));
+    assert_eq!(i.gateway_routes().await.len(), 1);
+    assert!(matches!(i.send(manual(&conn.id, "still blocked")).await, Err(Error::Forbidden)));
+
+    sqlx::query("UPDATE integration_connections SET mode='hosted_draining',condition='ready' WHERE id=?")
+        .bind(&conn.id)
+        .execute(i.store.pool())
+        .await
+        .unwrap();
+    i.receive(&live.path, &fixture_headers(), b"{}", now_ms(), Some(&auth)).await.unwrap();
+    let p = || IntegrationInboxParams { id: None, todo_id: None, limit: None, cursor: None, pending_only: None };
+    let inbox = i.inbox(p()).await.unwrap();
+    assert_eq!(inbox.items.len(), 1);
+    assert!(!inbox.items[0].can_reply);
+    assert!(matches!(
+        i.reply(IntegrationReplyParams {
+            id: inbox.items[0].id.clone(),
+            request_id: new_id(),
+            text: "reply while paused".into(),
+        })
+        .await,
+        Err(Error::Forbidden)
+    ));
+    assert!(i
+        .deliveries()
+        .await
+        .unwrap()
+        .iter()
+        .any(|d| d.connection_id == other.id && d.state == IntegrationDeliveryState::Queued));
+    assert_eq!(i.connection(&conn.id).await.unwrap().public(false).unwrap().condition, IntegrationCondition::Failed);
+    let resumed = i.set_enabled(&conn.id, true).await.unwrap();
+    assert!(!resumed.outbound_paused && resumed.enabled);
+    assert!(i.inbox(p()).await.unwrap().items[0].can_reply);
+}
+
+#[tokio::test]
+async fn stale_routing_cancels_old_output_and_expiry_clears_notice_references() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let mut p = rule(Some(&conn.id), Some(&conn.id), "message.command");
+    let created = i.put_rule(p.clone()).await.unwrap();
+    let path = i.connection(&conn.id).await.unwrap().path;
+    i.receive(&path, &fixture_headers(), b"{}", now_ms(), None).await.unwrap();
+    let queued = i.deliveries().await.unwrap().pop().unwrap();
+    p.id = Some(created.id);
+    p.target = Some(IntegrationFields::from([("chat".into(), "replacement".into())]));
+    i.put_rule(p).await.unwrap();
+    i.run_delivery(job(&i, &queued.id).await).await.unwrap();
+    let canceled = job(&i, &queued.id).await;
+    assert_eq!(canceled.public().state, IntegrationDeliveryState::Canceled);
+    assert_eq!(canceled.attempts, 0);
+    assert!(canceled.target.is_none() && canceled.text.is_none());
+
+    i.put_rule(rule(None, Some(&conn.id), "notice.permission_requested")).await.unwrap();
+    i.queue_notice(Notice {
+        body: NotifyBody {
+            category: NotifyCategory::PermissionRequested,
+            session_id: Some("private-session".into()),
+            detail: None,
+        },
+        permission_id: Some("private-request".into()),
+    })
+    .await
+    .unwrap();
+    let notice =
+        i.deliveries().await.unwrap().into_iter().find(|d| d.state == IntegrationDeliveryState::Queued).unwrap();
+    assert!(job(&i, &notice.id).await.notice.is_some());
+    sqlx::query("UPDATE integration_deliveries SET created_at_ms=? WHERE id=?")
+        .bind(now_ms().saturating_sub(DAY_MS + 1) as i64)
+        .bind(&notice.id)
+        .execute(i.store.pool())
+        .await
+        .unwrap();
+    i.cleanup().await.unwrap();
+    let expired = job(&i, &notice.id).await;
+    assert_eq!(expired.public().state, IntegrationDeliveryState::Canceled);
+    assert!(expired.notice.is_none() && expired.text.is_none() && expired.target.is_none());
+}

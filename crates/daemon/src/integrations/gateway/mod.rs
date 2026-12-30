@@ -1,0 +1,731 @@
+//! 公网 Webhook 登记和出站领取。hub 只处理路由元数据，节点直接连接用户同意的接收服务。
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anycon_protocol::webhook::{
+    valid_hex, valid_id, ClaimedDelivery, DeliveryClaim, DeliveryReceipt, HostedAuthorization, HostedDelivery,
+    HostedEnrollment, HostedOffer, HostedRegistration, HostedStatus, PassthroughOffer, PassthroughService, RouteMode,
+    RouteOwner, RouteRegistration, RouteRevocation, RouteRevocationProof, RouteTicket, RouteTicketRequest,
+    HOSTED_MAX_BYTES, HOSTED_MAX_EVENTS, HOSTED_RETENTION_MS, MAX_BODY_BYTES, MAX_HEADER_BYTES,
+};
+use bytes::Bytes;
+use futures::stream::{self, StreamExt};
+use http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
+use http_body_util::Full;
+use rand::{rngs::OsRng, RngCore};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
+use tokio::{sync::Mutex, time::Instant};
+use zeroize::Zeroize;
+
+use crate::https::{self, Target};
+use crate::util::now_ms;
+
+use super::{HookError, Integrations};
+
+mod passthrough;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayConfig {
+    pub receiver_url: String,
+    pub passthrough: Option<PassthroughConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassthroughConfig {
+    pub origin: String,
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayRoute {
+    pub id: String,
+    proof: String,
+    hub_url: String,
+    node_id: Option<String>,
+    receiver_origin: String,
+    operator: String,
+    decryption_key: [u8; 32],
+}
+
+impl std::fmt::Debug for GatewayRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayRoute").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+impl Drop for GatewayRoute {
+    fn drop(&mut self) {
+        self.decryption_key.zeroize();
+        self.proof.zeroize();
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GatewayError {
+    #[error("invalid webhook gateway configuration")]
+    Configuration,
+    #[error("the node must be registered with the hub")]
+    NotRegistered,
+    #[error("webhook gateway authorization changed")]
+    AuthorizationChanged,
+    #[error("webhook gateway temporarily unavailable")]
+    Unavailable,
+    #[error("webhook gateway returned HTTP {0}")]
+    Rejected(u16),
+    #[error("a valid TLS certificate and private key are required for the passthrough hostname")]
+    Certificate,
+}
+
+pub(crate) struct Gateway {
+    hub_url: String,
+    receiver_url: String,
+    token_file: PathBuf,
+    passthrough: Option<PassthroughConfig>,
+    claimant: String,
+    tickets: Mutex<BTreeMap<String, TicketSlot>>,
+}
+
+type TicketSlot = Arc<Mutex<Option<CachedTicket>>>;
+
+struct CachedTicket {
+    bearer: String,
+    renew_at: Instant,
+    expires_at_ms: u64,
+}
+
+impl CachedTicket {
+    fn usable(&self, now: Instant, soon: u64) -> bool {
+        self.renew_at > now && self.expires_at_ms > soon
+    }
+}
+
+impl Drop for CachedTicket {
+    fn drop(&mut self) {
+        self.bearer.zeroize();
+    }
+}
+
+type Result<T> = std::result::Result<T, GatewayError>;
+
+fn random_hex<const N: usize>() -> String {
+    let mut bytes = [0; N];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn origin(url: &str) -> Result<(String, Target)> {
+    let url = url.trim_end_matches('/');
+    let target = https::parse_target(url).map_err(|_| GatewayError::Configuration)?;
+    if target.path != "/" || target.authority.to_ascii_lowercase() != target.authority {
+        return Err(GatewayError::Configuration);
+    }
+    let default_port = if target.tls { 443 } else { 80 };
+    let scheme = if target.tls { "https" } else { "http" };
+    let host = if target.host.contains(':') { format!("[{}]", target.host) } else { target.host.clone() };
+    let origin = if target.port == default_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{}", target.port)
+    };
+    Ok((origin, target))
+}
+
+impl Gateway {
+    pub fn new(config: GatewayConfig, hub_url: &str, token_file: PathBuf) -> Result<Self> {
+        let hub_url = if let Some(rest) = hub_url.strip_prefix("wss://") {
+            format!("https://{rest}")
+        } else if let Some(rest) = hub_url.strip_prefix("ws://") {
+            format!("http://{rest}")
+        } else {
+            hub_url.to_owned()
+        };
+        let target = https::parse_target(&hub_url).map_err(|_| GatewayError::Configuration)?;
+        let scheme = if target.tls { "https" } else { "http" };
+        let (hub_origin, _) = origin(&format!("{scheme}://{}", target.authority))?;
+        let hub_url = format!("{hub_origin}{}", target.path.trim_end_matches('/'));
+        let (receiver_url, receiver) = origin(&config.receiver_url)?;
+        if target.tls == receiver.tls
+            && target.host.eq_ignore_ascii_case(&receiver.host)
+            && target.port == receiver.port
+        {
+            return Err(GatewayError::Configuration);
+        }
+        if let Some(pass) = &config.passthrough {
+            let (_, target) = origin(&pass.origin)?;
+            if !target.tls || !anycon_protocol::webhook::valid_hostname(&target.host) {
+                return Err(GatewayError::Configuration);
+            }
+        }
+        Ok(Self {
+            hub_url,
+            receiver_url,
+            token_file,
+            passthrough: config.passthrough,
+            claimant: random_hex::<16>(),
+            tickets: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    pub fn new_route(&self, operator: &str) -> GatewayRoute {
+        let node = std::fs::read_to_string(self.token_file.with_file_name("device-id")).ok();
+        let node_id = node.as_deref().map(str::trim).filter(|id| valid_id(id)).map(str::to_owned);
+        GatewayRoute {
+            id: random_hex::<16>(),
+            proof: random_hex::<32>(),
+            hub_url: self.hub_url.clone(),
+            node_id,
+            receiver_origin: self.receiver_url.clone(),
+            operator: operator.to_owned(),
+            decryption_key: crypto_box::SecretKey::generate(&mut OsRng).to_bytes(),
+        }
+    }
+
+    pub async fn preview(&self) -> Result<HostedOffer> {
+        let offer: HostedOffer = self.get_service("/v1/offer").await?;
+        if offer.origin != self.receiver_url
+            || !valid_operator(&offer.operator)
+            || offer.notice_version != 1
+            || offer.retention_ms == 0
+            || offer.retention_ms > HOSTED_RETENTION_MS
+            || offer.max_events == 0
+            || offer.max_events > HOSTED_MAX_EVENTS
+            || offer.max_bytes == 0
+            || offer.max_bytes > HOSTED_MAX_BYTES
+        {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        Ok(offer)
+    }
+
+    pub async fn passthrough_offer(&self) -> Result<PassthroughOffer> {
+        let pass = self.passthrough.as_ref().ok_or(GatewayError::Configuration)?;
+        let (origin, _) = origin(&pass.origin)?;
+        let service: PassthroughService = self.get_service("/v1/passthrough").await?;
+        if !valid_operator(&service.operator) {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        Ok(PassthroughOffer { operator: service.operator, origin })
+    }
+
+    pub async fn enroll_hosted(&self, route: &GatewayRoute, enrollment: HostedEnrollment) -> Result<()> {
+        let current = self.preview().await?;
+        self.check_route(route, &current.operator)?;
+        if !current.agrees_with(&enrollment.offer, &enrollment.verifier) {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        self.register(route, RouteMode::Hosted, None).await?;
+        let encryption_key = *crypto_box::SecretKey::from(route.decryption_key).public_key().as_bytes();
+        let registration = HostedRegistration { enrollment, encryption_key };
+        self.receiver(route, Method::PUT, "", Some(&registration), 0).await?;
+        Ok(())
+    }
+
+    pub async fn enroll_passthrough(&self, route: &GatewayRoute, offer: &PassthroughOffer) -> Result<()> {
+        let current = self.passthrough_offer().await?;
+        self.check_route(route, &current.operator)?;
+        if offer != &current {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        let (_, target) = origin(&offer.origin)?;
+        let pass = self.passthrough.as_ref().ok_or(GatewayError::Configuration)?;
+        passthrough::tls(pass, &target.host).await?;
+        self.register(route, RouteMode::Passthrough, Some(target.host)).await
+    }
+
+    pub async fn update_authorization(&self, route: &GatewayRoute, authorization: &str, generation: u64) -> Result<()> {
+        self.check_route(route, &self.preview().await?.operator)?;
+        let update = HostedAuthorization { authorization: authorization.to_owned(), generation };
+        self.receiver(route, Method::PUT, "/authorization", Some(&update), 0).await?;
+        Ok(())
+    }
+
+    pub async fn status(&self, route: &GatewayRoute) -> Result<HostedStatus> {
+        self.check_route(route, &self.preview().await?.operator)?;
+        let bytes = self.receiver::<()>(route, Method::GET, "/status", None, 8192).await?;
+        serde_json::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)
+    }
+
+    pub async fn drain(&self, route: &GatewayRoute) -> Result<()> {
+        self.check_route(route, &self.preview().await?.operator)?;
+        self.receiver::<()>(route, Method::POST, "/drain", None, 0).await?;
+        Ok(())
+    }
+
+    pub async fn revoke(&self, route: &GatewayRoute) -> Result<()> {
+        self.withdraw(route, false).await
+    }
+
+    pub async fn rollback(&self, route: &GatewayRoute) -> Result<()> {
+        self.withdraw(route, true).await
+    }
+
+    async fn withdraw(&self, route: &GatewayRoute, pending: bool) -> Result<()> {
+        self.check_hub(route)?;
+        if pending && route.node_id.is_none() {
+            // 未绑定设备时登记始终失败，本机只需移除暂存的配置。
+            return Ok(());
+        }
+        let endpoint = format!("{}/api/webhook/routes/{}", self.hub_url, route.id);
+        let result = match self.device_token(route).await {
+            Ok(token) => http::<()>(Method::DELETE, &endpoint, Some(&token), None, 4096).await,
+            Err(error) => Err(error),
+        };
+        let (bytes, used_proof) = match result {
+            Ok(bytes) => (bytes, false),
+            Err(
+                GatewayError::Rejected(401 | 403) | GatewayError::NotRegistered | GatewayError::AuthorizationChanged,
+            ) => {
+                let node_id = route.node_id.clone().ok_or(GatewayError::NotRegistered)?;
+                let old = RouteRevocationProof { node_id, proof: route.proof.clone() };
+                // 更换设备后只能证明旧入口已经吊销，本机不能用旧证明吊销活动入口。
+                (http(Method::POST, &format!("{endpoint}/revocation"), None, Some(&old), 4096).await?, true)
+            }
+            Err(error) => return Err(error),
+        };
+        let revoked: RouteRevocation = serde_json::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)?;
+        if revoked.route_id != route.id {
+            return Err(GatewayError::Unavailable);
+        }
+        if !revoked.was_registered && (!pending || used_proof) {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        self.tickets.lock().await.remove(&route.id);
+        Ok(())
+    }
+
+    async fn register(&self, route: &GatewayRoute, mode: RouteMode, hostname: Option<String>) -> Result<()> {
+        let token = self.device_token(route).await?;
+        let registration = RouteRegistration {
+            id: route.id.clone(),
+            mode,
+            hostname,
+            bearer_hash: hex::encode(Sha256::digest(route.proof.as_bytes())),
+        };
+        http(Method::POST, &format!("{}/api/webhook/routes", self.hub_url), Some(&token), Some(&registration), 0)
+            .await?;
+        Ok(())
+    }
+
+    async fn owner(&self, route: &GatewayRoute, mode: RouteMode) -> Result<RouteOwner> {
+        let token = self.device_token(route).await?;
+        let bytes = http::<()>(
+            Method::GET,
+            &format!("{}/api/webhook/routes/{}", self.hub_url, route.id),
+            Some(&token),
+            None,
+            4096,
+        )
+        .await?;
+        let owner: RouteOwner = serde_json::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)?;
+        if owner.mode != mode || owner.suspended || route.node_id.as_deref() != Some(&owner.node_id) {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        Ok(owner)
+    }
+
+    async fn device_token(&self, route: &GatewayRoute) -> Result<String> {
+        self.check_hub(route)?;
+        let expected = route.node_id.as_deref().ok_or(GatewayError::NotRegistered)?;
+        let current = tokio::fs::read_to_string(self.token_file.with_file_name("device-id"))
+            .await
+            .map_err(|_| GatewayError::NotRegistered)?;
+        if current.trim() != expected {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        let token = tokio::fs::read_to_string(&self.token_file).await.map_err(|_| GatewayError::NotRegistered)?;
+        let token = token.trim();
+        if !valid_hex(token, 64) {
+            return Err(GatewayError::NotRegistered);
+        }
+        Ok(token.to_owned())
+    }
+
+    async fn ticket(&self, route: &GatewayRoute) -> Result<String> {
+        let token = self.device_token(route).await?;
+        let slot = {
+            let mut tickets = self.tickets.lock().await;
+            let now = Instant::now();
+            let soon = now_ms().saturating_add(5_000);
+            tickets.retain(|_, slot| {
+                Arc::strong_count(slot) > 1
+                    || slot.try_lock().ok().is_some_and(|cached| cached.as_ref().is_some_and(|t| t.usable(now, soon)))
+            });
+            Arc::clone(tickets.entry(route.id.clone()).or_default())
+        };
+        // hub 只接受每个入口当前的一张票据。同一入口串行续签，其他入口无需等这一趟网络请求。
+        let mut cached = slot.lock().await;
+        let now = Instant::now();
+        let soon = now_ms().saturating_add(5_000);
+        if let Some(ticket) = cached.as_ref().filter(|ticket| ticket.usable(now, soon)) {
+            return Ok(ticket.bearer.clone());
+        }
+        let request = RouteTicketRequest { proof: route.proof.clone() };
+        let bytes = http(
+            Method::POST,
+            &format!("{}/api/webhook/routes/{}/ticket", self.hub_url, route.id),
+            Some(&token),
+            Some(&request),
+            4096,
+        )
+        .await?;
+        let ticket: RouteTicket = serde_json::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)?;
+        if !valid_hex(&ticket.bearer, 64) || ticket.expires_at_ms <= soon {
+            return Err(GatewayError::Unavailable);
+        }
+        let bearer = ticket.bearer;
+        *cached = Some(CachedTicket {
+            bearer: bearer.clone(),
+            renew_at: now + Duration::from_secs(60),
+            expires_at_ms: ticket.expires_at_ms,
+        });
+        Ok(bearer)
+    }
+
+    fn check_route(&self, route: &GatewayRoute, operator: &str) -> Result<()> {
+        self.check_hub(route)?;
+        if route.receiver_origin != self.receiver_url || route.operator != operator {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        Ok(())
+    }
+
+    fn check_hub(&self, route: &GatewayRoute) -> Result<()> {
+        if !valid_id(&route.id) || !valid_hex(&route.proof, 64) || route.hub_url != self.hub_url {
+            return Err(GatewayError::AuthorizationChanged);
+        }
+        Ok(())
+    }
+
+    async fn get_service<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let bytes = http::<()>(Method::GET, &format!("{}{path}", self.receiver_url), None, None, 16 * 1024).await?;
+        serde_json::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)
+    }
+
+    async fn receiver<T: Serialize>(
+        &self,
+        route: &GatewayRoute,
+        method: Method,
+        path: &str,
+        payload: Option<&T>,
+        max: usize,
+    ) -> Result<Bytes> {
+        let ticket = self.ticket(route).await?;
+        http(method, &format!("{}/v1/routes/{}{path}", self.receiver_url, route.id), Some(&ticket), payload, max).await
+    }
+
+    pub fn start(self: Arc<Self>, integrations: Arc<Integrations>) -> Vec<JoinHandle<()>> {
+        let mut tasks = Vec::new();
+        let gateway = Arc::clone(&self);
+        let hosted = Arc::clone(&integrations);
+        tasks.push(tokio::spawn(async move { gateway.poll_hosted(hosted).await }));
+        if self.passthrough.is_some() {
+            for _ in 0..4 {
+                let gateway = Arc::clone(&self);
+                let pass = Arc::clone(&integrations);
+                tasks.push(tokio::spawn(async move { passthrough::uplink(gateway, pass).await }));
+            }
+        }
+        tasks
+    }
+
+    async fn poll_hosted(&self, integrations: Arc<Integrations>) {
+        loop {
+            let routes = integrations.gateway_routes().await;
+            if !routes.is_empty() {
+                if let Ok(offer) = self.preview().await {
+                    stream::iter(routes)
+                        .for_each_concurrent(4, |route| {
+                            let integrations = Arc::clone(&integrations);
+                            let offer = &offer;
+                            async move {
+                                let _ = self.poll_route(&route, offer, &integrations).await;
+                            }
+                        })
+                        .await;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn poll_route(&self, route: &GatewayRoute, offer: &HostedOffer, integrations: &Integrations) -> Result<()> {
+        self.check_route(route, &offer.operator)?;
+        let owner = self.owner(route, RouteMode::Hosted).await?;
+        let claim = DeliveryClaim { claimant: self.claimant.clone() };
+        for _ in 0..8 {
+            let Some(path) = integrations.hosted_route_path(&route.id).await else { return Ok(()) };
+            let bytes = self
+                .receiver(route, Method::POST, "/next", Some(&claim), MAX_BODY_BYTES + 2 * MAX_HEADER_BYTES + 4096)
+                .await?;
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            let item: ClaimedDelivery = rmp_serde::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)?;
+            if !valid_id(&item.delivery.id) || !valid_id(&item.lease) {
+                return Err(GatewayError::Unavailable);
+            }
+            let operation = match open_delivery(route, &owner, offer, &path, &item, now_ms()) {
+                Some((delivery, headers)) => match integrations
+                    .receive(
+                        &delivery.path,
+                        &headers,
+                        &delivery.body.0,
+                        delivery.received_at_ms,
+                        Some(&delivery.authorization),
+                    )
+                    .await
+                {
+                    Ok(response) if response.challenge.is_none() => "ack",
+                    Err(HookError::Unavailable) => return Err(GatewayError::Unavailable),
+                    _ => "quarantine",
+                },
+                None => "quarantine",
+            };
+            if operation == "quarantine" {
+                tracing::warn!("hosted webhook delivery quarantined");
+            }
+            let receipt = DeliveryReceipt { lease: item.lease };
+            self.receiver(
+                route,
+                Method::POST,
+                &format!("/deliveries/{}/{operation}", item.delivery.id),
+                Some(&receipt),
+                0,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+fn valid_operator(operator: &str) -> bool {
+    !operator.trim().is_empty() && operator.len() <= 256 && !operator.chars().any(char::is_control)
+}
+
+fn open_delivery(
+    route: &GatewayRoute,
+    owner: &RouteOwner,
+    offer: &HostedOffer,
+    expected_path: &str,
+    item: &ClaimedDelivery,
+    now: u64,
+) -> Option<(HostedDelivery, HeaderMap)> {
+    if item.delivery.expires_at_ms <= now {
+        return None;
+    }
+    let secret = crypto_box::SecretKey::from(route.decryption_key);
+    let mut clear = secret.unseal(&item.delivery.ciphertext.0).ok()?;
+    let result = rmp_serde::from_slice::<HostedDelivery>(&clear).ok();
+    clear.zeroize();
+    let delivery = result?;
+    if delivery.id != item.delivery.id
+        || delivery.expires_at_ms != item.delivery.expires_at_ms
+        || delivery.route_id != route.id
+        || delivery.account_id != owner.account_id
+        || delivery.node_id != owner.node_id
+        || delivery.received_at_ms > now.saturating_add(5_000)
+        || delivery.received_at_ms.checked_add(offer.retention_ms) != Some(delivery.expires_at_ms)
+        || !valid_id(&delivery.authorization)
+        || delivery.path != expected_path
+        || delivery.body.0.len() > MAX_BODY_BYTES
+    {
+        return None;
+    }
+    let mut headers = HeaderMap::new();
+    let mut size = 0;
+    for (name, value) in &delivery.headers {
+        size += name.len() + value.0.len() + 4;
+        if size > MAX_HEADER_BYTES {
+            return None;
+        }
+        headers.append(HeaderName::from_bytes(name.as_bytes()).ok()?, HeaderValue::from_bytes(&value.0).ok()?);
+    }
+    Some((delivery, headers))
+}
+
+async fn http<T: Serialize>(
+    method: Method,
+    url: &str,
+    bearer: Option<&str>,
+    payload: Option<&T>,
+    max: usize,
+) -> Result<Bytes> {
+    let target = https::parse_target(url).map_err(|_| GatewayError::Configuration)?;
+    let mut req = Request::builder()
+        .method(method)
+        .uri(&target.path)
+        .header(header::HOST, &target.authority)
+        .header("x-anycon", "1")
+        .header(header::CONNECTION, "close");
+    if let Some(token) = bearer {
+        let mut header = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| GatewayError::Configuration)?;
+        header.set_sensitive(true);
+        req = req.header(header::AUTHORIZATION, header);
+    }
+    let body = if let Some(payload) = payload {
+        req = req.header(header::CONTENT_TYPE, "application/json");
+        serde_json::to_vec(payload).map_err(|_| GatewayError::Configuration)?
+    } else {
+        Vec::new()
+    };
+    let request = req.body(Full::new(Bytes::from(body))).map_err(|_| GatewayError::Configuration)?;
+    https::request(&target, request, Duration::from_secs(8), max, |status: StatusCode| status.is_success())
+        .await
+        .map_err(|error| match error {
+            https::Error::Status(status) => GatewayError::Rejected(status),
+            _ => GatewayError::Unavailable,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anycon_protocol::webhook::{ByteString, SealedDelivery};
+
+    #[tokio::test]
+    async fn a_route_cannot_revoke_or_mint_tickets_using_another_hub_or_node() {
+        let temp = tempfile::tempdir().unwrap();
+        let token_file = temp.path().join("device-token");
+        let id_file = temp.path().join("device-id");
+        tokio::fs::write(&token_file, random_hex::<32>()).await.unwrap();
+        tokio::fs::write(&id_file, random_hex::<16>()).await.unwrap();
+        let gateway = |hub| {
+            Gateway::new(
+                GatewayConfig { receiver_url: "https://receipts.example.test".into(), passthrough: None },
+                hub,
+                token_file.clone(),
+            )
+            .unwrap()
+        };
+        let former = gateway("wss://hub.example.test:443/team/");
+        let same = gateway("https://hub.example.test/team");
+        let other = gateway("https://replacement.example.test/team");
+        let changed_path = gateway("https://hub.example.test/another-team");
+        let route = former.new_route("Example Receiver");
+        assert!(same.device_token(&route).await.is_ok());
+        assert!(matches!(other.revoke(&route).await, Err(GatewayError::AuthorizationChanged)));
+        assert!(matches!(changed_path.rollback(&route).await, Err(GatewayError::AuthorizationChanged)));
+        assert!(matches!(other.ticket(&route).await, Err(GatewayError::AuthorizationChanged)));
+
+        tokio::fs::write(&id_file, random_hex::<16>()).await.unwrap();
+        assert!(matches!(same.device_token(&route).await, Err(GatewayError::AuthorizationChanged)));
+        assert!(matches!(same.ticket(&route).await, Err(GatewayError::AuthorizationChanged)));
+    }
+
+    #[tokio::test]
+    async fn re_paired_node_can_only_clear_a_route_really_revoked_on_the_original_hub() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = anycon_hub::Config::new("https://hub.example.test", temp.path().join("hub")).unwrap();
+        config.listen = "127.0.0.1:0".parse().unwrap();
+        config.webhook_service_token = Some(random_hex::<32>());
+        let hub = anycon_hub::run(config).await.unwrap();
+        let store = hub.store();
+        let first = hub.state.admin.as_ref().unwrap().account_id.clone();
+        let old_node = random_hex::<16>();
+        let local_node = random_hex::<16>();
+        let old_token = random_hex::<32>();
+        let local_token = random_hex::<32>();
+        for (id, token) in [(&old_node, &old_token), (&local_node, &local_token)] {
+            store
+                .create_device(
+                    anycon_hub::store::NewDevice {
+                        id: id.clone(),
+                        account_id: first.clone(),
+                        kind: anycon_protocol::DeviceKind::Daemon,
+                        name: "Test node".into(),
+                        platform: "test".into(),
+                        origin: None,
+                        token_hash: anycon_hub::util::hash_token(token),
+                    },
+                    now_ms(),
+                )
+                .await
+                .unwrap();
+        }
+        let token_file = temp.path().join("device-token");
+        let id_file = temp.path().join("device-id");
+        tokio::fs::write(&token_file, old_token).await.unwrap();
+        tokio::fs::write(&id_file, &old_node).await.unwrap();
+        let gateway = Gateway::new(
+            GatewayConfig { receiver_url: "https://receipts.example.test".into(), passthrough: None },
+            &hub.base_url(),
+            token_file.clone(),
+        )
+        .unwrap();
+        let route = gateway.new_route("Example Receiver");
+        gateway.register(&route, RouteMode::Hosted, None).await.unwrap();
+        tokio::fs::write(&token_file, local_token).await.unwrap();
+        tokio::fs::write(&id_file, &local_node).await.unwrap();
+        assert!(matches!(gateway.revoke(&route).await, Err(GatewayError::Rejected(404))));
+        assert!(store.authorize_webhook_route(&route.id, None).await.unwrap().is_some());
+        store.revoke_device(&old_node, now_ms()).await.unwrap();
+        assert!(gateway.revoke(&route).await.is_ok());
+        hub.shutdown().await;
+    }
+
+    #[test]
+    fn hosted_ciphertext_is_bound_to_local_route_owner_path_and_expiry() {
+        let gateway = Gateway::new(
+            GatewayConfig { receiver_url: "https://receipts.example.test".into(), passthrough: None },
+            "https://hub.example.test",
+            PathBuf::new(),
+        )
+        .unwrap();
+        let route = gateway.new_route("Example Receiver");
+        let offer = HostedOffer {
+            operator: "Example Receiver".into(),
+            origin: "https://receipts.example.test".into(),
+            notice_version: 1,
+            retention_ms: HOSTED_RETENTION_MS,
+            max_events: HOSTED_MAX_EVENTS,
+            max_bytes: HOSTED_MAX_BYTES,
+            verifiers: Vec::new(),
+        };
+        let owner = RouteOwner {
+            account_id: random_hex::<16>(),
+            node_id: random_hex::<16>(),
+            mode: RouteMode::Hosted,
+            hostname: None,
+            suspended: false,
+        };
+        let received_at_ms = 1000;
+        let expires = received_at_ms + HOSTED_RETENTION_MS;
+        let path = random_hex::<16>();
+        let delivery = HostedDelivery {
+            id: random_hex::<16>(),
+            route_id: route.id.clone(),
+            account_id: owner.account_id.clone(),
+            node_id: owner.node_id.clone(),
+            path: path.clone(),
+            authorization: random_hex::<16>(),
+            received_at_ms,
+            expires_at_ms: expires,
+            headers: vec![("content-type".into(), ByteString(b"application/json".to_vec()))],
+            body: ByteString(b"{\"test\":true}".to_vec()),
+        };
+        let bytes = rmp_serde::to_vec_named(&delivery).unwrap();
+        let key = crypto_box::SecretKey::from(route.decryption_key).public_key();
+        let ciphertext = key.seal(&mut OsRng, &bytes).unwrap();
+        let mut item = ClaimedDelivery {
+            delivery: SealedDelivery { id: delivery.id, expires_at_ms: expires, ciphertext: ByteString(ciphertext) },
+            lease: random_hex::<16>(),
+        };
+        let (valid, headers) = open_delivery(&route, &owner, &offer, &path, &item, expires - 1).unwrap();
+        assert_eq!(valid.received_at_ms, received_at_ms);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert!(open_delivery(&route, &owner, &offer, &path, &item, expires).is_none());
+        assert!(open_delivery(&route, &owner, &offer, &random_hex::<16>(), &item, expires - 1).is_none());
+        let wrong = RouteOwner { account_id: random_hex::<16>(), ..owner.clone() };
+        assert!(open_delivery(&route, &wrong, &offer, &path, &item, expires - 1).is_none());
+        item.delivery.expires_at_ms += 1;
+        assert!(open_delivery(&route, &owner, &offer, &path, &item, expires - 1).is_none());
+    }
+}

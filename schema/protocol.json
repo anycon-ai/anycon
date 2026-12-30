@@ -6435,6 +6435,1334 @@
       ],
       "type": "object"
     },
+    "HostedStatus": {
+      "properties": {
+        "expired_events": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_ack_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "oldest_expiry_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quarantined_events": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued_events": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rejected_events": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queued_events",
+        "queued_bytes",
+        "expired_events",
+        "rejected_events",
+        "quarantined_events"
+      ],
+      "type": "object"
+    },
+    "IntegrationAcceptParams": {
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "IntegrationAction": {
+      "enum": [
+        "inbox",
+        "send"
+      ],
+      "type": "string"
+    },
+    "IntegrationCapability": {
+      "enum": [
+        "receive.http",
+        "receive.poll",
+        "receive.stream",
+        "send.text",
+        "reply.text"
+      ],
+      "type": "string"
+    },
+    "IntegrationCondition": {
+      "enum": [
+        "ready",
+        "starting",
+        "paused",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "IntegrationConnection": {
+      "properties": {
+        "callback_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capabilities": {
+          "items": {
+            "$ref": "#/definitions/IntegrationCapability"
+          },
+          "type": "array"
+        },
+        "condition": {
+          "$ref": "#/definitions/IntegrationCondition"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "hosted": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/IntegrationHostedPreview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hosted_authorization_pending": {
+          "default": false,
+          "description": "接收服务尚未确认当前规则授权。",
+          "type": "boolean"
+        },
+        "hosted_draining": {
+          "type": "boolean"
+        },
+        "hosted_status": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HostedStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hosted_status_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/definitions/IntegrationMode"
+        },
+        "outbound_paused": {
+          "default": false,
+          "description": "外发认证失效后暂停发送和回复。接收及托管暂存状态独立。",
+          "type": "boolean"
+        },
+        "plugin_id": {
+          "type": "string"
+        },
+        "stale_hosted_events": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "plugin_id",
+        "label",
+        "capabilities",
+        "enabled",
+        "mode",
+        "condition",
+        "stale_hosted_events",
+        "hosted_draining"
+      ],
+      "type": "object"
+    },
+    "IntegrationConnectionPutParams": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "items": {
+            "$ref": "#/definitions/IntegrationCapability"
+          },
+          "type": "array"
+        },
+        "config": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "plugin_id": {
+          "type": "string"
+        },
+        "secrets": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "plugin_id",
+        "label",
+        "capabilities",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "IntegrationDelivery": {
+      "properties": {
+        "attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "connection_id": {
+          "type": "string"
+        },
+        "created_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/IntegrationDeliveryState"
+        }
+      },
+      "required": [
+        "id",
+        "connection_id",
+        "state",
+        "attempts",
+        "created_at_ms"
+      ],
+      "type": "object"
+    },
+    "IntegrationDeliveryState": {
+      "enum": [
+        "queued",
+        "sending",
+        "sent",
+        "failed",
+        "uncertain",
+        "canceled"
+      ],
+      "type": "string"
+    },
+    "IntegrationEvent": {
+      "properties": {
+        "business_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/IntegrationEventKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "occurred_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reply_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sender": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "IntegrationEventKind": {
+      "enum": [
+        "signal",
+        "message"
+      ],
+      "type": "string"
+    },
+    "IntegrationEventManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "filters": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/definitions/IntegrationEventKind"
+        },
+        "label": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reply": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "IntegrationFieldManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "required": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "IntegrationHostedDisableParams": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "purge": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "IntegrationHostedEnableParams": {
+      "properties": {
+        "confirmation": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "confirmation"
+      ],
+      "type": "object"
+    },
+    "IntegrationHostedPreview": {
+      "properties": {
+        "confirmation": {
+          "type": "string"
+        },
+        "credentials": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_events": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notice_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "retention_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verifier": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operator",
+        "origin",
+        "notice_version",
+        "retention_ms",
+        "max_events",
+        "max_bytes",
+        "verifier",
+        "credentials",
+        "confirmation"
+      ],
+      "type": "object"
+    },
+    "IntegrationHttpManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "content_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "headers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hosted_secrets": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hosted_verifier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "content_types",
+        "headers",
+        "timeout_ms"
+      ],
+      "type": "object"
+    },
+    "IntegrationIdParams": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "IntegrationInbox": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/definitions/IntegrationInboxItem"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "IntegrationInboxItem": {
+      "properties": {
+        "can_reply": {
+          "type": "boolean"
+        },
+        "connection_id": {
+          "type": "string"
+        },
+        "connection_label": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "received_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sender": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "todo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "connection_id",
+        "event",
+        "connection_label",
+        "source",
+        "received_at_ms",
+        "can_reply"
+      ],
+      "type": "object"
+    },
+    "IntegrationInboxParams": {
+      "properties": {
+        "cursor": {
+          "description": "以相同筛选条件请求下一页时，回传上一页的游标。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending_only": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "todo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "IntegrationInstallParams": {
+      "properties": {
+        "expected_manifest_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "IntegrationMode": {
+      "enum": [
+        "local",
+        "hosted",
+        "passthrough"
+      ],
+      "type": "string"
+    },
+    "IntegrationPassthroughPreview": {
+      "properties": {
+        "confirmation": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operator",
+        "origin",
+        "confirmation"
+      ],
+      "type": "object"
+    },
+    "IntegrationPluginInitialize": {
+      "properties": {
+        "plugin_id": {
+          "type": "string"
+        },
+        "protocol": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol",
+        "plugin_id"
+      ],
+      "type": "object"
+    },
+    "IntegrationPluginManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "capabilities": {
+          "items": {
+            "$ref": "#/definitions/IntegrationCapability"
+          },
+          "type": "array"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "events": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/IntegrationEventManifest"
+          },
+          "type": "array"
+        },
+        "exclusive": {
+          "default": [],
+          "items": {
+            "items": {
+              "$ref": "#/definitions/IntegrationCapability"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "fields": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/IntegrationFieldManifest"
+          },
+          "type": "array"
+        },
+        "http": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/IntegrationHttpManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "protocol": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secrets": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/definitions/IntegrationCapability"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "sender_config": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_fields": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "protocol",
+        "entry",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "IntegrationPluginOpen": {
+      "properties": {
+        "capabilities": {
+          "items": {
+            "$ref": "#/definitions/IntegrationCapability"
+          },
+          "type": "array"
+        },
+        "config": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "connection_id": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secrets": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "connection_id",
+        "capabilities",
+        "config",
+        "secrets"
+      ],
+      "type": "object"
+    },
+    "IntegrationPluginOpened": {
+      "properties": {
+        "account_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "IntegrationPluginPoll": {
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "IntegrationPluginPollResult": {
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "events": {
+          "items": {
+            "$ref": "#/definitions/IntegrationEvent"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "type": "object"
+    },
+    "IntegrationPluginSend": {
+      "properties": {
+        "delivery_id": {
+          "type": "string"
+        },
+        "reply_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "IntegrationPluginSendResult": {
+      "oneOf": [
+        {
+          "properties": {
+            "external_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "const": "sent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "retry_after_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status": {
+              "const": "retry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "uncertain",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "unauthorized",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "IntegrationReplyParams": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "request_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "IntegrationRule": {
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/IntegrationAction"
+        },
+        "event": {
+          "type": "string"
+        },
+        "filters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "source_connection_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "target_connection_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "event",
+        "filters",
+        "action"
+      ],
+      "type": "object"
+    },
+    "IntegrationRulePutParams": {
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/IntegrationAction"
+        },
+        "event": {
+          "type": "string"
+        },
+        "filters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_connection_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "target_connection_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event",
+        "action"
+      ],
+      "type": "object"
+    },
+    "IntegrationSendParams": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "target": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "request_id",
+        "text",
+        "target"
+      ],
+      "type": "object"
+    },
+    "IntegrationSetEnabledParams": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "IntegrationStatus": {
+      "properties": {
+        "connections": {
+          "items": {
+            "$ref": "#/definitions/IntegrationConnection"
+          },
+          "type": "array"
+        },
+        "deliveries": {
+          "items": {
+            "$ref": "#/definitions/IntegrationDelivery"
+          },
+          "type": "array"
+        },
+        "dropped_notices": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "local_listener_configured": {
+          "type": "boolean"
+        },
+        "local_listener_ready": {
+          "type": "boolean"
+        },
+        "plugins": {
+          "items": {
+            "$ref": "#/definitions/IntegrationPluginManifest"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/definitions/IntegrationRule"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "plugins",
+        "connections",
+        "rules",
+        "deliveries",
+        "dropped_notices",
+        "local_listener_configured",
+        "local_listener_ready"
+      ],
+      "type": "object"
+    },
+    "IntegrationWebhookRequest": {
+      "properties": {
+        "body_base64": {
+          "type": "string"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "received_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "headers",
+        "body_base64",
+        "received_at_ms"
+      ],
+      "type": "object"
+    },
+    "IntegrationWebhookResult": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "reject",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "ignore",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "challenge": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "challenge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "challenge"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "events": {
+              "items": {
+                "$ref": "#/definitions/IntegrationEvent"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "events",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "events"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "JobCancelParams": {
       "properties": {
         "job_id": {
@@ -8729,6 +10057,11 @@
           "type": "boolean"
         },
         "fs": {
+          "type": "boolean"
+        },
+        "integrations": {
+          "default": false,
+          "description": "支持平台插件及外部来信。",
           "type": "boolean"
         },
         "judge_backends": {
@@ -19284,6 +20617,75 @@
     "git_action": {
       "$ref": "#/definitions/GitAction"
     },
+    "integration_accept_params": {
+      "$ref": "#/definitions/IntegrationAcceptParams"
+    },
+    "integration_connection_put_params": {
+      "$ref": "#/definitions/IntegrationConnectionPutParams"
+    },
+    "integration_hosted_disable_params": {
+      "$ref": "#/definitions/IntegrationHostedDisableParams"
+    },
+    "integration_hosted_enable_params": {
+      "$ref": "#/definitions/IntegrationHostedEnableParams"
+    },
+    "integration_id_params": {
+      "$ref": "#/definitions/IntegrationIdParams"
+    },
+    "integration_inbox": {
+      "$ref": "#/definitions/IntegrationInbox"
+    },
+    "integration_inbox_params": {
+      "$ref": "#/definitions/IntegrationInboxParams"
+    },
+    "integration_install_params": {
+      "$ref": "#/definitions/IntegrationInstallParams"
+    },
+    "integration_passthrough_preview": {
+      "$ref": "#/definitions/IntegrationPassthroughPreview"
+    },
+    "integration_plugin_initialize": {
+      "$ref": "#/definitions/IntegrationPluginInitialize"
+    },
+    "integration_plugin_open": {
+      "$ref": "#/definitions/IntegrationPluginOpen"
+    },
+    "integration_plugin_opened": {
+      "$ref": "#/definitions/IntegrationPluginOpened"
+    },
+    "integration_plugin_poll": {
+      "$ref": "#/definitions/IntegrationPluginPoll"
+    },
+    "integration_plugin_poll_result": {
+      "$ref": "#/definitions/IntegrationPluginPollResult"
+    },
+    "integration_plugin_send": {
+      "$ref": "#/definitions/IntegrationPluginSend"
+    },
+    "integration_plugin_send_result": {
+      "$ref": "#/definitions/IntegrationPluginSendResult"
+    },
+    "integration_reply_params": {
+      "$ref": "#/definitions/IntegrationReplyParams"
+    },
+    "integration_rule_put_params": {
+      "$ref": "#/definitions/IntegrationRulePutParams"
+    },
+    "integration_send_params": {
+      "$ref": "#/definitions/IntegrationSendParams"
+    },
+    "integration_set_enabled_params": {
+      "$ref": "#/definitions/IntegrationSetEnabledParams"
+    },
+    "integration_status": {
+      "$ref": "#/definitions/IntegrationStatus"
+    },
+    "integration_webhook_request": {
+      "$ref": "#/definitions/IntegrationWebhookRequest"
+    },
+    "integration_webhook_result": {
+      "$ref": "#/definitions/IntegrationWebhookResult"
+    },
     "job_cancel_params": {
       "$ref": "#/definitions/JobCancelParams"
     },
@@ -20174,6 +21576,29 @@
     }
   },
   "required": [
+    "integration_status",
+    "integration_inbox_params",
+    "integration_inbox",
+    "integration_accept_params",
+    "integration_id_params",
+    "integration_reply_params",
+    "integration_install_params",
+    "integration_connection_put_params",
+    "integration_set_enabled_params",
+    "integration_rule_put_params",
+    "integration_send_params",
+    "integration_passthrough_preview",
+    "integration_hosted_disable_params",
+    "integration_hosted_enable_params",
+    "integration_plugin_initialize",
+    "integration_plugin_open",
+    "integration_plugin_opened",
+    "integration_webhook_request",
+    "integration_webhook_result",
+    "integration_plugin_poll",
+    "integration_plugin_poll_result",
+    "integration_plugin_send",
+    "integration_plugin_send_result",
     "agent_host",
     "mirror_status",
     "mirror_agent",
@@ -21108,6 +22533,42 @@
       "name": "session.read_file",
       "params": "SessionReadFileParams",
       "result": "FsReadResult"
+    },
+    {
+      "direction": "request",
+      "name": "integration.status",
+      "params": null,
+      "result": "IntegrationStatus"
+    },
+    {
+      "direction": "request",
+      "name": "integration.inbox",
+      "params": "IntegrationInboxParams",
+      "result": "IntegrationInbox"
+    },
+    {
+      "direction": "request",
+      "name": "integration.accept",
+      "params": "IntegrationAcceptParams",
+      "result": "Todo"
+    },
+    {
+      "direction": "request",
+      "name": "integration.ignore",
+      "params": "IntegrationIdParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "integration.pause",
+      "params": "IntegrationIdParams",
+      "result": "IntegrationConnection"
+    },
+    {
+      "direction": "request",
+      "name": "integration.reply",
+      "params": "IntegrationReplyParams",
+      "result": "IntegrationDelivery"
     },
     {
       "direction": "request",

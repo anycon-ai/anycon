@@ -8,6 +8,30 @@ use crate::*;
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProtocolSchema {
+    // 集成和插件
+    pub integration_status: IntegrationStatus,
+    pub integration_inbox_params: IntegrationInboxParams,
+    pub integration_inbox: IntegrationInbox,
+    pub integration_accept_params: IntegrationAcceptParams,
+    pub integration_id_params: IntegrationIdParams,
+    pub integration_reply_params: IntegrationReplyParams,
+    pub integration_install_params: IntegrationInstallParams,
+    pub integration_connection_put_params: IntegrationConnectionPutParams,
+    pub integration_set_enabled_params: IntegrationSetEnabledParams,
+    pub integration_rule_put_params: IntegrationRulePutParams,
+    pub integration_send_params: IntegrationSendParams,
+    pub integration_passthrough_preview: IntegrationPassthroughPreview,
+    pub integration_hosted_disable_params: IntegrationHostedDisableParams,
+    pub integration_hosted_enable_params: IntegrationHostedEnableParams,
+    pub integration_plugin_initialize: IntegrationPluginInitialize,
+    pub integration_plugin_open: IntegrationPluginOpen,
+    pub integration_plugin_opened: IntegrationPluginOpened,
+    pub integration_webhook_request: IntegrationWebhookRequest,
+    pub integration_webhook_result: IntegrationWebhookResult,
+    pub integration_plugin_poll: IntegrationPluginPoll,
+    pub integration_plugin_poll_result: IntegrationPluginPollResult,
+    pub integration_plugin_send: IntegrationPluginSend,
+    pub integration_plugin_send_result: IntegrationPluginSendResult,
     // 镜像连接
     pub agent_host: AgentHost,
     pub mirror_status: MirrorStatus,

@@ -41,6 +41,7 @@ pub mod gitops;
 mod https;
 pub mod hub;
 pub mod identity;
+mod integrations;
 pub mod judge;
 pub mod limits;
 pub mod linkrules;

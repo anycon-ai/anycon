@@ -400,3 +400,22 @@ anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`�
 - `anycon mcp` 不暴露权限审批，也不做多 agent 编排：它只给调用方和 CLI / SDK 同等的原语（§ 3.7，[ADR-49](../decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)）
 - 不做 `anycon shell` 之类远程执行任意命令的功能。想执行命令，让 agent 做，经过权限审批
 - 不在 CLI 里常驻账号登录。CLI 是设备，不是账号：只在账号内接入时临时登录一次，用完就退出（§ 3.3）。账号管理（登录方式、设备列表、邀请）和批准别的设备的接入请求都在 Web UI 里做
+
+## 8. 平台插件与回调
+
+[接入指南](../integrations.md)包含完整示例。以下命令继承通用的 `--json` 输出选项。安装和授权要求在机器主人自己的环境中执行，托管接收和透传必须在本机终端确认。
+
+| 命令前缀 | 行为 |
+|---|---|
+| `anycon plugin inspect / install / list / uninstall` | 本机检查包、安装、列出或卸载。卸载前要撤销关联连接 |
+| `anycon integration configure / pause / resume / revoke` | 本机配置连接及授权的能力。凭据通过隐藏输入、`--secret-file` 或 `--secrets-stdin` 交付 |
+| `anycon integration rule / rule-delete / send` | 在本机配置精确匹配的规则，或主动发一段确认过的文字 |
+| `anycon integration reception <ID> local / hosted / passthrough` | 本机切换入口。停用托管时缺省排空，`local --discard-queued` 二次确认后放弃积压 |
+| `anycon integration forget-endpoint <ID>` | 原入口已无法管理时的本机恢复。两次确认后只解除本机绑定、暂停连接，远端可能继续接收回调。见[丢失设备或服务](../integrations.md#原设备或服务已经丢失) |
+| `anycon integration status / inbox / accept / ignore / reply` | 本机或已授权的远程连接可用。回复前检查来源和全文。远程状态不返回回调路径与凭据 |
+
+`integration inbox` 优先列出待处理，`--pending-only` 只列待处理。`--limit` 默认为 40，上限 100。还有下一页时，在相同筛选条件下将 `next_cursor` 传给 `--cursor`。
+
+主动发送或回复的正文最多 8,192 个 UTF-8 字节，平台还可能施加更小的限制。CLI 支持 `--text` 和 `--text-file`，在共享机器上优先使用私有文件，以免把正文留在命令历史里。
+
+增删改规则后，若受影响的托管来源尚未确认授权同步，CLI 在标准错误流提示本机已保存、同步完成前可能跳过事件。脚本通过 `integration status --json` 的 `connections[].hosted_authorization_pending` 查看状态。

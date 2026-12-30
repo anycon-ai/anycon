@@ -1,0 +1,64 @@
+id = "telegram"
+version = "1.0.0"
+protocol = 1
+entry = "platform-plugin"
+args = ["run", "telegram"]
+capabilities = ["receive.http", "send.text", "reply.text"]
+sender_config = "allowed_senders"
+
+[secrets]
+secret_token = ["receive.http"]
+bot_token = ["send.text", "reply.text"]
+
+[http]
+content_types = ["application/json"]
+headers = ["x-telegram-bot-api-secret-token"]
+timeout_ms = 3000
+hosted_verifier = "telegram.token.v1"
+hosted_secrets = ["secret_token"]
+
+[label]
+zh = "Telegram 机器人"
+en = "Telegram bot"
+
+[source_fields]
+chat_id = "chat_id"
+
+[[fields]]
+key = "bot_id"
+kind = "id"
+required = true
+label = { en = "Numeric bot ID", zh = "机器人数字 ID" }
+
+[[fields]]
+key = "bot_username"
+kind = "text"
+label = { en = "Bot username without @ (required to receive group commands)", zh = "机器人用户名，不含 @（接收群指令必填）" }
+
+[[fields]]
+key = "chat_id"
+kind = "id"
+required = true
+label = { en = "Allowed numeric chat ID", zh = "允许的数字聊天 ID" }
+
+[[fields]]
+key = "thread_id"
+kind = "id"
+label = { en = "Allowed numeric topic ID, if using a topic", zh = "允许的数字话题 ID（使用话题时）" }
+
+[[fields]]
+key = "allowed_senders"
+kind = "text"
+label = { en = "Allowed Telegram user IDs, comma-separated (required for inbound)", zh = "允许发消息的 Telegram 用户 ID，以逗号分隔（收件必填）" }
+
+[[fields]]
+key = "command"
+kind = "text"
+label = { en = "Bot command (default: todo)", zh = "机器人指令（默认 todo）" }
+
+[[events]]
+name = "message.command"
+kind = "message"
+label = { en = "Telegram task command", zh = "Telegram 任务指令" }
+filters = ["chat_id", "thread_id", "message_id"]
+reply = true

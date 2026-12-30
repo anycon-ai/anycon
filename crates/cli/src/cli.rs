@@ -129,6 +129,12 @@ pub enum Command {
     /// the sessions that to-dos are handed to (and of other sessions when the node is set to do so)
     #[command(subcommand)]
     Rule(RuleCmd),
+    /// Inspect or install a platform plugin on this machine
+    #[command(subcommand)]
+    Plugin(crate::integration_cmds::PluginCmd),
+    /// Connect platforms, review incoming tasks, and send or reply
+    #[command(subcommand)]
+    Integration(crate::integration_cmds::IntegrationCmd),
     /// Configure the twin, inspect its decisions and answer its questions
     #[command(subcommand)]
     Twin(TwinCmd),

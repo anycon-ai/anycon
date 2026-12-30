@@ -5,6 +5,7 @@ import { SettingsShell } from '@/components/SettingsShell'
 import { AgentTab } from '@/features/nodesettings/AgentTab'
 import { DevicesTab } from '@/features/nodesettings/DevicesTab'
 import { EnrollTab } from '@/features/nodesettings/EnrollTab'
+import { IntegrationsTab } from '@/features/nodesettings/IntegrationsTab'
 import { AboutTab } from '@/features/nodesettings/LimitsAndAbout'
 import { LimitsTab } from '@/features/nodesettings/LimitsTab'
 import { MirrorLinks } from '@/features/mirror/MirrorLinks'
@@ -36,7 +37,8 @@ export function NodeSettingsPage({ tab, review, mirrorDevice }: { tab?: Settings
   // 「Twin」标签只在节点支持 Twin 时才有；?tab=twin 落在不支持的节点上同样回到第一个标签
   const hasTwin = entry.info?.capabilities.twin === true
   const hasMirror = entry.info?.capabilities.mirror_target === true
-  const shown = (tab === 'mirror' && !hasMirror) || (tab === 'preview' && !hasPreview) || (tab === 'twin' && !hasTwin) ? 'agent' : (tab ?? 'agent')
+  const hasIntegrations = entry.info?.capabilities.integrations === true
+  const shown = (tab === 'mirror' && !hasMirror) || (tab === 'preview' && !hasPreview) || (tab === 'twin' && !hasTwin) || (tab === 'integrations' && !hasIntegrations) ? 'agent' : (tab ?? 'agent')
   const go = (tab: SettingsTab | undefined, replace = true) => void navigate({ to: '/n/$node/settings', params: { node: nodeParam }, search: { tab }, replace })
   const sections: { id: SettingsTab; label: string; content: () => ReactNode }[] = [
     { id: 'agent', label: t('nodeSettings.tabAgent'), content: () => <AgentTab nodeId={nodeId} /> },
@@ -47,6 +49,7 @@ export function NodeSettingsPage({ tab, review, mirrorDevice }: { tab?: Settings
     ...(hasTwin ? [{ id: 'twin' as const, label: t('nodeSettings.tabTwin'), content: () => <TwinTab nodeId={nodeId} /> }] : []),
     ...(hasMirror ? [{ id: 'mirror' as const, label: t('mirror.kind'), content: () => <MirrorLinks key={nodeId} node={entry} /> }] : []),
     ...(hasPreview ? [{ id: 'preview' as const, label: t('nodeSettings.tabPreview'), content: () => <PreviewTab nodeId={nodeId} /> }] : []),
+    ...(hasIntegrations ? [{ id: 'integrations' as const, label: t('integrations.title'), content: () => <IntegrationsTab key={nodeId} nodeId={nodeId} /> }] : []),
     { id: 'about', label: t('nodeSettings.tabAbout'), content: () => <AboutTab nodeId={nodeId} /> },
   ]
   const current = sections.find((x) => x.id === shown) ?? sections[0]!

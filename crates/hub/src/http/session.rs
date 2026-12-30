@@ -181,7 +181,7 @@ impl FromRequestParts<Arc<AppState>> for Authed {
 
 /// `Authorization: Bearer <token>` 里的 token。没有 `Authorization` 头返回 `Ok(None)`；有但不是 `Bearer`、或 token 为空 /
 /// 过长是 `401 unauthorized`。
-fn bearer_token(headers: &HeaderMap) -> ApiResult<Option<&str>> {
+pub(super) fn bearer_token(headers: &HeaderMap) -> ApiResult<Option<&str>> {
     let Some(raw) = headers.get(header::AUTHORIZATION) else { return Ok(None) };
     raw.to_str()
         .ok()

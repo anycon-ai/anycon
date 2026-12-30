@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 pub mod judge;
+pub use crate::integrations::gateway::{GatewayConfig, PassthroughConfig};
 pub use judge::{JudgeBackendConfig, JudgeConfig, MAX_TIMEOUT_SECS as JUDGE_MAX_TIMEOUT_SECS};
 
 use crate::util::{expand_tilde, home_dir, parse_duration, parse_size};
@@ -547,6 +548,8 @@ pub struct Config {
     pub twin: TwinConfig,
     pub mirror: MirrorConfig,
     pub direct: DirectConfig,
+    pub integration_listen: Option<std::net::SocketAddr>,
+    pub integration_gateway: Option<GatewayConfig>,
     pub notify: NotifyConfig,
     pub update: UpdateConfig,
     pub log: LogConfig,
@@ -1381,6 +1384,17 @@ mod tests {
 
     fn write(dir: &Path, body: &str) {
         std::fs::write(dir.join("config.toml"), body).unwrap();
+    }
+
+    #[test]
+    fn integration_config_set_persists_local_listener_and_receiver() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        set_value(&paths, "integration_listen", "127.0.0.1:8909").unwrap();
+        set_value(&paths, "integration_gateway.receiver_url", "https://hooks.example.test").unwrap();
+        let cfg = Config::load(&paths).unwrap();
+        assert_eq!(cfg.integration_listen, Some("127.0.0.1:8909".parse().unwrap()));
+        assert_eq!(cfg.integration_gateway.unwrap().receiver_url, "https://hooks.example.test");
     }
 
     #[test]

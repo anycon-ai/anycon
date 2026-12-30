@@ -1,0 +1,99 @@
+id = "github"
+version = "1.0.0"
+protocol = 1
+entry = "platform-plugin"
+args = ["run", "github"]
+capabilities = ["receive.http", "reply.text"]
+sender_config = "allowed_senders"
+
+[secrets]
+webhook_secret = ["receive.http"]
+app_private_key = ["reply.text"]
+
+[http]
+content_types = ["application/json"]
+headers = ["x-hub-signature-256", "x-github-event", "x-github-delivery"]
+timeout_ms = 3000
+hosted_verifier = "github.hmac.v1"
+hosted_secrets = ["webhook_secret"]
+
+[label]
+zh = "GitHub"
+en = "GitHub"
+
+[source_fields]
+repository_id = "repository_id"
+
+[[fields]]
+key = "repository_id"
+kind = "id"
+required = true
+label = { en = "Repository ID", zh = "仓库 ID" }
+
+[[fields]]
+key = "repository"
+kind = "text"
+label = { en = "Repository owner/name (required for replies)", zh = "仓库 owner/name（回复必填）" }
+
+[[fields]]
+key = "installation_id"
+kind = "id"
+label = { en = "GitHub App installation ID (required for replies)", zh = "GitHub App 安装 ID（回复必填）" }
+
+[[fields]]
+key = "app_id"
+kind = "id"
+label = { en = "GitHub App ID (replies need Issues read and write for this repository)", zh = "GitHub App ID（回复需要此仓库的 Issues 读写权限）" }
+
+[[fields]]
+key = "allowed_senders"
+kind = "text"
+label = { en = "Allowed GitHub user IDs, comma-separated (for task comments)", zh = "允许发任务的 GitHub 用户 ID，以逗号分隔" }
+
+[[fields]]
+key = "command"
+kind = "text"
+label = { en = "Comment command (default: todo)", zh = "评论指令（默认 todo）" }
+
+[[events]]
+name = "pull_request.opened"
+kind = "signal"
+label = { en = "Pull request opened", zh = "拉取请求已打开" }
+filters = ["repository_id", "number"]
+
+[[events]]
+name = "pull_request.reopened"
+kind = "signal"
+label = { en = "Pull request reopened", zh = "拉取请求重新打开" }
+filters = ["repository_id", "number"]
+
+[[events]]
+name = "pull_request.closed"
+kind = "signal"
+label = { en = "Pull request closed", zh = "拉取请求已关闭" }
+filters = ["repository_id", "number"]
+
+[[events]]
+name = "pull_request.merged"
+kind = "signal"
+label = { en = "Pull request merged", zh = "拉取请求已合并" }
+filters = ["repository_id", "number"]
+
+[[events]]
+name = "pull_request_review.submitted"
+kind = "signal"
+label = { en = "Pull request reviewed", zh = "拉取请求已评审" }
+filters = ["repository_id", "number", "state"]
+
+[[events]]
+name = "workflow_run.completed"
+kind = "signal"
+label = { en = "Workflow completed", zh = "工作流已完成" }
+filters = ["repository_id", "workflow_id", "run_id", "run_attempt", "conclusion"]
+
+[[events]]
+name = "issue_comment.created"
+kind = "message"
+label = { en = "GitHub comment task", zh = "GitHub 评论任务" }
+filters = ["repository_id", "number", "comment_id"]
+reply = true

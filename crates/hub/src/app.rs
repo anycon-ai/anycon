@@ -30,6 +30,7 @@ const PAIRING_DAILY_WINDOW: Duration = Duration::from_secs(24 * 3600);
 /// 按 IP 的限速器（见 docs/spec/hub.md § 7.2）。
 pub struct IpLimiters {
     pub auth_token: RateLimiter,
+    pub webhook_revocation: RateLimiter,
     pub ws_upgrade: RateLimiter,
     pub pair_join: RateLimiter,
     pub invite: RateLimiter,
@@ -71,6 +72,8 @@ pub struct AccountLimiters {
     pub notify_email: KeyedLimiter<(String, NotifyCategory)>,
     /// `POST /api/preview/tokens`：每台设备每分钟（键是设备 id）。
     pub preview_tokens: KeyedLimiter<String>,
+    /// 每台节点的短期 Webhook 票据签发上限。使用已签发的票据不会消耗额度。
+    pub webhook_ticket: KeyedLimiter<String>,
 }
 
 /// 后台的「发了就不管」任务（发验证码邮件、发推送、发通知邮件）。HTTP 响应和信封转发都不等它们；
@@ -153,6 +156,7 @@ impl AppState {
         let l = &config.limits;
         let limits = IpLimiters {
             auth_token: RateLimiter::per_minute(l.auth_token_per_min),
+            webhook_revocation: RateLimiter::per_minute(30),
             ws_upgrade: RateLimiter::per_minute(l.ws_upgrade_per_min),
             pair_join: RateLimiter::per_minute(l.pair_join_per_min),
             invite: RateLimiter::per_minute(l.invite_per_min),
@@ -174,6 +178,7 @@ impl AppState {
             notify_device: KeyedLimiter::new(l.notify_per_min_per_device, minute),
             notify_email: KeyedLimiter::new(1, config.timing.notify_email_dedupe),
             preview_tokens: KeyedLimiter::new(l.preview_tokens_per_min_per_device, minute),
+            webhook_ticket: KeyedLimiter::new(64, minute),
         };
         let preview_budget = ByteBudgets::per_minute(l.preview_bytes_per_min);
         let broker = Broker::new(config.timing.pair_ttl, config.timing.pair_confirm_timeout);

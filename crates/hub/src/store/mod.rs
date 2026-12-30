@@ -28,6 +28,8 @@ macro_rules! sample_columns {
 #[cfg(test)]
 mod conformance;
 mod oauth;
+#[macro_use]
+mod webhook;
 mod postgres;
 mod sqlite;
 
@@ -170,6 +172,16 @@ pub struct NewDevice {
     pub platform: String,
     pub origin: Option<String>,
     pub token_hash: String,
+}
+
+/// 短期 Webhook 票据只保存哈希。入口的持久证明每次签发时重新核对。
+pub struct NewWebhookTicket<'a> {
+    pub account: &'a str,
+    pub node: &'a str,
+    pub route: &'a str,
+    pub proof_hash: &'a str,
+    pub ticket_hash: &'a str,
+    pub expires_at_ms: u64,
 }
 
 /// 一台设备「此刻被看到了」：[`Store::touch_devices_seen`] 的一项。
@@ -934,6 +946,34 @@ pub trait Store: Send + Sync + 'static {
     async fn list_preview_labels(&self, node_id: &str) -> StoreResult<Vec<String>>;
     /// 设备签发的、库里还有的令牌（含过期未清的），按签发时间。
     async fn list_preview_tokens_of_device(&self, device_id: &str) -> StoreResult<Vec<PreviewToken>>;
+
+    // ---- Webhook 入口 ----
+    async fn register_webhook_route(
+        &self,
+        account: &str,
+        node: &str,
+        registration: &anycon_protocol::webhook::RouteRegistration,
+        now_ms: u64,
+    ) -> StoreResult<bool>;
+    async fn authorize_webhook_route(
+        &self,
+        route: &str,
+        bearer_hash: Option<&str>,
+    ) -> StoreResult<Option<anycon_protocol::webhook::RouteOwner>>;
+    async fn issue_webhook_ticket(&self, ticket: NewWebhookTicket<'_>) -> StoreResult<bool>;
+    async fn list_webhook_routes(
+        &self,
+        account: &str,
+        after: &str,
+    ) -> StoreResult<Vec<anycon_protocol::webhook::RouteEntry>>;
+    async fn revoke_webhook_route(
+        &self,
+        account: &str,
+        node: Option<&str>,
+        route: &str,
+        now_ms: u64,
+    ) -> StoreResult<bool>;
+    async fn confirm_webhook_revocation(&self, route: &str, node: &str, proof_hash: &str) -> StoreResult<bool>;
 
     // ---- 审计 ----
     async fn insert_audit(&self, entry: NewAudit, now_ms: u64) -> StoreResult<()>;

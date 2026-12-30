@@ -190,6 +190,7 @@ Your browser and the daemon connect outbound to the hub. Noise encrypts session 
 </p>
 
 - Session history is stored **on your machine** (the daemon), never on the hub. The daemon and every client talk over **Noise end-to-end encryption**. The hub sees metadata: which device talks to which, when, and how many bytes, plus account-level data like device names and account identifiers. The byte count of a compressed message also reflects how compressible its content is.
+- **[Integration plugins](docs/spec/integrations.md) run as your OS user.** Install only code you trust. Local credentials rely on OS file permissions. Platforms receive the notifications and replies you send. With TLS passthrough your node must be online. If you opt into hosted reception, the separate receiver can read complete webhooks and use the incoming verification secrets even while your node is online. It queues encrypted copies until the node acknowledges them or 48 hours elapse. Session encryption does not cover third-party webhooks.
 - **The Web UI's code is served by the hub.** A malicious or compromised hub could serve modified JavaScript and read keys and plaintext in your browser. Using the Web UI therefore means trusting the operator of that hub. For sensitive use, **self-host the hub**, or use the **CLI / SDK**, whose code you install yourself. Local direct connection (off by default) only changes where a node's traffic flows from a browser on the same machine; the Web UI's code still comes from the hub.
 - **A judgement backend is used only if you configure one.** Once configured, Twin and rule extraction send to-do items, rules and session excerpts to it. With an `api` backend the daemon sends them over HTTPS straight to the model service you configured, not through the hub. With an `agent` backend your local agent CLI sends them to its own model service.
 - **Mirroring is used only if you set up a connection.** Once you do, a session on the node that has the project can use an agent on another node: the files the session reads, command output and your messages enter the agent process on that node and are sent to the model provider under its login. That agent can read files in the session's working directory (except inside `.git`), and the git history of its current commit, without approval; writing files and running commands are approved according to the session's permission mode. One mode, Auto, lets that agent's own reviewer approve commands instead of you; it exists only on links where you switched on trust in the other node's reviewer (off by default), and this node cannot verify what the reviewer did. A flow can use such an agent for a role too; a run then opens many of these sessions by itself. Traffic between the two nodes stays end-to-end encrypted, and the hub sees only metadata.
@@ -226,6 +227,8 @@ The hub prints the admin token once on first start. This example uses a TLS reve
 </details>
 
 ## Documentation
+
+[Connect GitHub, Feishu and Telegram](docs/integrations.md) (Chinese) · [Plugin protocol](docs/spec/integration-plugins.md) (Chinese)
 
 [User guides](https://anycon.ai/docs/) · [CLI](https://anycon.ai/docs/cli/) · [TypeScript SDK](packages/sdk) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md)
 

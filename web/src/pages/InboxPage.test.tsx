@@ -3,10 +3,12 @@
 import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PermissionOption, PermissionKind } from '@/protocol'
-import { nodeEntry, summary } from '@/test/factories'
+import type { IntegrationInboxItem, PermissionOption, PermissionKind } from '@/protocol'
+import { nodeEntry, nodeInfo, summary } from '@/test/factories'
+import { FakeRpc } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
 import { resetViewport, setViewport } from '@/test/viewport'
+import { setRpc } from '@/transport/instance'
 import { useEnroll } from '@/stores/enroll'
 import { ARM_DELAY_MS } from '@/features/inbox/arming'
 import { useInflight } from '@/features/session/inflight'
@@ -143,6 +145,75 @@ describe('list', () => {
     render(<InboxPage />)
     expect(rows()).toHaveLength(0)
     expect(screen.getByTestId('inbox-in-progress-count')).toHaveTextContent('1')
+  })
+})
+
+describe('external tasks on desktop', () => {
+  const externalItem: IntegrationInboxItem = {
+    id: 'incoming-task',
+    connection_id: 'github',
+    connection_label: 'Project repository',
+    event: 'issue_comment.created',
+    received_at_ms: 1_700_000_000_000,
+    source: { repository_id: '123', number: '10' },
+    can_reply: true,
+    text: 'Inspect the latest report',
+  }
+  let rpc: FakeRpc
+
+  beforeEach(() => {
+    rpc = new FakeRpc()
+    rpc.handlers['integration.inbox'] = () => ({ items: [externalItem] })
+    setRpc(rpc)
+    const info = nodeInfo({ node_id: A })
+    info.capabilities.integrations = true
+    useNodes.setState((s) => ({ byId: { ...s.byId, [A]: nodeEntry({ id: A, name: 'alpha', info }) } }))
+  })
+
+  afterEach(() => setRpc(null))
+
+  it('centers an external-only list and keeps the reply draft when a permission request opens the split pane', async () => {
+    const user = setup()
+    render(<InboxPage />)
+    const text = await screen.findByText('Inspect the latest report')
+    expect(text.closest('.max-w-page-narrow')).toBeInTheDocument()
+    expect(screen.getByTestId('inbox-list')).not.toHaveClass('xl:w-[360px]')
+    expect(screen.queryByTestId('inbox-detail-pane')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Reply to source' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Reply to source' })
+    await user.type(within(dialog).getByRole('textbox', { name: 'Reply text' }), 'Draft reply.')
+    act(() => seed({ pending: [req('incoming')] }))
+    expect(within(screen.getByTestId('inbox-detail-pane')).getByTestId('permission-card')).toHaveAttribute('data-request', 'incoming')
+    expect(screen.getByTestId('inbox-list')).toHaveClass('xl:w-[360px]')
+    expect(screen.getByRole('dialog', { name: 'Reply to source' })).toBe(dialog)
+    expect(within(dialog).getByRole('textbox', { name: 'Reply text' })).toHaveValue('Draft reply.')
+
+    act(() => useSessions.getState().resolvePending(A, 'incoming'))
+    expect(within(screen.getByTestId('inbox-detail-pane')).getByTestId('inbox-ghost')).toBeInTheDocument()
+  })
+
+  it('stays centered on an empty older page and when only an external warning remains', async () => {
+    rpc.handlers['integration.inbox'] = (params) => (params as { cursor?: string }).cursor
+      ? { items: [] }
+      : { items: [externalItem], next_cursor: 'older-page' }
+    const user = setup()
+    render(<InboxPage />)
+    await user.click(await screen.findByRole('button', { name: 'Older external tasks on alpha' }))
+    expect(screen.queryByText('Inspect the latest report')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Latest external tasks on alpha' })).toBeInTheDocument()
+    expect(screen.queryByTestId('inbox-detail-pane')).toBeNull()
+
+    act(() => useNodes.getState().setConn(A, 'noise_failed'))
+    expect(screen.getByText('External tasks on alpha are unavailable to this device.')).toBeInTheDocument()
+    expect(screen.queryByTestId('inbox-detail-pane')).toBeNull()
+  })
+
+  it('retains the split layout while waiting for a notification target', async () => {
+    render(<InboxPage locate={{ node: 'cccccccc', session: 's-outside' }} />)
+    expect(await screen.findByText('Inspect the latest report')).toBeInTheDocument()
+    expect(screen.getByTestId('inbox-unknown-node')).toBeInTheDocument()
+    expect(screen.getByTestId('inbox-detail-pane')).toBeInTheDocument()
   })
 })
 

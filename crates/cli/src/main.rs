@@ -11,6 +11,7 @@ mod error;
 mod flow_cmds;
 mod follow;
 mod init_wizard;
+mod integration_cmds;
 mod mcp;
 mod mirror_cmds;
 mod node_links;
@@ -86,6 +87,8 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::Flow(c) => flow_cmds::flow(&app, c).await,
         Command::Mirror(c) => mirror_cmds::mirror(&app, c).await,
         Command::Rule(c) => rule_cmds::rule(&app, c).await,
+        Command::Plugin(c) => integration_cmds::plugin(&app, c).await,
+        Command::Integration(c) => integration_cmds::integration(&app, c).await,
         Command::Mcp(a) => mcp::run(&app, a).await,
         Command::WorkspaceMcp => mcp::workspace::run().await,
         Command::Audit(a) => commands::audit(&app, a).await,

@@ -9,6 +9,8 @@
 | [web.md](web.md) | 路由、三种布局、每个页面、模型 / 思考 / 权限的选择方式、状态层与 IndexedDB、通知、PWA、快捷键、i18n |
 | [cli.md](cli.md) | 全部子命令、本机 socket 与经 hub 两条通道、输出约定、`doctor` |
 | [sdk.md](sdk.md) | Python / TS SDK 的客户端方向与节点方向 API、错误、发布 |
+| [integrations.md](integrations.md) | 平台插件、GitHub 与飞书和 Telegram 收发、[hub 两种接收方式](integrations.md#31-在-hub-登记公网入口)、[接入指南](../integrations.md) |
+| [integration-plugins.md](integration-plugins.md) | 插件清单、进程协议、托管验证、队列与交付保证 |
 
 读的顺序：daemon → web → hub → cli → sdk。daemon 的 § 5 / § 6 是其余几份的共同依赖——客户端不内置任何 agent 知识，全部来自 daemon 的 `agent.list`。
 

@@ -5147,3 +5147,8 @@ agent_input { kind, text, message_ids?, request_id?, truncated? }
 - adapter 给 agent 程序的协议层应答：不认识的请求回的错误（`unsupported control request: …`、`method not supported: …`）、选了哪个选项、设置的值。收的是 agent 的程序；它会不会把错误的文字转述给模型由 agent 决定，anycon 不记。
 - agent 自己的系统提示、项目说明文件、它自己装的 skill、插件和 MCP server：anycon 不读、不改。
 
+## 32. 平台集成
+
+[集成宿主](../../crates/daemon/src/integrations/)与 agent 适配器分开。宿主管理已安装的本机插件、每连接进程和凭据、来源与动作规则、外部待处理、发送队列和公网入口。状态通过 `node.info.capabilities.integrations` 声明。配置键 `integration_listen` 和 `integration_gateway` 均为可选的本机启动配置。未配置时不开放收件端口或公网入口。
+
+外部消息不能直接触发会话、流程、Twin 或审批。收下操作复用清单校验，在同一 SQLite 事务里创建普通清单项并关联来信。通知在现有类别、去重和会话状态判定之后进入有界队列，不等待发送方。不会生成额外的 agent 提示词。接收方式、授权和数据保留见[平台规格](integrations.md)和[插件接口](integration-plugins.md)。

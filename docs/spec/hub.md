@@ -153,7 +153,7 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
    - 最后写入唯一留下的一行审计 `account_deleted`：`account_id` 是被删的账号，`detail.by` 是 `self` 或 `admin`，没有 IP 和 UA
 2. **内存里，库提交之后**：中止这个账号设备上进行中的配对撮合和接入会话，把账号的每一条连接——永久连接、带它登录 cookie 的临时连接、预览连接——以 `4004 revoked` 关闭。先删库再关连接：关闭到删库之间想重连的设备，token 已经查不到了
 
-会话历史在节点上，hub 不碰，删账号也不影响它们；节点要接入别的账号或 hub 得重新配对。日志只记谁发起的（`self` / `admin`）和规模（设备数、连接数），不记账号 id。取舍见 [ADR-40](../decisions.md#adr-40-multi-模式开放注册管理员配额账号删除和-oauth-绑定)。
+Webhook 登记随账号删除。已分配的透传主机名摘要和原账号与节点组合的摘要永久保留，用来防止把域名转给其他节点。会话历史在节点上，删除账号不影响它们。节点要接入别的账号或 hub 得重新配对。日志只记谁发起的（`self` / `admin`）和规模（设备数、连接数），不记账号 id。取舍见 [ADR-40](../decisions.md#adr-40-multi-模式开放注册管理员配额账号删除和-oauth-绑定)。
 
 ### 2.7 账号停用
 
@@ -604,3 +604,19 @@ base-uri 'none'; form-action 'none'
 | 和 Web UI 共用渲染进程 | 浏览器的进程隔离按站划分，同站的页面可能在同一个进程里，对 Spectre 一类旁路攻击的隔离比跨站弱 | 同左 |
 
 所以同站适合：这个域名下只有 hub（或只有你信得过预览代码的东西），hub 上的账号都是自己人。域名下还有别的重要站点时，用另一个域名，或者 Public Suffix List 里的动态 DNS 子域（[deploy.md § 4](../deploy.md#4-反向代理)）。
+
+## 14. Webhook 入口登记
+
+[公网接收](integrations.md#31-在-hub-登记公网入口)需要独立部署接收服务。hub 主站仅处理入口元数据与授权。以下接口在 `/api/webhook/routes` 下，沿用既有账号、设备认证和写请求要求。
+
+| HTTP 方法及相对路径 | 身份与用途 |
+|---|---|
+| `GET` | 当前账号列出有效的入口 ID、节点、模式、透传主机名。每页至多 256 条，下一页传 `?after=<末条 ID>` |
+| `POST` | 已登记的 daemon 为本节点申请入口，按节点限制数量，透传域名必须匹配运营者的分配 |
+| `GET /{id}`、`DELETE /{id}` | daemon 查询或撤销自己的入口 |
+| `DELETE /{id}/account` | 已登录账号紧急撤销本账号入口，节点丢失后仍可操作。会放弃积压 |
+| `POST /{id}/revocation` | 凭原节点 ID 和入口凭据核实已有的撤销记录，供设备重新配对后清理本地状态。没有撤销或领取权限 |
+| `POST /{id}/ticket` | 节点证明路由归属，申请供接收服务查验的短期票据 |
+| `POST /{id}/access` | 独立接收服务使用服务凭据核对有效性，执行节点操作时同时验证票据 |
+
+SQLite 和 Postgres 保存相同的登记信息。主站没有平台回调 HTTP 路由。配置变量、域名分配和部署限制见[自建指南](../integrations.md#6-自建-hub-的运营者)。设备信封的 `queue_enabled` 与此功能无关。

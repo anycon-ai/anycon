@@ -254,3 +254,9 @@ anycon.serve(hub="https://hub.anycon.ai", name="twin-host", workspace="~/twins")
 ## 规则同步范围
 
 TS SDK 的 `node.rules.add({ text, sync?: "node" | "group" })` 和 `node.rules.update({ id, sync?: "node" | "group" })` 透传范围，只写当前连接的节点；SDK 不跨节点同步，也没有同组 outbox。缺省新建 node，项目规则和 pending 不能 group；agent 新建强制 pending / node。add 也接受 disabled / rejected，供调用方恢复期望状态。跨节点同步由 Web 完成，见 [daemon.md § 23.8](daemon.md#238-同组节点之间的同步)。
+
+## 7. 平台集成
+
+TypeScript 的 `node.integrations` 提供 `status()`、`inbox(params?)`、`accept(params)`、`ignore(id)`、`pause(id)` 和 `reply(params)`。调用前检查节点能力。回复使用原条目 ID 和用户确认的全文，重试同一请求沿用同一个 `request_id`。插件安装、交付凭据、开放入口和指定任意目标主动发送的本机方法不在 SDK 中。见[集成协议](../protocol.md#13-平台集成)。
+
+用 `node.integrations.inbox({ pending_only: true })` 查询待处理的来信。如果响应中有 `next_cursor`，沿用筛选条件，将该值传给下一页的 `cursor`。每个节点分别翻页。

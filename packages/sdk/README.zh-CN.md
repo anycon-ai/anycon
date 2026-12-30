@@ -148,6 +148,24 @@ node.on('todo_changed', (c) => console.log(c.id, c.deleted ? 'deleted' : c.todo)
 - `list` 按 `(updated_ms, id)` 翻页：`has_more` 为 true 时，把最后一项的 `{ updated_ms, id }` 作为 `before` 取下一页。一页可能少于 `limit`（每页 1 MiB 的字节预算）。翻页期间被改过的项可能出现两次（按 `id` 去重）或被跳过（`todo_changed` 会补上）。
 - 错误：`invalid`（`field` 是出问题的参数；清单满了时 `reason` 是 `too_many` / `too_many_unreviewed`）和 `not_found`，都是 `RpcError`。
 
+## 平台收件箱（ADR-92）
+
+已配对且有权限的客户端先检查节点能力。按页读取来信，每个节点单独保存游标和筛选条件。
+
+```ts
+if ((await node.info()).capabilities.integrations === true) {
+  const filter = { pending_only: true, limit: 40 }
+  const page = await node.integrations.inbox(filter)
+  const cursor = page.next_cursor
+  const loadOlder = cursor ? () => node.integrations.inbox({ ...filter, cursor }) : undefined
+  // 将 page.items 按不可信的纯文本展示。有 loadOlder 时提供翻页操作。
+}
+```
+
+先展示来源和发送者，再调用 `accept({ id, title, description, project })` 收下，或用 `ignore(id)` 忽略。收下后生成一条清单项。条目的 `can_reply` 为真时，先让用户确认原帖和完整回复，再调用 `reply({ id, text, request_id })`。每次确认新回复都用新 ID。RPC 响应丢失时，原样重试并沿用同一 ID。用 `status()` 查看投递结果。状态为 `uncertain` 时，先核对原帖再决定是否重发。
+
+`pause(connectionId)` 可以暂停本机连接。已登记公网入口的连接要先在节点上关闭入口。安装插件、交付凭据、开放公网接收和指定目标主动发消息都使用[节点 CLI](../../docs/integrations.md)。
+
 ## Twin（ADR-54）
 
 `node.twin` 是 `twin.*` 的在线薄封装，需要 `(await node.info()).capabilities.twin === true`。不缓存、不重放；未知节点能力或旧 daemon 由调用方隐藏入口，直接调用旧节点会得到 `RpcError`（`unsupported`）。Twin 不批准权限。问题和理由由模型写成，只作为不可信的纯文字显示。

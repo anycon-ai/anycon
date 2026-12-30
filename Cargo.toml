@@ -5,9 +5,11 @@ members = [
   "crates/agent-api",
   "crates/crypto",
   "crates/hub",
+  "crates/webhook-receiver",
   "crates/daemon",
   "crates/adapters",
   "crates/cli",
+  "crates/integration-platforms",
   "crates/windows-launcher",
 ]
 

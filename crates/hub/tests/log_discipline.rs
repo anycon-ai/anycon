@@ -20,6 +20,7 @@ use anycon_protocol::{Control, DeviceKind, Kind, NotifyCategory};
 use async_trait::async_trait;
 use common::*;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
 
@@ -67,7 +68,12 @@ async fn logs_never_contain_secrets_or_envelope_bodies() {
 
     const METRICS_TOKEN: &str = "metrics-token-that-must-not-be-logged";
     const WRONG_METRICS_TOKEN: &str = "wrong-metrics-token-that-must-not-be-logged";
-    let hub = TestHub::start_with(|c| c.metrics_token = Some(METRICS_TOKEN.into())).await;
+    let webhook_service_token = anycon_hub::util::new_secret();
+    let hub = TestHub::start_with(|c| {
+        c.metrics_token = Some(METRICS_TOKEN.into());
+        c.webhook_service_token = Some(webhook_service_token.clone());
+    })
+    .await;
     let mut secrets: Vec<(String, String)> = vec![("admin token".into(), hub.admin_token.clone())];
     // `/metrics` 的 token：对的和错的都不进日志
     for token in [METRICS_TOKEN, WRONG_METRICS_TOKEN] {
@@ -97,6 +103,64 @@ async fn logs_never_contain_secrets_or_envelope_bodies() {
     // 完整配对 + 双向转发（含离线 / 非配对 / 超大的丢弃路径）
     let seeded = hub.seed_device(DeviceKind::Daemon, "d").await;
     secrets.push(("daemon device token".into(), seeded.token.clone()));
+    let route = anycon_hub::util::new_id();
+    let proof = anycon_hub::util::new_secret();
+    let registration = anycon_protocol::webhook::RouteRegistration {
+        id: route.clone(),
+        mode: anycon_protocol::webhook::RouteMode::Hosted,
+        hostname: None,
+        bearer_hash: hex::encode(Sha256::digest(proof.as_bytes())),
+    };
+    assert_eq!(
+        hub.http
+            .post(hub.url("/api/webhook/routes"))
+            .bearer_auth(&seeded.token)
+            .header("x-anycon", "1")
+            .json(&registration)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    let ticket: anycon_protocol::webhook::RouteTicket = hub
+        .http
+        .post(hub.url(&format!("/api/webhook/routes/{route}/ticket")))
+        .bearer_auth(&seeded.token)
+        .header("x-anycon", "1")
+        .json(&json!({ "proof": proof }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    hub.http
+        .post(hub.url(&format!("/api/webhook/routes/{route}/access")))
+        .bearer_auth(&webhook_service_token)
+        .header("x-anycon", "1")
+        .json(&json!({ "bearer": ticket.bearer }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let proof_response = hub
+        .http
+        .post(hub.url(&format!("/api/webhook/routes/{route}/revocation")))
+        .header("x-anycon", "1")
+        .json(&json!({ "node_id": seeded.id, "proof": proof }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(proof_response.status(), 404);
+    secrets.extend([
+        ("webhook route proof".into(), proof),
+        ("webhook short ticket".into(), ticket.bearer),
+        ("webhook service token".into(), webhook_service_token),
+    ]);
     let mut daemon = FakeDevice::connect(&hub, Some(&seeded.token), DeviceKind::Daemon, "d").await;
     let (code, match_id) = new_code();
     let (code_pending, match_id_pending) = new_code();

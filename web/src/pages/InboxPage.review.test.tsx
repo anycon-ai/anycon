@@ -344,6 +344,13 @@ describe('the time an item was finished', () => {
     expectTime('Ready 4 min. ago')
   })
 
+  it('stays with the local result that is shown when another node’s result arrived later', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [{ seq: 3, ts_ms: ago(1), kind: 'remote_result', node_id: 'b', session_id: 'there', text: 'Done there.' }, { ...(result('Done here.') as object), ts_ms: ago(9) }], has_more: false })
+    await load(reviewItem('r1'))
+    await times()
+    expectTime('Ready 9 min. ago')
+  })
+
   it.each([
     ['a little ago', 0.5],
     ['a little ahead by the node’s clock', -0.5],

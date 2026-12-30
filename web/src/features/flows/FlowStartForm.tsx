@@ -47,8 +47,11 @@ const hostName = (agent: AgentInfo): string => cleanHintText(agent.host?.name) |
 
 function agentFor(name: string, roles: Flow['roles'], choices: Record<string, RoleChoice>, agents: AgentInfo[], prefill: Record<string, RolePrefill> = {}, resolving = new Set<string>()): AgentInfo | undefined {
   const role = roles[name]
-  const chosen = agents.find((agent) => agent.id === (choices[name]?.agentId || prefill[name]?.agent || role?.agent))
-  if (chosen) return chosen
+  // 依次试：用户的选择、上一次运行的、定义里写的；取第一个这会儿可用的
+  for (const id of [choices[name]?.agentId, prefill[name]?.agent, role?.agent]) {
+    const found = agents.find((agent) => agent.id === id)
+    if (found) return found
+  }
   if (role?.differ_from && !resolving.has(name)) {
     resolving.add(name)
     return defaultRoleAgent(agents, agentFor(role.differ_from, roles, choices, agents, prefill, resolving))
@@ -143,7 +146,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
     const noPush = declaresNoPush(agent)
     // 上一次的 agent 和显示着的不是同一个，而且不是用户自己换的：在角色框里写明
     const previous = fill?.agent ?? fill?.missingAgent
-    const gone = agent && previous !== undefined && previous !== agent.id && !choices[name]?.picked ? previous : undefined
+    const gone = agent && previous !== undefined && previous !== agent.id && !pick?.picked ? previous : undefined
     return { name, role, agent, model, declaredModel, noPush, allowPush: pick?.allowPush === true, gone }
   })
   // 有角色没选上上一次的 agent 时，上面那一行不能再说「都填好了」
@@ -236,14 +239,14 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
         const models = agent?.models ?? []
         const custom = !!agent?.allow_custom_model
         const modelName = (id: string) => cleanHintText(models.find((m) => m.id === id)?.label) || cleanHintText(id)
-        // 定义里写的模型现在不在列表里时也要有这一项，下拉里才看得到选的是什么
-        const unlisted = declaredModel && !models.some((m) => m.id === declaredModel)
-        /** 用户改了这个角色：记在显示着的 agent 上；别的 agent 的旧记录里只留「选过 agent」。 */
+        // 定义里写的、或正选着的模型现在不在列表里时也要有这一项，下拉里才看得到发出去的是什么
+        const unlisted = [...new Set([declaredModel, model])].filter((id) => id && !models.some((m) => m.id === id))
+        /** 用户改了这个角色：记在显示着的 agent 上；别的 agent 的旧记录整个不要。 */
         const edit = (patch: Partial<RoleChoice>) => {
           if (!agent) return
           setChoices((prev) => {
             const old = prev[name]
-            return { ...prev, [name]: { ...(old?.agentId === agent.id ? old : { picked: old?.picked }), agentId: agent.id, allowPush, ...patch } }
+            return { ...prev, [name]: { ...(old?.agentId === agent.id ? old : {}), agentId: agent.id, allowPush, ...patch } }
           })
         }
         const pickAgent = (id: string) => setChoices((prev) => ({ ...prev, [name]: { agentId: id, model: declaredModelOf(role, id), allowPush: false, picked: true } }))
@@ -272,7 +275,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
                 ) : (
                   <Select aria-label={modelLabel} value={model} disabled={!models.length} onValueChange={(next) => edit({ model: next })}>
                     {declaredModel ? null : <SelectOption value="">{t('options.modelAgentDefault')}</SelectOption>}
-                    {unlisted ? <SelectOption value={declaredModel}>{cleanHintText(declaredModel)}</SelectOption> : null}
+                    {unlisted.map((id) => <SelectOption key={id} value={id}>{cleanHintText(id)}</SelectOption>)}
                     {models.map((option) => <SelectOption key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</SelectOption>)}
                   </Select>
                 )}
@@ -287,7 +290,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
             {goneModel !== undefined ? (
               <p className="text-warning" role="note" data-testid={`flow-prefill-model-${name}`}>
                 {!declaredModel ? t('flows.rework.modelGone', { model: cleanHintText(goneModel) })
-                  : t(agent && offersModel(agent, declaredModel) ? 'flows.rework.modelGoneFlow' : 'flows.rework.modelGoneBoth', { model: cleanHintText(goneModel), declared: modelName(declaredModel) })}
+                  : t(agent && offersModel(agent, declaredModel) ? 'flows.rework.modelGoneFlow' : goneModel === declaredModel ? 'flows.rework.modelGoneSame' : 'flows.rework.modelGoneBoth', { model: cleanHintText(goneModel), declared: modelName(declaredModel) })}
               </p>
             ) : null}
             {overlap && other ? (

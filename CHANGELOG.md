@@ -31,7 +31,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - When starting a flow, a role for which the flow names an agent and a model no longer offers “Agent default” while that agent is selected: choosing it ran the flow’s model anyway.
-- The inbox’s ready-for-review items now say when the work actually finished, not when the to-do was last edited, and the longest-waiting ones come first by when their sessions were last active.
+- The inbox’s ready-for-review items now say when the work actually finished, not when the to-do was last edited (for work done on another node, when its result arrived), and the longest-waiting ones come first by when their sessions were last active.
 - On narrow screens, to-do flow details and the inbox’s timed-resume notices can wrap between details across two lines, keeping the resume time together.
 - On narrow screens, the actions on the review page and in the inbox’s expanded review card are always in two rows. On the review page, Drop it and Approve always stay in the same place.
 - The one-line result summary on the inbox’s ready-for-review items now shows plain text instead of Markdown marks such as backticks and asterisks.

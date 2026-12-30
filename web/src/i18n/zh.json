@@ -259,10 +259,11 @@
         "limit": "派发上限按上一次运行填好，可以改。",
         "some": "下面有些选项按上一次运行填好，可以改。"
       },
-      "agentGone": "上一次用的 {{agent}} 没有选上（不可用），这里选的是 {{current}}。",
+      "agentGone": "上一次用的 {{agent}} 没有选上（当时不可用），这里选的是 {{current}}。",
       "modelGone": "上一次用的模型 {{model}} 现在选不到，这里用 agent 的默认模型。",
       "modelGoneFlow": "上一次用的模型 {{model}} 现在选不到，这里选的是流程里写的 {{declared}}。",
       "modelGoneBoth": "上一次用的模型 {{model}} 现在选不到，流程里写的 {{declared}} 也选不到，请换一个。",
+      "modelGoneSame": "上一次用的模型 {{model}} 现在选不到（流程里写的也是它），请换一个。",
       "flowGone": "原来那次运行的流程在这个节点上已经没有了，请另选一个。",
       "of": "对较早一次运行的返工，从 {{sha}} 开始。",
       "changesSince": "这里显示的改动是从上一次的结果 {{sha}} 算起的。",

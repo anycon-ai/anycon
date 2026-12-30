@@ -201,3 +201,68 @@ async fn feishu_custom_requires_an_unambiguous_delivery_confirmation() {
     assert!(matches!(connection.send(send(&[])).await, Outcome::Uncertain));
     assert!(matches!(connection.send(send(&[])).await, Outcome::Unauthorized));
 }
+
+fn telegram_update(config: &[(&str, &str)], extra: serde_json::Value) -> Option<IntegrationEvent> {
+    let mut base = vec![("chat_id", "-14"), ("bot_id", "29"), ("bot_username", "demo_bot"), ("allowed_senders", "31")];
+    base.extend_from_slice(config);
+    let (connection, _) = mock(
+        Platform::Telegram,
+        vec![Capability::ReceiveHttp],
+        &base,
+        &[("secret_token", "synthetic-secret-token")],
+        [],
+    );
+    let mut update = json!({"update_id":5, "message":{
+        "message_id":77, "date":1, "chat":{"id":-14,"type":"supergroup"},
+        "from":{"id":31,"is_bot":false}, "text":"/todo@demo_bot synthetic task"
+    }});
+    update["message"].as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    telegram::event(&connection, &update)
+}
+
+#[tokio::test]
+async fn telegram_treats_only_topic_messages_as_threaded() {
+    let topic = [("thread_id", "7")];
+    let reply = json!({"message_thread_id":7});
+    let in_topic = json!({"message_thread_id":7, "is_topic_message":true});
+
+    let event = telegram_update(&[], reply.clone()).expect("a plain reply is outside any topic");
+    assert!(!event.fields.contains_key("thread_id"));
+    assert!(telegram_update(&[], json!({})).is_some());
+    assert!(telegram_update(&[], in_topic.clone()).is_none());
+
+    let event = telegram_update(&topic, in_topic).unwrap();
+    assert_eq!(event.fields["thread_id"], "7");
+    assert!(telegram_update(&topic, reply).is_none());
+    assert!(telegram_update(&topic, json!({})).is_none());
+    assert!(telegram_update(&topic, json!({"message_thread_id":8, "is_topic_message":true})).is_none());
+    assert!(telegram_update(&topic, json!({"is_topic_message":true})).is_none());
+}
+
+#[tokio::test]
+async fn telegram_checks_that_the_sent_message_landed_outside_or_inside_the_topic() {
+    let response = |extra: serde_json::Value| {
+        let mut result = json!({"message_id":99, "chat":{"id":-14}, "reply_to_message":{"message_id":77}});
+        result.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        FakeResponse::json(StatusCode::OK, json!({"ok":true, "result":result}))
+    };
+    let (connection, _) = mock(
+        Platform::Telegram,
+        vec![Capability::ReplyText],
+        &[("chat_id", "-14"), ("bot_id", "29")],
+        &[("bot_token", "29:synthetic-bot-token")],
+        [response(json!({"message_thread_id":12})), response(json!({"message_thread_id":12,"is_topic_message":true}))],
+    );
+    assert!(matches!(connection.send(reply("[-14,null,77]")).await, Outcome::Sent { .. }));
+    assert!(matches!(connection.send(reply("[-14,null,77]")).await, Outcome::Uncertain));
+
+    let (connection, _) = mock(
+        Platform::Telegram,
+        vec![Capability::ReplyText],
+        &[("chat_id", "-14"), ("bot_id", "29"), ("thread_id", "7")],
+        &[("bot_token", "29:synthetic-bot-token")],
+        [response(json!({"message_thread_id":7,"is_topic_message":true})), response(json!({}))],
+    );
+    assert!(matches!(connection.send(reply("[-14,7,77]")).await, Outcome::Sent { .. }));
+    assert!(matches!(connection.send(reply("[-14,7,77]")).await, Outcome::Uncertain));
+}

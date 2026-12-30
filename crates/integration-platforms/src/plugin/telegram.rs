@@ -113,9 +113,11 @@ pub(super) fn event(connection: &Connection, update: &Value) -> Option<Integrati
     if Some(chat) != connection.config("chat_id").and_then(chat_id) {
         return None;
     }
-    let thread = match received.get("message_thread_id") {
-        Some(thread) => Some(thread.as_u64().filter(|id| *id > 0)?),
-        None => None,
+    // 普通超级群的回复也带 `message_thread_id`，只有 `is_topic_message` 为真才是话题消息。
+    let thread = if received["is_topic_message"] == true {
+        Some(received["message_thread_id"].as_u64().filter(|id| *id > 0)?)
+    } else {
+        None
     };
     if thread != thread_id(connection)
         || received.get("sender_chat").is_some()
@@ -194,8 +196,13 @@ pub(super) async fn send(connection: &Connection, request: IntegrationPluginSend
         connection.api.request("api.telegram.org", &format!("/bot{token}/sendMessage"), None, Some(body), true).await?;
     if response.data["ok"] == true {
         let message = &response.data["result"];
+        // 指定话题时响应须是同一话题。未指定时响应不能落在话题里，回复串标识不算话题。
+        let misplaced = match thread {
+            Some(thread) => message["message_thread_id"].as_u64() != Some(thread),
+            None => message["is_topic_message"] == true,
+        };
         if message["chat"]["id"].as_i64() != Some(chat)
-            || message.get("message_thread_id").map(Value::as_u64) != thread.map(Some)
+            || misplaced
             || reply_to.is_some_and(|id| message["reply_to_message"]["message_id"].as_u64() != Some(id))
         {
             return Err(Outcome::Uncertain);

@@ -89,7 +89,7 @@ anycon integration rule message.command inbox --source "$TG_ID"
 
 选择接收方式后，在平台通过 [`setWebhook`](https://core.telegram.org/bots/api#setwebhook) 设置同一回调地址和 `secret_token`。也可将含有 `callback_url`、`bot_token`、`secret_token` 三个字符串字段的 JSON 对象通过标准输入管道交给 `anycon-integration-platforms telegram-webhook`。工具保留平台待取更新，替换已有地址需要显式指定 `--replace-existing`。先确认这个 bot 没有其他消费者。修改 Webhook 会影响原接收方。不要在命令历史、日志或截图中暴露包含 bot token 的平台 API 请求地址。
 
-在群里发送 `/todo@example_bot 修复导出时的乱码`。用私聊时配置正数的聊天 ID 并发送 `/todo 修复导出时的乱码`。要接收指定话题，在连接设置中加 `--field thread_id=话题数字ID`。省略该字段时只收没有话题 ID 的消息。同一连接主动发消息还需授权 `send.text`，并在发送或规则中指定同一 `--target chat_id=…` 及适用的 `--target thread_id=…`。
+在群里发送 `/todo@example_bot 修复导出时的乱码`。用私聊时配置正数的聊天 ID 并发送 `/todo 修复导出时的乱码`。要接收指定话题，在连接设置中加 `--field thread_id=话题数字ID`。省略该字段时只收话题之外的消息。普通超级群里直接回复某条消息发出的命令不属于话题，照常接收。同一连接主动发消息还需授权 `send.text`，并在发送或规则中指定同一 `--target chat_id=…` 及适用的 `--target thread_id=…`。
 
 **飞书应用机器人**　打包安装 `feishu-app`，使用 `receive.http` 和可选的 `reply.text`。填写 `app_id`、`tenant_key`、`bot_open_id`、`chat_id`、`allowed_senders`，后者是允许发消息的用户 open ID，用逗号分隔。订阅[接收消息](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)，开启加密，输入 Encrypt Key 和 Verification Token。主动发信还需授权 `send.text` 并在规则或发送命令中指定同一 `--target chat_id=…`。回复需要 App Secret 和应用发消息权限。添加同样的 `message.command inbox` 规则，在群里先提及应用机器人，再输入 `/todo …`。
 

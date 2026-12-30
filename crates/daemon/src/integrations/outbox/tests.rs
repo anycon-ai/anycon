@@ -379,3 +379,36 @@ async fn a_notice_reaches_the_other_targets_and_counts_each_skipped_copy() {
     i.queue_notice(notice()).await.unwrap();
     assert_eq!(dropped(&i), 3);
 }
+
+#[tokio::test]
+async fn a_successful_start_on_the_send_path_clears_an_earlier_failure() {
+    let (tmp, i) = fixture_host().await;
+    let fail_once = tmp.path().join("integrations/plugins/fixture.test/plugin.fail-once");
+    let mut send_only = fixture_connection("room-X");
+    send_only.capabilities = vec![IntegrationCapability::SendText];
+    send_only.secrets.clear();
+    let conn = i.put_connection(send_only).await.unwrap();
+    *i.slot(&conn.id).lock().await = None;
+    std::fs::write(&fail_once, "").unwrap();
+
+    let queued = i.send(manual(&conn.id, "after a failed start")).await.unwrap();
+    i.run_delivery(job(&i, &queued.id).await).await.unwrap();
+    assert_eq!(i.connection(&conn.id).await.unwrap().condition, "failed");
+    i.run_delivery(job(&i, &queued.id).await).await.unwrap();
+    assert_eq!(job(&i, &queued.id).await.public().state, IntegrationDeliveryState::Sent);
+    assert_eq!(i.connection(&conn.id).await.unwrap().condition, "ready");
+}
+
+#[tokio::test]
+async fn a_send_leaves_the_condition_of_a_polling_connection_to_its_receiver() {
+    let (_tmp, i) = fixture_host().await;
+    let mut polling = fixture_connection("room-X");
+    polling.capabilities.push(IntegrationCapability::ReceivePoll);
+    let conn = i.put_connection(polling).await.unwrap();
+    i.set_condition(&i.connection(&conn.id).await.unwrap(), "failed").await;
+
+    let queued = i.send(manual(&conn.id, "outgoing")).await.unwrap();
+    i.run_delivery(job(&i, &queued.id).await).await.unwrap();
+    assert_eq!(job(&i, &queued.id).await.public().state, IntegrationDeliveryState::Sent);
+    assert_eq!(i.connection(&conn.id).await.unwrap().condition, "failed");
+}

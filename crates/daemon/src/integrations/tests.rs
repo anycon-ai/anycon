@@ -55,6 +55,7 @@ reply = true
 "#;
 
 const PLUGIN: &str = r#"#!/bin/sh
+if [ -e "$0.fail-once" ]; then rm "$0.fail-once"; exit 1; fi
 n=0
 while IFS= read -r line; do
     n=$((n+1))
@@ -64,6 +65,7 @@ while IFS= read -r line; do
             case "$line" in
                 *room-Y*outbound-fixture-secret*inbound-fixture-secret*) result='{"account_id":"fixture-other-account"}' ;;
                 *outbound-fixture-secret*inbound-fixture-secret*) result='{"account_id":"fixture-account"}' ;;
+                *'"secrets":{}'*) result='{"account_id":"fixture-account"}' ;;
                 *) exit 2 ;;
             esac ;;
         *webhook.handle*)

@@ -333,6 +333,10 @@ impl Integrations {
                 return self.retry(&job, 1_000, false).await;
             }
         };
+        // 不收取的连接没有接收循环，发送路径要自己清掉此前的启动失败。有接收循环的连接由它维护状态，这里改了会来回跳。
+        if !conn.has(IntegrationCapability::ReceivePoll) && !conn.has(IntegrationCapability::ReceiveStream) {
+            self.set_condition(&conn, "ready").await;
+        }
         let p = IntegrationPluginSend {
             delivery_id: job.id.clone(),
             text: job.text.clone().ok_or(Error::Plugin)?,

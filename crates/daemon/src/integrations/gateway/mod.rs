@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -91,6 +92,8 @@ pub(crate) struct Gateway {
     passthrough: Option<PassthroughConfig>,
     claimant: String,
     tickets: Mutex<BTreeMap<String, TicketSlot>>,
+    /// 时钟落后的告警发过之后，等有条目能正常打开再发下一次。
+    clock_warned: AtomicBool,
 }
 
 type TicketSlot = Arc<Mutex<Option<CachedTicket>>>;
@@ -171,6 +174,7 @@ impl Gateway {
             passthrough: config.passthrough,
             claimant: random_hex::<16>(),
             tickets: Mutex::new(BTreeMap::new()),
+            clock_warned: AtomicBool::new(false),
         })
     }
 
@@ -473,21 +477,31 @@ impl Gateway {
                 return Err(GatewayError::Unavailable);
             }
             let operation = match open_delivery(route, &owner, offer, &path, &item, now_ms()) {
-                Some((delivery, headers)) => match integrations
-                    .receive(
-                        &delivery.path,
-                        &headers,
-                        &delivery.body.0,
-                        delivery.received_at_ms,
-                        Some(&delivery.authorization),
-                    )
-                    .await
-                {
-                    Ok(response) if response.challenge.is_none() => "ack",
-                    Err(HookError::Unavailable) => return Err(GatewayError::Unavailable),
-                    _ => "quarantine",
-                },
-                None => "quarantine",
+                Ok((delivery, headers)) => {
+                    self.clock_warned.store(false, Ordering::Relaxed);
+                    match integrations
+                        .receive(
+                            &delivery.path,
+                            &headers,
+                            &delivery.body.0,
+                            delivery.received_at_ms,
+                            Some(&delivery.authorization),
+                        )
+                        .await
+                    {
+                        Ok(response) if response.challenge.is_none() => "ack",
+                        Err(HookError::Unavailable) => return Err(GatewayError::Unavailable),
+                        _ => "quarantine",
+                    }
+                }
+                // 不确认也不隔离，时钟校准后再处理。接收服务按原到期时间保留它。
+                Err(OpenError::ClockBehind) => {
+                    if !self.clock_warned.swap(true, Ordering::Relaxed) {
+                        tracing::warn!("node clock is behind the webhook receiver; hosted deliveries stay queued");
+                    }
+                    return Ok(());
+                }
+                Err(OpenError::Invalid) => "quarantine",
             };
             if operation == "quarantine" {
                 tracing::warn!("hosted webhook delivery quarantined");
@@ -510,7 +524,34 @@ fn valid_operator(operator: &str) -> bool {
     !operator.trim().is_empty() && operator.len() <= 256 && !operator.chars().any(char::is_control)
 }
 
+/// 节点时钟可以比接收服务慢这么多。
+const CLOCK_SKEW_MS: u64 = 5 * 60_000;
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpenError {
+    /// 解封或复核失败，应当隔离。
+    Invalid,
+    /// 内容核对无误，但接收时间超出了本机时钟的容许范围。
+    ClockBehind,
+}
+
 fn open_delivery(
+    route: &GatewayRoute,
+    owner: &RouteOwner,
+    offer: &HostedOffer,
+    expected_path: &str,
+    item: &ClaimedDelivery,
+    now: u64,
+) -> std::result::Result<(HostedDelivery, HeaderMap), OpenError> {
+    let (delivery, headers) =
+        unseal_delivery(route, owner, offer, expected_path, item, now).ok_or(OpenError::Invalid)?;
+    if delivery.received_at_ms > now.saturating_add(CLOCK_SKEW_MS) {
+        return Err(OpenError::ClockBehind);
+    }
+    Ok((delivery, headers))
+}
+
+fn unseal_delivery(
     route: &GatewayRoute,
     owner: &RouteOwner,
     offer: &HostedOffer,
@@ -531,7 +572,6 @@ fn open_delivery(
         || delivery.route_id != route.id
         || delivery.account_id != owner.account_id
         || delivery.node_id != owner.node_id
-        || delivery.received_at_ms > now.saturating_add(5_000)
         || delivery.received_at_ms.checked_add(offer.retention_ms) != Some(delivery.expires_at_ms)
         || !valid_id(&delivery.authorization)
         || delivery.path != expected_path
@@ -671,61 +711,108 @@ mod tests {
         hub.shutdown().await;
     }
 
-    #[test]
-    fn hosted_ciphertext_is_bound_to_local_route_owner_path_and_expiry() {
-        let gateway = Gateway::new(
-            GatewayConfig { receiver_url: "https://receipts.example.test".into(), passthrough: None },
-            "https://hub.example.test",
-            PathBuf::new(),
-        )
-        .unwrap();
-        let route = gateway.new_route("Example Receiver");
-        let offer = HostedOffer {
+    struct Sample {
+        route: GatewayRoute,
+        owner: RouteOwner,
+        offer: HostedOffer,
+        path: String,
+        item: ClaimedDelivery,
+        received_at_ms: u64,
+    }
+
+    impl Sample {
+        fn new(received_at_ms: u64) -> Self {
+            let gateway = Gateway::new(
+                GatewayConfig { receiver_url: "https://receipts.example.test".into(), passthrough: None },
+                "https://hub.example.test",
+                PathBuf::new(),
+            )
+            .unwrap();
+            let route = gateway.new_route("Example Receiver");
+            let offer = offer_for("https://receipts.example.test");
+            let owner = RouteOwner {
+                account_id: random_hex::<16>(),
+                node_id: random_hex::<16>(),
+                mode: RouteMode::Hosted,
+                hostname: None,
+                suspended: false,
+            };
+            let path = random_hex::<16>();
+            let item = seal(&route, &owner, &path, &random_hex::<16>(), received_at_ms, "application/json");
+            Self { route, owner, offer, path, item, received_at_ms }
+        }
+
+        fn open(&self, now: u64) -> std::result::Result<(HostedDelivery, HeaderMap), OpenError> {
+            open_delivery(&self.route, &self.owner, &self.offer, &self.path, &self.item, now)
+        }
+    }
+
+    fn offer_for(origin: &str) -> HostedOffer {
+        HostedOffer {
             operator: "Example Receiver".into(),
-            origin: "https://receipts.example.test".into(),
+            origin: origin.into(),
             notice_version: 1,
             retention_ms: HOSTED_RETENTION_MS,
             max_events: HOSTED_MAX_EVENTS,
             max_bytes: HOSTED_MAX_BYTES,
             verifiers: Vec::new(),
-        };
-        let owner = RouteOwner {
-            account_id: random_hex::<16>(),
-            node_id: random_hex::<16>(),
-            mode: RouteMode::Hosted,
-            hostname: None,
-            suspended: false,
-        };
-        let received_at_ms = 1000;
-        let expires = received_at_ms + HOSTED_RETENTION_MS;
-        let path = random_hex::<16>();
+        }
+    }
+
+    fn seal(
+        route: &GatewayRoute,
+        owner: &RouteOwner,
+        path: &str,
+        authorization: &str,
+        received_at_ms: u64,
+        content_type: &str,
+    ) -> ClaimedDelivery {
+        let expires_at_ms = received_at_ms + HOSTED_RETENTION_MS;
         let delivery = HostedDelivery {
             id: random_hex::<16>(),
             route_id: route.id.clone(),
             account_id: owner.account_id.clone(),
             node_id: owner.node_id.clone(),
-            path: path.clone(),
-            authorization: random_hex::<16>(),
+            path: path.to_owned(),
+            authorization: authorization.to_owned(),
             received_at_ms,
-            expires_at_ms: expires,
-            headers: vec![("content-type".into(), ByteString(b"application/json".to_vec()))],
+            expires_at_ms,
+            headers: vec![("content-type".into(), ByteString(content_type.as_bytes().to_vec()))],
             body: ByteString(b"{\"test\":true}".to_vec()),
         };
         let bytes = rmp_serde::to_vec_named(&delivery).unwrap();
         let key = crypto_box::SecretKey::from(route.decryption_key).public_key();
         let ciphertext = key.seal(&mut OsRng, &bytes).unwrap();
-        let mut item = ClaimedDelivery {
-            delivery: SealedDelivery { id: delivery.id, expires_at_ms: expires, ciphertext: ByteString(ciphertext) },
+        ClaimedDelivery {
+            delivery: SealedDelivery { id: delivery.id, expires_at_ms, ciphertext: ByteString(ciphertext) },
             lease: random_hex::<16>(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_slow_node_clock_keeps_hosted_deliveries_instead_of_rejecting_them() {
+        let sample = Sample::new(1_000_000);
+        for behind in [6_000, 4 * 60_000, CLOCK_SKEW_MS] {
+            assert!(sample.open(sample.received_at_ms - behind).is_ok());
+        }
+        assert_eq!(sample.open(sample.received_at_ms - 6 * 60_000).err(), Some(OpenError::ClockBehind));
+        let mut tampered = Sample::new(1_000_000);
+        tampered.item.delivery.ciphertext.0[40] ^= 1;
+        assert_eq!(tampered.open(tampered.received_at_ms - 6 * 60_000).err(), Some(OpenError::Invalid));
+    }
+
+    #[test]
+    fn hosted_ciphertext_is_bound_to_local_route_owner_path_and_expiry() {
+        let Sample { route, owner, offer, path, mut item, received_at_ms } = Sample::new(1000);
+        let expires = received_at_ms + HOSTED_RETENTION_MS;
         let (valid, headers) = open_delivery(&route, &owner, &offer, &path, &item, expires - 1).unwrap();
         assert_eq!(valid.received_at_ms, received_at_ms);
         assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-        assert!(open_delivery(&route, &owner, &offer, &path, &item, expires).is_none());
-        assert!(open_delivery(&route, &owner, &offer, &random_hex::<16>(), &item, expires - 1).is_none());
+        assert!(open_delivery(&route, &owner, &offer, &path, &item, expires).is_err());
+        assert!(open_delivery(&route, &owner, &offer, &random_hex::<16>(), &item, expires - 1).is_err());
         let wrong = RouteOwner { account_id: random_hex::<16>(), ..owner.clone() };
-        assert!(open_delivery(&route, &wrong, &offer, &path, &item, expires - 1).is_none());
+        assert!(open_delivery(&route, &wrong, &offer, &path, &item, expires - 1).is_err());
         item.delivery.expires_at_ms += 1;
-        assert!(open_delivery(&route, &owner, &offer, &path, &item, expires - 1).is_none());
+        assert!(open_delivery(&route, &owner, &offer, &path, &item, expires - 1).is_err());
     }
 }

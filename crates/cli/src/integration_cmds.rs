@@ -625,7 +625,7 @@ fn print_status(result: &IntegrationStatus) {
         );
     }
     if result.dropped_notices > 0 {
-        println!("Dropped node notices: {}", result.dropped_notices);
+        println!("Dropped automatic messages: {}", result.dropped_notices);
     }
 }
 

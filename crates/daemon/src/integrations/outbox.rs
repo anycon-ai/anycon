@@ -33,6 +33,15 @@ pub(super) struct RoutedText<'a> {
     pub notice: Option<&'a Notice>,
 }
 
+/// 一个事件按规则排队的结果。
+#[derive(Default)]
+pub(super) struct Routed {
+    /// 本次排上或此前已经排过的目标数。
+    pub accepted: u64,
+    /// 因队列已满跳过的目标数。
+    pub full: u64,
+}
+
 #[derive(FromRow)]
 struct Delivery {
     id: String,
@@ -137,7 +146,7 @@ impl Integrations {
         tx: &mut Tx<'_>,
         rules: &[&IntegrationRule],
         input: RoutedText<'_>,
-    ) -> Result<()> {
+    ) -> Result<Routed> {
         let RoutedText { key, authorization, authorization_scope, label, notice } = input;
         let mut targets: BTreeMap<(&str, &IntegrationFields), Option<&str>> = BTreeMap::new();
         for rule in rules.iter().filter(|rule| rule.action == IntegrationAction::Send) {
@@ -154,6 +163,7 @@ impl Integrations {
             }
         }
         let notice = notice.map(encode).transpose()?;
+        let mut routed = Routed::default();
         for ((id, target), alias) in targets {
             let target = encode(target)?;
             let conn: Option<Connection> = sqlx::query_as("SELECT * FROM integration_connections WHERE id=?")
@@ -161,7 +171,7 @@ impl Integrations {
                 .fetch_optional(&mut **tx)
                 .await?;
             let Some(conn) = conn.filter(|conn| conn.can_deliver(IntegrationCapability::SendText)) else { continue };
-            enqueue(
+            let queued = enqueue(
                 tx,
                 Send {
                     key: digest_key(("automatic", key, id, &target))?,
@@ -175,9 +185,14 @@ impl Integrations {
                     reply_ref: None,
                 },
             )
-            .await?;
+            .await;
+            match queued {
+                Ok(_) => routed.accepted += 1,
+                Err(Error::Busy) => routed.full += 1,
+                Err(err) => return Err(err),
+            }
         }
-        Ok(())
+        Ok(routed)
     }
 
     pub(super) async fn reply(&self, p: IntegrationReplyParams) -> Result<IntegrationDelivery> {
@@ -422,19 +437,22 @@ impl Integrations {
         if !matched.is_empty() {
             let auth = self.authorization(None).await?;
             let mut tx = self.store.pool().begin().await?;
-            self.route_text(
-                &mut tx,
-                &matched,
-                RoutedText {
-                    key: &new_id(),
-                    authorization: &auth,
-                    authorization_scope: None,
-                    label,
-                    notice: Some(&notice),
-                },
-            )
-            .await?;
+            let routed = self
+                .route_text(
+                    &mut tx,
+                    &matched,
+                    RoutedText {
+                        key: &new_id(),
+                        authorization: &auth,
+                        authorization_scope: None,
+                        label,
+                        notice: Some(&notice),
+                    },
+                )
+                .await?;
             tx.commit().await?;
+            // 提醒没有可重投的来源：满了的目标各记一份丢弃，其余照常提交。
+            self.notice_dropped.fetch_add(routed.full, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(())
     }

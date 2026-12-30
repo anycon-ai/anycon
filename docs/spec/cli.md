@@ -418,4 +418,8 @@ anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`�
 
 主动发送或回复的正文最多 8,192 个 UTF-8 字节，平台还可能施加更小的限制。CLI 支持 `--text` 和 `--text-file`，在共享机器上优先使用私有文件，以免把正文留在命令历史里。
 
+`integration accept` 不带 `--description` 时，清单项正文用来信原文；传空串则正文为空。
+
+`integration status` 的 `Dropped automatic messages` 是没能排进队列而丢掉的自动消息份数（规则转发和节点通知），重启后清零。
+
 增删改规则后，若受影响的托管来源尚未确认授权同步，CLI 在标准错误流提示本机已保存、同步完成前可能跳过事件。脚本通过 `integration status --json` 的 `connections[].hosted_authorization_pending` 查看状态。

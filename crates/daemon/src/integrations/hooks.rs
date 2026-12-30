@@ -258,6 +258,7 @@ impl Integrations {
         let config: IntegrationFields = decode(&conn.config)?;
         let mut tx = self.store.pool().begin().await?;
         let mut recent: i64 = sqlx::query_scalar("SELECT count(*) FROM integration_seen").fetch_one(&mut *tx).await?;
+        let mut dropped = 0;
         for ev in events {
             let declared = manifest
                 .events
@@ -317,7 +318,8 @@ impl Integrations {
                         && rule.filters.iter().all(|(field, value)| ev.fields.get(field) == Some(value))
                 })
                 .collect();
-            if matched.iter().any(|rule| rule.action == IntegrationAction::Inbox) {
+            let keep = matched.iter().any(|rule| rule.action == IntegrationAction::Inbox);
+            if keep {
                 let count: i64 = sqlx::query_scalar("SELECT count(*) FROM integration_inbox WHERE todo_id IS NULL")
                     .fetch_one(&mut *tx)
                     .await?;
@@ -347,18 +349,24 @@ impl Integrations {
                     .execute(&mut *tx).await?;
             }
             let label = declared.label.get("en").map_or(ev.name.as_str(), String::as_str);
-            self.route_text(
-                &mut tx,
-                &matched,
-                super::outbox::RoutedText {
-                    key: &encode(&(&conn.id, delivery_key))?,
-                    authorization: &auth,
-                    authorization_scope: Some(&conn.id),
-                    label,
-                    notice: None,
-                },
-            )
-            .await?;
+            let routed = self
+                .route_text(
+                    &mut tx,
+                    &matched,
+                    super::outbox::RoutedText {
+                        key: &encode(&(&conn.id, delivery_key))?,
+                        authorization: &auth,
+                        authorization_scope: Some(&conn.id),
+                        label,
+                        notice: None,
+                    },
+                )
+                .await?;
+            // 满了的目标只丢它自己那一份。这个事件什么都没留下时才报忙，让平台或暂存队列稍后重投。
+            if !keep && routed.accepted == 0 && routed.full > 0 {
+                return Err(Error::Busy);
+            }
+            dropped += routed.full;
         }
         if let Some(cursor) = cursor {
             sqlx::query("UPDATE integration_connections SET cursor=? WHERE id=? AND revision=?")
@@ -369,6 +377,7 @@ impl Integrations {
                 .await?;
         }
         tx.commit().await?;
+        self.notice_dropped.fetch_add(dropped, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 

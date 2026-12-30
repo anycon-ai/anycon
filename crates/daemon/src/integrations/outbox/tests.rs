@@ -281,3 +281,101 @@ async fn a_request_that_could_not_be_written_is_retried() {
     assert_eq!(sent.state, IntegrationDeliveryState::Sent);
     assert_eq!(sent.attempts, 2);
 }
+
+/// 把一个目标连接的待发队列填到单连接上限。填充行的 `revision` 为空，和真实投递区分开。
+async fn fill(i: &Integrations, connection: &str) {
+    sqlx::query(
+        "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<250) \
+         INSERT INTO integration_deliveries(id,event_key,connection_id,revision,state,created_at_ms,next_at_ms) \
+         SELECT ?1||'-'||v,?1||'-'||v,?1,'','queued',0,0 FROM n",
+    )
+    .bind(connection)
+    .execute(i.store.pool())
+    .await
+    .unwrap();
+}
+
+async fn count(i: &Integrations, query: &'static str) -> i64 {
+    sqlx::query_scalar(query).fetch_one(i.store.pool()).await.unwrap()
+}
+
+async fn routed(i: &Integrations, connection: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM integration_deliveries WHERE connection_id=? AND revision!=''")
+        .bind(connection)
+        .fetch_one(i.store.pool())
+        .await
+        .unwrap()
+}
+
+fn dropped(i: &Integrations) -> u64 {
+    i.notice_dropped.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[tokio::test]
+async fn a_full_target_drops_only_its_own_copy() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let full = i.put_connection(fixture_connection("room-Y")).await.unwrap();
+    fill(&i, &full.id).await;
+    assert!(matches!(i.send(manual(&full.id, "manual")).await, Err(Error::Busy)));
+    let inbox = i.put_rule(rule(Some(&conn.id), None, "message.command")).await.unwrap();
+    i.put_rule(rule(Some(&conn.id), Some(&full.id), "message.command")).await.unwrap();
+    let path = i.connection(&conn.id).await.unwrap().path;
+    let mut headers = fixture_headers();
+
+    i.receive(&path, &headers, b"{}", now_ms(), None).await.unwrap();
+    assert_eq!(count(&i, "SELECT count(*) FROM integration_inbox").await, 1);
+    assert_eq!(routed(&i, &full.id).await, 0);
+    assert_eq!(dropped(&i), 1);
+
+    i.delete_rule(&inbox.id).await.unwrap();
+    i.put_rule(rule(Some(&conn.id), Some(&conn.id), "message.command")).await.unwrap();
+    headers.insert("x-test-token", http::HeaderValue::from_static("synthetic-secondary"));
+    i.receive(&path, &headers, b"{}", now_ms(), None).await.unwrap();
+    assert_eq!(routed(&i, &conn.id).await, 1);
+    assert_eq!(routed(&i, &full.id).await, 0);
+    assert_eq!(dropped(&i), 2);
+}
+
+#[tokio::test]
+async fn an_event_that_nothing_accepted_stays_busy() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let full = i.put_connection(fixture_connection("room-Y")).await.unwrap();
+    fill(&i, &full.id).await;
+    i.put_rule(rule(Some(&conn.id), Some(&full.id), "message.command")).await.unwrap();
+    let path = i.connection(&conn.id).await.unwrap().path;
+
+    assert!(i.receive(&path, &fixture_headers(), b"{}", now_ms(), None).await.is_err());
+    assert_eq!(count(&i, "SELECT count(*) FROM integration_seen").await, 0);
+    assert_eq!(dropped(&i), 0);
+
+    sqlx::query("DELETE FROM integration_deliveries").execute(i.store.pool()).await.unwrap();
+    i.receive(&path, &fixture_headers(), b"{}", now_ms(), None).await.unwrap();
+    assert_eq!(routed(&i, &full.id).await, 1);
+    assert_eq!(dropped(&i), 0);
+}
+
+#[tokio::test]
+async fn a_notice_reaches_the_other_targets_and_counts_each_skipped_copy() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let full = i.put_connection(fixture_connection("room-Y")).await.unwrap();
+    i.put_rule(rule(None, Some(&conn.id), "notice.permission_requested")).await.unwrap();
+    i.put_rule(rule(None, Some(&full.id), "notice.permission_requested")).await.unwrap();
+    fill(&i, &full.id).await;
+    let notice = || Notice {
+        body: NotifyBody { category: NotifyCategory::PermissionRequested, session_id: None, detail: None },
+        permission_id: None,
+    };
+
+    i.queue_notice(notice()).await.unwrap();
+    assert_eq!(routed(&i, &conn.id).await, 1);
+    assert_eq!(routed(&i, &full.id).await, 0);
+    assert_eq!(dropped(&i), 1);
+
+    fill(&i, &conn.id).await;
+    // 全部目标都满时返回成功，调用方不会再记一次。
+    i.queue_notice(notice()).await.unwrap();
+    assert_eq!(dropped(&i), 3);
+}

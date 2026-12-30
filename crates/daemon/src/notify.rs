@@ -23,6 +23,7 @@ const DEDUPE_WINDOW: Duration = Duration::from_secs(60);
 
 pub struct Notifier {
     out: Mutex<Option<Arc<dyn NotifyOut>>>,
+    integration: Mutex<Option<std::sync::Weak<crate::integrations::Integrations>>>,
     config: Arc<ConfigStore>,
     clients: Arc<Clients>,
     last: Mutex<HashMap<(String, NotifyCategory), Instant>>,
@@ -30,12 +31,22 @@ pub struct Notifier {
 
 impl Notifier {
     pub fn new(config: Arc<ConfigStore>, clients: Arc<Clients>) -> Arc<Self> {
-        Arc::new(Notifier { out: Mutex::new(None), config, clients, last: Mutex::new(HashMap::new()) })
+        Arc::new(Notifier {
+            out: Mutex::new(None),
+            integration: Mutex::new(None),
+            config,
+            clients,
+            last: Mutex::new(HashMap::new()),
+        })
     }
 
     /// 后绑定发送出口（hub 连接建好之后）。
     pub fn set_out(&self, out: Arc<dyn NotifyOut>) {
         *self.out.lock().unwrap() = Some(out);
+    }
+
+    pub(crate) fn set_integration(&self, i: &Arc<crate::integrations::Integrations>) {
+        *self.integration.lock().unwrap() = Some(Arc::downgrade(i));
     }
 
     fn fire(&self, category: NotifyCategory, session_id: &str) {
@@ -61,14 +72,29 @@ impl Notifier {
     }
 
     fn emit(&self, category: NotifyCategory, session_id: Option<String>) {
+        self.emit_checked(category, session_id, None);
+    }
+
+    fn emit_checked(&self, category: NotifyCategory, session_id: Option<String>, permission_id: Option<String>) {
+        let body = NotifyBody { category, session_id, detail: None };
+        if let Some(i) = self.integration.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade) {
+            i.notice(crate::integrations::Notice { body: body.clone(), permission_id });
+        }
         if let Some(out) = self.out.lock().unwrap().clone() {
-            out.send(NotifyBody { category, session_id, detail: None });
+            out.send(body);
         }
     }
 
     /// 每次 `permission` 事件，立即。
     pub fn permission_requested(&self, session_id: &str) {
         self.fire(NotifyCategory::PermissionRequested, session_id);
+    }
+
+    pub(crate) fn permission_requested_for(&self, session_id: &str, request_id: &str) {
+        let category = NotifyCategory::PermissionRequested;
+        if self.admit(session_id, category) {
+            self.emit_checked(category, Some(session_id.to_owned()), Some(request_id.to_owned()));
+        }
     }
 
     /// 会话完成：`turn_done`，按 `notify.turn_finished`。标了「完成后提醒」（`follow_up`）的会话只发 `follow_up`：

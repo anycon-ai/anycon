@@ -179,6 +179,24 @@ node.on('todo_changed', (c) => console.log(c.id, c.deleted ? 'deleted' : c.todo)
 - `list` pages by `(updated_ms, id)`: while `has_more` is true, pass the last item's `{ updated_ms, id }` as `before`. A page can be shorter than `limit` (1 MiB budget per page). Items changed while you page can show up twice (de-duplicate by `id`) or be skipped (`todo_changed` tells you).
 - Errors: `invalid` (`field`: the parameter; `reason` `too_many` / `too_many_unreviewed` when the list is full) and `not_found`, as `RpcError`.
 
+## Platform inbox (ADR-92)
+
+On an authorized, paired client, check the node's capabilities before opening the inbox. Fetch one page at a time. Keep the cursor and filters with the node that returned them.
+
+```ts
+if ((await node.info()).capabilities.integrations === true) {
+  const filter = { pending_only: true, limit: 40 }
+  const page = await node.integrations.inbox(filter)
+  const cursor = page.next_cursor
+  const loadOlder = cursor ? () => node.integrations.inbox({ ...filter, cursor }) : undefined
+  // Render page.items as untrusted plain text. Offer loadOlder if present.
+}
+```
+
+Show the source and sender before calling `accept({ id, title, description, project })` or `ignore(id)`. Accepting creates a to-do. If `description` is omitted, the incoming message text becomes its body; pass an empty string to leave the body empty. For an item with `can_reply`, confirm the original destination and full text before calling `reply({ id, text, request_id })`. Use a fresh request ID for each confirmed reply. If the RPC response is lost, repeat that request with the same ID. Check delivery progress with `status()`. If delivery is `uncertain`, check the original thread before sending again.
+
+Use `pause(connectionId)` for a local connection. Public endpoints must be disabled on the node first. The [node CLI](../../docs/integrations.md) handles plugin installation, credentials, public reception, and sending to a chosen target.
+
 ## Twin (ADR-54)
 
 `node.twin` is an online wrapper over `twin.*`, available when `(await node.info()).capabilities.twin === true`. It keeps no cache and replays nothing. Hide entry points on older nodes; direct calls receive `RpcError` (`unsupported`). Twin cannot approve permissions. Questions and reasons are model output: display them as untrusted plain text.

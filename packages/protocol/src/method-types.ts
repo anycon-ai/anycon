@@ -51,6 +51,14 @@ import type {
   FsListResult,
   FsReadParams,
   FsReadResult,
+  IntegrationAcceptParams,
+  IntegrationConnection,
+  IntegrationDelivery,
+  IntegrationIdParams,
+  IntegrationInbox,
+  IntegrationInboxParams,
+  IntegrationReplyParams,
+  IntegrationStatus,
   JobCancelParams,
   JobDone,
   JobProgress,
@@ -342,6 +350,12 @@ export interface RequestMethods {
   'session.diff': { params: SessionDiffParams; result: SessionDiffResult }
   'session.sync_base': { params: SessionSyncBaseParams; result: SessionSyncBaseResult }
   'session.read_file': { params: SessionReadFileParams; result: FsReadResult }
+  'integration.status': { params: Empty; result: IntegrationStatus }
+  'integration.inbox': { params: IntegrationInboxParams; result: IntegrationInbox }
+  'integration.accept': { params: IntegrationAcceptParams; result: Todo }
+  'integration.ignore': { params: IntegrationIdParams; result: Empty }
+  'integration.pause': { params: IntegrationIdParams; result: IntegrationConnection }
+  'integration.reply': { params: IntegrationReplyParams; result: IntegrationDelivery }
   'todo.list': { params: TodoListParams; result: TodoListResult }
   'todo.get': { params: TodoIdParams; result: Todo }
   'todo.add': { params: TodoAddParams; result: Todo }

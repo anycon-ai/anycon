@@ -1,0 +1,14 @@
+id = "feishu-custom"
+version = "1.0.0"
+protocol = 1
+entry = "platform-plugin"
+args = ["run", "feishu-custom"]
+capabilities = ["send.text"]
+
+[secrets]
+webhook_url = ["send.text"]
+signing_secret = ["send.text"]
+
+[label]
+zh = "飞书群自定义机器人"
+en = "Feishu custom group bot"

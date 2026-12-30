@@ -175,6 +175,14 @@ export const METHODS = {
   /** params = SessionReadFileParams → FsReadResult；会话里「读文件」调用读的图片 / 文本，只读 */
   SESSION_READ_FILE: 'session.read_file',
 
+  // 集成
+  INTEGRATION_STATUS: 'integration.status',
+  INTEGRATION_INBOX: 'integration.inbox',
+  INTEGRATION_ACCEPT: 'integration.accept',
+  INTEGRATION_IGNORE: 'integration.ignore',
+  INTEGRATION_PAUSE: 'integration.pause',
+  INTEGRATION_REPLY: 'integration.reply',
+
   // todo（清单）
   /** params = TodoListParams → TodoListResult */
   TODO_LIST: 'todo.list',

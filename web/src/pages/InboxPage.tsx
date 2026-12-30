@@ -11,6 +11,7 @@ import { Logo } from '@/components/Logo'
 import { PageHeader } from '@/components/PageHeader'
 import { SessionDot } from '@/components/StatusDot'
 import { InboxActiveContext } from '@/features/inbox/active'
+import { IntegrationInboxList, useIntegrationInbox } from '@/features/integrations/Inbox'
 import { useArmed } from '@/features/inbox/arming'
 import { displayStatus } from '@/features/session/group'
 import { SECTIONS, allItems, deriveInbox, isArmed, nowItems, type InboxItem, type InboxSectionId, type RequestItem } from '@/features/inbox/derive'
@@ -68,6 +69,7 @@ export function InboxPage({ active = true, locate, onLocateDone }: { active?: bo
   const empty = useRef<HTMLHeadingElement>(null)
   const { actions, dialogs } = useInboxActions()
   const { selected: pickedNodes, toggle } = useNodeFilter()
+  const external = useIntegrationInbox(pickedNodes, active)
   const order = useNodes((s) => s.order)
   const setDefer = useUi((s) => s.setDeferHomeNotice)
 
@@ -162,6 +164,9 @@ export function InboxPage({ active = true, locate, onLocateDone }: { active?: bo
   useMinute()
   const showNode = pickedNodes.length > 1
   const total = nowItems(model).length
+  const hasExternal = external.entries.length > 0 || external.navigation.length > 0 || external.warnings.length > 0
+  // 外部任务用对话框处理，只有外部收件时可以把列表居中。
+  const splitLayout = mode === 'split' && (!hasExternal || items.length > 0 || !!(sel.ghost || locate || target || gone))
   const outsideNote = outside ? { onShow: () => toggle(outside.nodeId, true) } : undefined
   const detail = sel.ghost ? <GhostDetail item={sel.ghost.item} hasNext={items.length > 0} onNext={sel.next} replacedBy={!!sel.ghost.replacedBy} leftSelection={sel.ghost.leftSelection} onShow={() => sel.ghost?.replacedBy && choose(sel.ghost.replacedBy)} /> : shown ? <InboxDetail key={shown.key} item={shown} armed={armed} outside={shown.key === outside?.key ? outsideNote : undefined} /> : null
 
@@ -190,7 +195,7 @@ export function InboxPage({ active = true, locate, onLocateDone }: { active?: bo
     <div ref={root} className="flex min-h-0 flex-1 flex-col" data-testid="inbox-page" data-mode={mode}>
       <PageHeader root spaceSwitcher crumbs={[{ label: t('inbox.title') }]} showNodeStatus={false} />
       <div className="flex min-h-0 flex-1">
-        <div className={cn('scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto', mode === 'split' && 'max-w-[26rem] shrink-0 border-r border-border xl:w-[360px] xl:flex-none')} data-testid="inbox-list">
+        <div className={cn('scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto', splitLayout && 'max-w-[26rem] shrink-0 border-r border-border xl:w-[360px] xl:flex-none')} data-testid="inbox-list">
           <div className="mx-auto max-w-page-narrow space-y-4 p-3 sm:p-4">
             {gone ? <GoneNotice locate={gone} onDismiss={() => setGone(null)} /> : null}
             {target && !located ? <PendingTarget target={target} nodeId={nodeId} onDismiss={() => setTarget(null)} /> : null}
@@ -219,11 +224,12 @@ export function InboxPage({ active = true, locate, onLocateDone }: { active?: bo
                 </section>
               )
             })}
-            {total === 0 && !outside && !(mode === 'inline' && sel.ghost) ? <EmptyInbox ref={empty} nodes={pickedNodes} ready={ready} active={active} /> : null}
+            <IntegrationInboxList entries={external.entries} warnings={external.warnings} navigation={external.navigation} onNavigate={external.navigate} onChange={external.refresh} active={active} />
+            {total === 0 && external.entries.length === 0 && !external.navigation.length && !external.incomplete && !outside && !(mode === 'inline' && sel.ghost) ? <EmptyInbox ref={empty} nodes={pickedNodes} ready={ready} active={active} /> : null}
             <InProgress sessions={model.inProgress} todos={model.inProgressTodos} showNode={showNode} />
           </div>
         </div>
-        {mode === 'split' ? (
+        {splitLayout ? (
           <div className="scroll-thin min-w-0 flex-1 overflow-y-auto p-6" data-testid="inbox-detail-pane">
             <div className="mx-auto max-w-page-narrow">{detail ?? <p className="text-sm text-fg-subtle">{items.length > 0 ? t('inbox.pickOne') : ''}</p>}</div>
           </div>

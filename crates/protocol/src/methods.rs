@@ -4,6 +4,14 @@
 /// D→C notification，params = PairAck
 pub const PAIR_ACK: &str = "pair.ack";
 
+// 集成
+pub const INTEGRATION_STATUS: &str = "integration.status";
+pub const INTEGRATION_INBOX: &str = "integration.inbox";
+pub const INTEGRATION_ACCEPT: &str = "integration.accept";
+pub const INTEGRATION_IGNORE: &str = "integration.ignore";
+pub const INTEGRATION_PAUSE: &str = "integration.pause";
+pub const INTEGRATION_REPLY: &str = "integration.reply";
+
 // node
 pub const NODE_INFO: &str = "node.info";
 pub const NODE_UPDATE: &str = "node.update";
@@ -446,6 +454,12 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(SESSION_DIFF, Some("SessionDiffParams"), Some("SessionDiffResult")),
     req(SESSION_SYNC_BASE, Some("SessionSyncBaseParams"), Some("SessionSyncBaseResult")),
     req(SESSION_READ_FILE, Some("SessionReadFileParams"), Some("FsReadResult")),
+    req(INTEGRATION_STATUS, None, Some("IntegrationStatus")),
+    req(INTEGRATION_INBOX, Some("IntegrationInboxParams"), Some("IntegrationInbox")),
+    req(INTEGRATION_ACCEPT, Some("IntegrationAcceptParams"), Some("Todo")),
+    req(INTEGRATION_IGNORE, Some("IntegrationIdParams"), None),
+    req(INTEGRATION_PAUSE, Some("IntegrationIdParams"), Some("IntegrationConnection")),
+    req(INTEGRATION_REPLY, Some("IntegrationReplyParams"), Some("IntegrationDelivery")),
     req(TODO_LIST, Some("TodoListParams"), Some("TodoListResult")),
     req(TODO_GET, Some("TodoIdParams"), Some("Todo")),
     req(TODO_ADD, Some("TodoAddParams"), Some("Todo")),

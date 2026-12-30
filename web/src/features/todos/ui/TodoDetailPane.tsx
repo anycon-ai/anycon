@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { copyText } from '@/lib/clipboard'
+import { IntegrationTodoSource } from '@/features/integrations/Inbox'
 import { cleanHintText } from '@/lib/hint'
 import { resolveNodeParam } from '@/lib/ids'
 import { useNodeFilter } from '@/lib/nodeFilter'
@@ -62,6 +63,7 @@ export function TodoDetailPane({ node, todo }: { node: string; todo: string }) {
         </div>
       ) : null}
       <TodoDetail key={`${item.node_id}:${item.id}`} item={item} online={online} onDeleted={() => void navigate({ to: '/todos', replace: true })} />
+      <IntegrationTodoSource key={`integration:${nodeId}:${todo}`} nodeId={nodeId} todoId={todo} />
     </div>
   )
 }

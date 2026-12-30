@@ -22,6 +22,9 @@ import {
   type FlowRunsParams,
   type FlowStartParams,
   type FlowValidateParams,
+  type IntegrationAcceptParams,
+  type IntegrationInboxParams,
+  type IntegrationReplyParams,
   type JobDone,
   type JobProgress,
   type NodeInfo,
@@ -567,6 +570,16 @@ export class Node extends Emitter<NodeEvents> {
         ...(options.force !== undefined ? { force: options.force } : {}),
         ...(options.deleteBranch !== undefined ? { delete_branch: options.deleteBranch } : {}),
       }),
+  }
+
+  readonly integrations = {
+    status: () => this.call('integration.status', {}),
+    inbox: (params: IntegrationInboxParams = {}) => this.call('integration.inbox', params),
+    accept: (params: IntegrationAcceptParams) => this.call('integration.accept', params),
+    ignore: (id: string) => this.call('integration.ignore', { id }),
+    pause: (id: string) => this.call('integration.pause', { id }),
+    /** 把用户确认的全文发回原消息。重试同一次发送时沿用 request_id。 */
+    reply: (params: IntegrationReplyParams) => this.call('integration.reply', params),
   }
 
   readonly sessions = {

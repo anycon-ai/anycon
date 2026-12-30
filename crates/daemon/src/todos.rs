@@ -598,6 +598,13 @@ async fn source_of(c: &Ctx, caller: &Caller, agent: bool, origin_session: Option
     }
 }
 
+pub(crate) async fn check_open_capacity(store: &Store) -> RpcResult<()> {
+    if store.todo_count_open().await.map_err(internal)? >= MAX_OPEN {
+        return Err(invalid("todos", Some("too_many"), format!("at most {MAX_OPEN} open todos")));
+    }
+    Ok(())
+}
+
 /// `todo.add`：按 `id` 幂等，`id` 已经存在就原样返回已有的那一项（不改它、不审计、不通知）。
 pub async fn add(c: &Ctx, caller: &Caller, p: TodoAddParams) -> RpcResult<Todo> {
     check_id(&p.id)?;
@@ -639,9 +646,7 @@ pub async fn add(c: &Ctx, caller: &Caller, p: TodoAddParams) -> RpcResult<Todo> 
         check_repeat(r)?;
     }
 
-    if c.store.todo_count_open().await.map_err(internal)? >= MAX_OPEN {
-        return Err(invalid("todos", Some("too_many"), format!("at most {MAX_OPEN} open todos")));
-    }
+    check_open_capacity(&c.store).await?;
     if unreviewed && c.store.todo_count_unreviewed().await.map_err(internal)? >= MAX_UNREVIEWED {
         return Err(invalid(
             "todos",

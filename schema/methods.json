@@ -529,6 +529,42 @@
   },
   {
     "direction": "request",
+    "name": "integration.status",
+    "params": null,
+    "result": "IntegrationStatus"
+  },
+  {
+    "direction": "request",
+    "name": "integration.inbox",
+    "params": "IntegrationInboxParams",
+    "result": "IntegrationInbox"
+  },
+  {
+    "direction": "request",
+    "name": "integration.accept",
+    "params": "IntegrationAcceptParams",
+    "result": "Todo"
+  },
+  {
+    "direction": "request",
+    "name": "integration.ignore",
+    "params": "IntegrationIdParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "integration.pause",
+    "params": "IntegrationIdParams",
+    "result": "IntegrationConnection"
+  },
+  {
+    "direction": "request",
+    "name": "integration.reply",
+    "params": "IntegrationReplyParams",
+    "result": "IntegrationDelivery"
+  },
+  {
+    "direction": "request",
     "name": "todo.list",
     "params": "TodoListParams",
     "result": "TodoListResult"

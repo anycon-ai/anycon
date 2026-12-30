@@ -62,6 +62,21 @@ pub mod local_methods {
     /// 本机用户显式检查或安装更新。
     pub const UPDATE_CHECK: &str = "local.update_check";
     pub const UPDATE: &str = "local.update";
+    pub const INTEGRATION_UNINSTALL: &str = "local.integration_uninstall";
+    pub const INTEGRATION_INSTALL: &str = "local.integration_install";
+    pub const INTEGRATION_CONNECTION_PUT: &str = "local.integration_connection_put";
+    pub const INTEGRATION_CONNECTION_SET_ENABLED: &str = "local.integration_connection_set_enabled";
+    pub const INTEGRATION_CONNECTION_REVOKE: &str = "local.integration_connection_revoke";
+    pub const INTEGRATION_RULE_PUT: &str = "local.integration_rule_put";
+    pub const INTEGRATION_RULE_DELETE: &str = "local.integration_rule_delete";
+    pub const INTEGRATION_SEND: &str = "local.integration_send";
+    pub const INTEGRATION_HOSTED_PREVIEW: &str = "local.integration_hosted_preview";
+    pub const INTEGRATION_HOSTED_ENABLE: &str = "local.integration_hosted_enable";
+    pub const INTEGRATION_HOSTED_DISABLE: &str = "local.integration_hosted_disable";
+    pub const INTEGRATION_FORGET_ENDPOINT: &str = "local.integration_forget_endpoint";
+    pub const INTEGRATION_PASSTHROUGH_PREVIEW: &str = "local.integration_passthrough_preview";
+    pub const INTEGRATION_PASSTHROUGH_ENABLE: &str = "local.integration_passthrough_enable";
+    pub const INTEGRATION_PASSTHROUGH_DISABLE: &str = "local.integration_passthrough_disable";
 }
 
 fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
@@ -1155,6 +1170,9 @@ impl Rpc {
                 ok(c.sessions.list_permissions(p).await)
             }
 
+            m if m.starts_with("integration.") || m.starts_with("local.integration_") => {
+                Box::pin(crate::integrations::dispatch(c, caller, m, p)).await
+            }
             // ---------------- local only ----------------
             m if m.starts_with("local.") => {
                 if !caller.local {
@@ -1282,6 +1300,7 @@ impl Rpc {
             workspace_root: Some(c.workspace.root().to_string_lossy().into_owned()),
             workspace_roots: c.workspace.roots_info(),
             capabilities: NodeCapabilities {
+                integrations: true,
                 mirror_source: true,
                 mirror_target: true,
                 workspace: true,

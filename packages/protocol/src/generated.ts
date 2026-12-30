@@ -936,6 +936,45 @@ export type TodoState = "open" | "working" | "waiting" | "review" | "done" | "dr
  * `fs.read` 返回内容的方式。
  */
 export type FsReadEncoding = "text" | "base64";
+export type IntegrationCapability = "receive.http" | "receive.poll" | "receive.stream" | "send.text" | "reply.text";
+export type IntegrationEventKind = "signal" | "message";
+export type IntegrationPluginSendResult =
+  | {
+      external_id?: string | null;
+      status: "sent";
+    }
+  | {
+      retry_after_ms?: number | null;
+      status: "retry";
+    }
+  | {
+      status: "failed";
+    }
+  | {
+      status: "uncertain";
+    }
+  | {
+      status: "unauthorized";
+    };
+export type IntegrationAction = "inbox" | "send";
+export type IntegrationCondition = "ready" | "starting" | "paused" | "failed";
+export type IntegrationMode = "local" | "hosted" | "passthrough";
+export type IntegrationDeliveryState = "queued" | "sending" | "sent" | "failed" | "uncertain" | "canceled";
+export type IntegrationWebhookResult =
+  | {
+      kind: "reject";
+    }
+  | {
+      kind: "ignore";
+    }
+  | {
+      challenge: string;
+      kind: "challenge";
+    }
+  | {
+      events: IntegrationEvent[];
+      kind: "events";
+    };
 /**
  * `anthropic` 格式后端的思考深度（`effort`）。
  */
@@ -1629,6 +1668,29 @@ export interface ProtocolSchema {
   fs_read_params: FsReadParams;
   fs_read_result: FsReadResult;
   git_action: GitAction;
+  integration_accept_params: IntegrationAcceptParams;
+  integration_connection_put_params: IntegrationConnectionPutParams;
+  integration_hosted_disable_params: IntegrationHostedDisableParams;
+  integration_hosted_enable_params: IntegrationHostedEnableParams;
+  integration_id_params: IntegrationIdParams;
+  integration_inbox: IntegrationInbox;
+  integration_inbox_params: IntegrationInboxParams;
+  integration_install_params: IntegrationInstallParams;
+  integration_passthrough_preview: IntegrationPassthroughPreview;
+  integration_plugin_initialize: IntegrationPluginInitialize;
+  integration_plugin_open: IntegrationPluginOpen;
+  integration_plugin_opened: IntegrationPluginOpened;
+  integration_plugin_poll: IntegrationPluginPoll;
+  integration_plugin_poll_result: IntegrationPluginPollResult;
+  integration_plugin_send: IntegrationPluginSend;
+  integration_plugin_send_result: IntegrationPluginSendResult;
+  integration_reply_params: IntegrationReplyParams;
+  integration_rule_put_params: IntegrationRulePutParams;
+  integration_send_params: IntegrationSendParams;
+  integration_set_enabled_params: IntegrationSetEnabledParams;
+  integration_status: IntegrationStatus;
+  integration_webhook_request: IntegrationWebhookRequest;
+  integration_webhook_result: IntegrationWebhookResult;
   job_cancel_params: JobCancelParams;
   job_done: JobDone;
   job_progress: JobProgress;
@@ -3750,6 +3812,277 @@ export interface FsReadResult {
    */
   truncated: boolean;
 }
+export interface IntegrationAcceptParams {
+  description?: string | null;
+  id: string;
+  project?: string | null;
+  title: string;
+}
+export interface IntegrationConnectionPutParams {
+  capabilities: IntegrationCapability[];
+  config?: {
+    [k: string]: string;
+  };
+  enabled: boolean;
+  id?: string | null;
+  label: string;
+  plugin_id: string;
+  secrets?: {
+    [k: string]: string;
+  };
+}
+export interface IntegrationHostedDisableParams {
+  id: string;
+  purge?: boolean;
+}
+export interface IntegrationHostedEnableParams {
+  confirmation: string;
+  id: string;
+}
+export interface IntegrationIdParams {
+  id: string;
+}
+export interface IntegrationInbox {
+  items: IntegrationInboxItem[];
+  next_cursor?: string | null;
+}
+export interface IntegrationInboxItem {
+  can_reply: boolean;
+  connection_id: string;
+  connection_label: string;
+  event: string;
+  id: string;
+  received_at_ms: number;
+  sender?: string | null;
+  source: {
+    [k: string]: string;
+  };
+  text?: string | null;
+  todo_id?: string | null;
+}
+export interface IntegrationInboxParams {
+  /**
+   * 以相同筛选条件请求下一页时，回传上一页的游标。
+   */
+  cursor?: string | null;
+  id?: string | null;
+  limit?: number | null;
+  pending_only?: boolean | null;
+  todo_id?: string | null;
+}
+export interface IntegrationInstallParams {
+  expected_manifest_sha256?: string | null;
+  expected_sha256?: string | null;
+  path: string;
+}
+export interface IntegrationPassthroughPreview {
+  confirmation: string;
+  operator: string;
+  origin: string;
+}
+export interface IntegrationPluginInitialize {
+  plugin_id: string;
+  protocol: number;
+}
+export interface IntegrationPluginOpen {
+  capabilities: IntegrationCapability[];
+  config: {
+    [k: string]: string;
+  };
+  connection_id: string;
+  cursor?: string | null;
+  secrets: {
+    [k: string]: string;
+  };
+}
+export interface IntegrationPluginOpened {
+  account_id?: string | null;
+}
+export interface IntegrationPluginPoll {
+  cursor?: string | null;
+}
+export interface IntegrationPluginPollResult {
+  cursor?: string | null;
+  events: IntegrationEvent[];
+}
+export interface IntegrationEvent {
+  business_key?: string | null;
+  fields?: {
+    [k: string]: string;
+  };
+  id: string;
+  kind: IntegrationEventKind;
+  name: string;
+  occurred_at_ms?: number | null;
+  reply_ref?: string | null;
+  sender?: string | null;
+  text?: string | null;
+}
+export interface IntegrationPluginSend {
+  delivery_id: string;
+  reply_ref?: string | null;
+  target?: {
+    [k: string]: string;
+  } | null;
+  text: string;
+}
+export interface IntegrationReplyParams {
+  id: string;
+  request_id: string;
+  text: string;
+}
+export interface IntegrationRulePutParams {
+  action: IntegrationAction;
+  event: string;
+  filters?: {
+    [k: string]: string;
+  };
+  id?: string | null;
+  source_connection_id?: string | null;
+  source_label?: string | null;
+  target?: {
+    [k: string]: string;
+  } | null;
+  target_connection_id?: string | null;
+}
+export interface IntegrationSendParams {
+  id: string;
+  request_id: string;
+  target: {
+    [k: string]: string;
+  };
+  text: string;
+}
+export interface IntegrationSetEnabledParams {
+  enabled: boolean;
+  id: string;
+}
+export interface IntegrationStatus {
+  connections: IntegrationConnection[];
+  deliveries: IntegrationDelivery[];
+  dropped_notices: number;
+  local_listener_configured: boolean;
+  local_listener_ready: boolean;
+  plugins: IntegrationPluginManifest[];
+  rules: IntegrationRule[];
+}
+export interface IntegrationConnection {
+  callback_path?: string | null;
+  capabilities: IntegrationCapability[];
+  condition: IntegrationCondition;
+  enabled: boolean;
+  hosted?: IntegrationHostedPreview | null;
+  /**
+   * 接收服务尚未确认当前规则授权。
+   */
+  hosted_authorization_pending?: boolean;
+  hosted_draining: boolean;
+  hosted_status?: HostedStatus | null;
+  hosted_status_at_ms?: number | null;
+  id: string;
+  label: string;
+  mode: IntegrationMode;
+  /**
+   * 外发认证失效后暂停发送和回复。接收及托管暂存状态独立。
+   */
+  outbound_paused?: boolean;
+  plugin_id: string;
+  stale_hosted_events: number;
+}
+export interface IntegrationHostedPreview {
+  confirmation: string;
+  credentials: string[];
+  max_bytes: number;
+  max_events: number;
+  notice_version: number;
+  operator: string;
+  origin: string;
+  retention_ms: number;
+  verifier: string;
+}
+export interface HostedStatus {
+  expired_events: number;
+  last_ack_ms?: number | null;
+  oldest_expiry_ms?: number | null;
+  quarantined_events: number;
+  queued_bytes: number;
+  queued_events: number;
+  rejected_events: number;
+}
+export interface IntegrationDelivery {
+  attempts: number;
+  connection_id: string;
+  created_at_ms: number;
+  id: string;
+  state: IntegrationDeliveryState;
+}
+export interface IntegrationPluginManifest {
+  args?: string[];
+  capabilities: IntegrationCapability[];
+  entry: string;
+  events?: IntegrationEventManifest[];
+  exclusive?: IntegrationCapability[][];
+  fields?: IntegrationFieldManifest[];
+  http?: IntegrationHttpManifest | null;
+  id: string;
+  label?: {
+    [k: string]: string;
+  };
+  protocol: number;
+  secrets?: {
+    [k: string]: IntegrationCapability[];
+  };
+  sender_config?: string | null;
+  source_fields?: {
+    [k: string]: string;
+  };
+  version: string;
+}
+export interface IntegrationEventManifest {
+  filters?: string[];
+  kind: IntegrationEventKind;
+  label?: {
+    [k: string]: string;
+  };
+  name: string;
+  reply?: boolean;
+}
+export interface IntegrationFieldManifest {
+  key: string;
+  kind: string;
+  label?: {
+    [k: string]: string;
+  };
+  required?: boolean;
+}
+export interface IntegrationHttpManifest {
+  content_types: string[];
+  headers: string[];
+  hosted_secrets?: string[];
+  hosted_verifier?: string | null;
+  timeout_ms: number;
+}
+export interface IntegrationRule {
+  action: IntegrationAction;
+  event: string;
+  filters: {
+    [k: string]: string;
+  };
+  id: string;
+  source_connection_id?: string | null;
+  source_label?: string | null;
+  target?: {
+    [k: string]: string;
+  } | null;
+  target_connection_id?: string | null;
+}
+export interface IntegrationWebhookRequest {
+  body_base64: string;
+  headers: {
+    [k: string]: string;
+  };
+  received_at_ms: number;
+}
 export interface JobCancelParams {
   job_id: string;
 }
@@ -4860,6 +5193,10 @@ export interface NodeCapabilities {
    */
   flow_routing?: boolean;
   fs: boolean;
+  /**
+   * 支持平台插件及外部来信。
+   */
+  integrations?: boolean;
   /**
    * 支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。
    * 旧 daemon 没有这个字段，读作 false。

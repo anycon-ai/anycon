@@ -802,3 +802,13 @@ daemon 每 30 秒发一次 WebSocket ping；75 秒收不到客户端的任何帧
 ### 12.5 hub 看到什么
 
 直连上的流量不经 hub：hub 看不到这台设备和这台节点之间消息的大小和时间。hub 仍然看得到页面加载、登录、设备列表等 HTTP 请求；浏览器到 hub 的 WebSocket 关着的时候，hub 看到这个浏览器离线。
+
+## 13. 平台集成
+
+[集成类型](../crates/protocol/src/integration.rs)和[公网入口类型](../crates/protocol/src/webhook.rs)由 Rust 定义。节点通过 `node.info.capabilities.integrations` 通告能力，旧节点没有该字段时按不支持处理。
+
+- 授权客户端通过已有通道调用 `integration.status`、`integration.inbox`、`integration.accept`、`integration.ignore`、`integration.pause` 和 `integration.reply`。收下返回已有或新建的 `Todo`，回复返回投递任务，尚需查状态确认平台结果。
+- `integration.inbox` 支持按条目 `id`、`todo_id` 查询，或用 `pending_only: true` 只查待处理。每页默认 40 条，最多 100 条。待处理排在已收下之前，组内按接收毫秒和条目 ID 倒序。收到 `next_cursor` 时用相同筛选条件把它作为下次的 `cursor`。游标只标记位置，条目被删后仍能翻页。分页读取的是当前状态，用户收下消息后它可能在另一组中出现。
+- 以 `local.integration_` 为前缀的管理方法只向节点本机开放。插件进程使用[独立的标准输入输出协议](spec/integration-plugins.md#3-本机进程协议)，不签发设备身份。
+- daemon 通过 [hub 的入口登记 API](spec/hub.md#14-webhook-入口登记) 取得入口授权，直接连接独立接收服务。透传使用独立 WebSocket 传送 TLS 字节。托管控制请求用 JSON，领取以 MessagePack 编码的 `ClaimedDelivery`，完成后逐条提交租约凭据。回调不经过设备信封、预览隧道或会话 Noise 通道。
+- 托管登记和授权更新携带授权标记 `authorization` 及同一来源内递增的 `generation`。接收服务只接受更高版本或同版本同标记的重试。回调绑定接收时的标记，节点不把旧标记的事件按新规则执行。`integration.status` 的 `hosted_authorization_pending` 表示节点尚未确认该入口已同步当前授权，`stale_hosted_events` 记录因旧授权跳过的事件数。规则和转发目标只保存在节点。

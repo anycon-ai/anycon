@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use anycon_agent_api::AgentEvent;
 use anycon_daemon::judge::{JudgeReply, Usage};
+use anycon_daemon::rpc::local_methods;
 use anycon_daemon::testutil::{FakeHubLink, FakeJudgeBackend, TestClient, TestDaemon};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
 use anycon_protocol::{
-    DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, Event, NativeSession, SessionEvent, TaskKind, TaskStatus,
-    ToolCategory,
+    DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, ErrorCode, Event, NativeSession, SessionEvent, TaskKind,
+    TaskStatus, ToolCategory,
 };
 use jsonschema::Validator;
 use serde_json::{json, Value};
@@ -196,6 +197,82 @@ async fn walk_config(w: &mut Walk<'_>, td: &TestDaemon) {
     let logs = w.call(methods::NODE_LOGS, json!({ "lines": 5 })).await;
     assert_eq!(logs["lines"].as_array().unwrap().len(), 1);
     assert_eq!(logs["truncated"], json!(false));
+}
+
+async fn walk_integrations(w: &mut Walk<'_>, td: &TestDaemon) {
+    // 只验证 RPC 和响应结构：准备两条已验证来信，不运行插件或连接平台。
+    let conn = uuid::Uuid::new_v4().simple().to_string();
+    let accepted = uuid::Uuid::new_v4().simple().to_string();
+    let ignored = uuid::Uuid::new_v4().simple().to_string();
+    let received = anycon_daemon::util::now_ms() as i64;
+    let manifest = json!({
+        "id":"schema-fixture", "version":"1.0.0", "protocol":1, "entry":"fixture",
+        "args":["local-only-argument"], "capabilities":["receive.http","reply.text"],
+        "http":{"content_types":["application/json"],"headers":[],"timeout_ms":1000}
+    });
+    let mut tx = td.ctx.store.pool().begin().await.unwrap();
+    sqlx::query("INSERT INTO integration_plugins(id,manifest,digest) VALUES('schema-fixture',?,'fixture')")
+        .bind(manifest.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO integration_connections(id,plugin_id,label,capabilities,config,revision,path,enabled) \
+         VALUES(?,'schema-fixture','Fixture','[\"receive.http\",\"reply.text\"]','{}','revision',?,1)",
+    )
+    .bind(&conn)
+    .bind(uuid::Uuid::new_v4().simple().to_string())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    for (id, at) in [(&accepted, received), (&ignored, received - 1)] {
+        sqlx::query(
+            "INSERT INTO integration_inbox(id,connection_id,revision,event,text,source,reply_ref,received_at_ms) \
+             VALUES(?,?,'revision','fixture.message','Original request','{}','room/thread',?)",
+        )
+        .bind(id)
+        .bind(&conn)
+        .bind(at)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let mut mcp = td.local_mcp_client();
+    for spec in REGISTRY.iter().filter(|m| m.direction == Direction::Request && m.name.starts_with("integration.")) {
+        let error = mcp.call::<Value>(td, spec.name, json!({})).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden), "{}: {error:?}", spec.name);
+    }
+
+    let local = std::mem::replace(&mut w.c, td.hub_client("integration-schema", "Paired client"));
+    let status = w.call(methods::INTEGRATION_STATUS, json!({})).await;
+    assert_eq!(status["connections"][0]["id"], json!(conn));
+    assert!(status["connections"][0]["callback_path"].is_null());
+    assert_eq!(status["plugins"][0]["args"], json!([]));
+    let inbox = w.call(methods::INTEGRATION_INBOX, json!({"limit":1,"pending_only":true})).await;
+    assert_eq!(inbox["items"][0]["id"], json!(accepted));
+    assert_eq!(inbox["items"][0]["can_reply"], json!(true));
+    let cursor = inbox["next_cursor"].as_str().unwrap();
+    let next = w.call(methods::INTEGRATION_INBOX, json!({"cursor":cursor,"pending_only":true})).await;
+    assert_eq!(next["items"][0]["id"], json!(ignored));
+    assert!(next.get("next_cursor").is_none());
+    let todo = w.call(methods::INTEGRATION_ACCEPT, json!({"id":accepted,"title":"Reviewed request"})).await;
+    assert_eq!(todo["title"], json!("Reviewed request"));
+    assert_eq!(todo["source"]["device_id"], json!("integration-schema"));
+    let delivery = w
+        .call(methods::INTEGRATION_REPLY, json!({"id":accepted,"request_id":"schema-reply","text":"Confirmed reply"}))
+        .await;
+    assert_eq!(delivery["connection_id"], json!(conn));
+    w.call(methods::INTEGRATION_IGNORE, json!({"id":ignored})).await;
+    let paused = w.call(methods::INTEGRATION_PAUSE, json!({"id":conn})).await;
+    assert_eq!(paused["enabled"], json!(false));
+    let error =
+        w.c.call::<Value>(td, local_methods::INTEGRATION_CONNECTION_SET_ENABLED, json!({"id":conn,"enabled":true}))
+            .await
+            .unwrap_err();
+    assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+    w.c = local;
 }
 
 async fn wait_idle(w: &mut Walk<'_>, sid: &str) {
@@ -862,6 +939,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     Box::pin(walk_worktree(&mut w, &td)).await;
     let psid = Box::pin(walk_permission(&mut w)).await;
     Box::pin(walk_preview(&mut w, &td, &psid)).await;
+    Box::pin(walk_integrations(&mut w, &td)).await;
 
     // ---- 每个请求方法要么调用过，要么在清单里写明了原因
     let not_called: BTreeSet<&str> = NOT_CALLED.iter().map(|(m, _)| *m).collect();

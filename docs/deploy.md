@@ -12,6 +12,8 @@
 
 ## 1. 边界
 
+**平台 Webhook 需要独立接收服务。** hub 主站只处理登记、授权和撤销，默认关闭公网登记。托管接收服务能读到完整回调及入站验证凭据，积压加密保留最多 48 小时。在线透传要求节点自己持有证书。接收服务使用独立域名、账号与存储，详见[部署步骤](integrations.md#6-自建-hub-的运营者)。不要把平台的回调地址指向 hub 主站或将暂存库混进 hub 备份。
+
 anycon-hub 容器**只做一件事**：在一个明文 HTTP 端口上提供服务。
 
 | 由容器负责 | 由你负责 |
@@ -61,6 +63,9 @@ hub 跑在家里、家里走局域网 IP 的部署方式见 § 4「家里跑 hub
 |---|---|---|
 | `ANYCON_PUBLIC_URL` | （必填） | 公网地址，必须是不带路径的 `http(s)://host[:port]`。WebSocket 的 Origin 校验、cookie 属性依赖它。局域网 IP 访问不用写在这里，hub 对私有网段和 localhost 的 http 自动放行。**配对链接不用它**：链接由 daemon 按自己配置里的 `hub.url` 生成（`${hub.url}/pair#code=…`），所以 `anycon init --hub` 填的地址要和用户浏览器访问的一致 |
 | `ANYCON_LISTEN` | `0.0.0.0:8900` | 监听地址 |
+| `ANYCON_WEBHOOK_SERVICE_TOKEN` | 未设置 | 启用公网入口登记。和独立接收服务共享的 64 位小写十六进制凭据 |
+| `ANYCON_WEBHOOK_PASSTHROUGH_SUFFIX` | 未设置 | 透传专用的 DNS 后缀，不含通配符。需先配置服务凭据 |
+| `ANYCON_WEBHOOK_PASSTHROUGH_NODES` | 未设置 | 分配给已配对节点的 `完整主机名=设备ID` 列表，以逗号分隔。未分配的主机名不能登记 |
 | `ANYCON_MODE` | `single` | `single` 或 `multi`（不区分大小写），其他值启动报错。`multi` 是开放注册 + 配额，没有 bootstrap token、token 登录和邀请，要求至少配一种登录途径（SMTP 或 OAuth），见 § 9 |
 | `ANYCON_ADMIN_TOKEN` | （首启自动生成） | 仅 `single`。管理员登录 token。不设则首次启动生成并写入 `/data/admin-token`。改它重启即重置登录。`multi` 里设了会被忽略（启动警告），也不生成、不读写 `admin-token` |
 | `ANYCON_ADMIN_EMAILS` | （空） | 仅 `multi`。逗号分隔的邮箱：账号邮箱在这个列表里的就是管理员（读取时判断，不写进库里，所以改了重启即生效，去掉就失去权限）。每一项必须是合法邮箱，不合法启动报错（错误里只说第几项，不回显地址）。`single` 里设了被忽略（警告）。`multi` 里留空会警告：这时只有库里已经被授予管理员的账号能管理 hub，而全新的库里没有这样的账号 |

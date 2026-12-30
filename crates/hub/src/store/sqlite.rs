@@ -199,8 +199,56 @@ impl SqliteStore {
     }
 }
 
+impl SqliteStore {
+    webhook_store_methods!("UPDATE devices SET id = id WHERE id = $1");
+}
+
 #[async_trait]
 impl Store for SqliteStore {
+    async fn register_webhook_route(
+        &self,
+        account: &str,
+        node: &str,
+        registration: &anycon_protocol::webhook::RouteRegistration,
+        now_ms: u64,
+    ) -> StoreResult<bool> {
+        self.register_webhook_route_impl(account, node, registration, now_ms).await
+    }
+
+    async fn authorize_webhook_route(
+        &self,
+        route: &str,
+        bearer_hash: Option<&str>,
+    ) -> StoreResult<Option<anycon_protocol::webhook::RouteOwner>> {
+        self.authorize_webhook_route_impl(route, bearer_hash).await
+    }
+
+    async fn issue_webhook_ticket(&self, ticket: super::NewWebhookTicket<'_>) -> StoreResult<bool> {
+        self.issue_webhook_ticket_impl(ticket).await
+    }
+
+    async fn list_webhook_routes(
+        &self,
+        account: &str,
+        after: &str,
+    ) -> StoreResult<Vec<anycon_protocol::webhook::RouteEntry>> {
+        self.list_webhook_routes_impl(account, after).await
+    }
+
+    async fn revoke_webhook_route(
+        &self,
+        account: &str,
+        node: Option<&str>,
+        route: &str,
+        now_ms: u64,
+    ) -> StoreResult<bool> {
+        self.revoke_webhook_route_impl(account, node, route, now_ms).await
+    }
+
+    async fn confirm_webhook_revocation(&self, route: &str, node: &str, proof_hash: &str) -> StoreResult<bool> {
+        self.confirm_webhook_revocation_impl(route, node, proof_hash).await
+    }
+
     fn backend_name(&self) -> &'static str {
         "sqlite"
     }

@@ -208,6 +208,11 @@ export interface FakeDaemonOptions {
   flowResults?: {
     [M in Extract<RequestMethodName, `flow.${string}`>]: RequestMethods[M]['result']
   }
+  integrationResults?: {
+    [M in Extract<RequestMethodName, `integration.${string}`>]: M extends 'integration.inbox'
+      ? (params: RequestMethods[M]['params']) => RequestMethods[M]['result']
+      : RequestMethods[M]['result']
+  }
   /** 启动时已认识的对端（模拟 daemon 重启后读 peers.json）。 */
   peers?: Peer[]
   /**
@@ -677,6 +682,7 @@ export class FakeDaemon {
         rule_extract: true,
         twin: true,
         ...(this.opts.flowResults ? { flow: true, flow_routing: true } : {}),
+        ...(this.opts.integrationResults ? { integrations: true } : {}),
         ...(this.opts.update ? { update: true, update_check: true } : {}),
       },
       attachment_limits: {
@@ -689,6 +695,11 @@ export class FakeDaemon {
     }))
     if (this.opts.flowResults) {
       for (const [method, result] of Object.entries(this.opts.flowResults)) on(method, () => result)
+    }
+    if (this.opts.integrationResults) {
+      const { 'integration.inbox': inbox, ...results } = this.opts.integrationResults
+      on('integration.inbox', inbox)
+      for (const [method, result] of Object.entries(results)) on(method, () => result)
     }
     if (this.opts.update) {
       on('node.update', () => {

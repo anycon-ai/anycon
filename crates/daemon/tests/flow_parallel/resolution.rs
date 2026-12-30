@@ -44,6 +44,14 @@ async fn human_turn(f: &Fx, sid: &str, ended: bool) {
         })
         .await
     );
+    if !ended {
+        // turn 行在新进程拉起之前就落库。等消息送到最近的进程，之后的 `handle` 才不会取到上一个进程。
+        let delivered = || async {
+            let spawn = f.td.fake.spawns.lock().unwrap().iter().rposition(|s| s.session_id == sid);
+            spawn.is_some_and(|i| f.td.fake.handle(i).input_texts().iter().any(|c| c.contains("human hold")))
+        };
+        assert!(eventually(T, delivered).await);
+    }
 }
 
 #[tokio::test]

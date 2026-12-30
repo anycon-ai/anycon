@@ -7,6 +7,9 @@ use crate::{DeviceId, DeviceKind, TimestampMs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeCapabilities {
+    /// 支持平台插件及外部来信。
+    #[serde(default)]
+    pub integrations: bool,
     /// 该版本支持作为镜像源提供 agent。
     #[serde(default)]
     pub mirror_source: bool,

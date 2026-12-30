@@ -4180,7 +4180,7 @@ impl Sessions {
         } else {
             self.notify_changed(st);
         }
-        self.d.notifier.permission_requested(&st.row.id);
+        self.d.notifier.permission_requested_for(&st.row.id, &p.request_id);
     }
 
     async fn on_exited(self: &Arc<Self>, st: &mut St, code: Option<i32>, error: Option<String>) {

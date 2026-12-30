@@ -16,6 +16,7 @@ pub mod oauth;
 pub mod preview;
 pub mod preview_api;
 pub mod session;
+mod webhook;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -57,6 +58,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/devices", get(api::list_devices))
         .route("/devices/{id}", patch(api::patch_device).delete(api::delete_device))
         .route("/preview/tokens", post(preview_api::create_token))
+        .route("/webhook/routes", get(webhook::list).post(webhook::register))
+        .route("/webhook/routes/{id}", get(webhook::own).delete(webhook::revoke_node))
+        .route("/webhook/routes/{id}/account", delete(webhook::revoke_account))
+        .route("/webhook/routes/{id}/access", post(webhook::access))
+        .route("/webhook/routes/{id}/ticket", post(webhook::ticket))
+        .route("/webhook/routes/{id}/revocation", post(webhook::confirm_revocation))
         .route("/admin/status", get(console::admin_status))
         .route("/admin/series", get(console::admin_series))
         .route("/admin/lookup", get(console::admin_lookup))

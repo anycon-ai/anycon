@@ -129,6 +129,7 @@ pub struct Ctx {
     pub workspace: Arc<Workspace>,
     pub worktrees: Arc<WorktreeMgr>,
     pub notifier: Arc<Notifier>,
+    pub(crate) integrations: Arc<crate::integrations::Integrations>,
     pub audit: Audit,
     pub peers: Arc<Peers>,
     pub(crate) direct: Direct,
@@ -233,6 +234,18 @@ impl Daemon {
         clients.mirror_owners().load(&store).await.map_err(StoreError::from)?;
         let audit = Audit::new(store.clone());
         let notifier = Notifier::new(config.clone(), clients.clone());
+        let gateway = cfg.integration_gateway.clone().zip(cfg.hub.url.as_deref()).and_then(|(gateway, hub)| {
+            crate::integrations::gateway::Gateway::new(gateway, hub, paths.device_token())
+                .map_err(|_| {
+                    tracing::warn!("invalid integration gateway configuration");
+                })
+                .ok()
+        });
+        let integrations =
+            crate::integrations::Integrations::new(store.clone(), &paths.home, cfg.integration_listen, gateway);
+        // 先读集成连接，再绑定通知并启动后台任务，让已有连接能接到启动期间的通知。
+        integrations.refresh_active().await;
+        notifier.set_integration(&integrations);
         let workspace =
             Workspace::new(&cfg.workspace_root(), config.clone(), store.clone(), clients.clone(), env.base.clone())
                 .await?;
@@ -359,6 +372,7 @@ impl Daemon {
             workspace: workspace.clone(),
             worktrees,
             notifier,
+            integrations,
             audit,
             peers: peers.clone(),
             direct: Direct::new(opts.direct),
@@ -454,6 +468,7 @@ impl Daemon {
                 s.cleanup().await;
             }));
         }
+        tasks.extend(ctx.integrations.spawn());
         let socket_path = opts.socket.then(|| paths.sock());
         let socket = socket_path.as_deref().map(crate::local::bind).transpose()?;
         tasks.push(ctx.direct.start(&rpc).await);
@@ -515,6 +530,7 @@ impl Daemon {
         if let Some(p) = &self.socket_path {
             crate::local::cleanup(p);
         }
+        self.ctx.integrations.shutdown();
         self.ctx.store.close().await;
     }
 

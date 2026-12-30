@@ -426,6 +426,12 @@ pub struct Config {
     pub mailer_override: Option<Arc<dyn Mailer>>,
     /// `ANYCON_PREVIEW_URL`（ADR-39）。`None` = 没有 dev server 预览。
     pub preview: Option<PreviewUrl>,
+    /// 与独立 Webhook 接收服务共享的查询凭据；未配置时关闭 Webhook 公网登记。
+    pub webhook_service_token: Option<String>,
+    /// 在线透传仅允许登记这个专用域名的单级子域名。
+    pub webhook_passthrough_suffix: Option<String>,
+    /// 运营者预先核定的透传域名与节点。需要同时持有该主机名的证书和私钥。
+    pub webhook_passthrough_nodes: BTreeMap<String, String>,
     /// `ANYCON_TERMS_URL`：服务条款的地址，经 `/api/config.terms_url` 给登录页显示链接。`None` = 不显示。
     pub terms_url: Option<String>,
     /// `ANYCON_PRIVACY_URL`：隐私政策的地址（`/api/config.privacy_url`）。
@@ -467,6 +473,9 @@ impl std::fmt::Debug for Config {
             .field("push_allow_hosts", &self.push_allow_hosts)
             .field("mailer_override", &self.mailer_override.is_some())
             .field("preview", &self.preview)
+            .field("webhook_service_token", &self.webhook_service_token.as_ref().map(|_| "<redacted>"))
+            .field("webhook_passthrough_suffix", &self.webhook_passthrough_suffix)
+            .field("webhook_passthrough_nodes", &self.webhook_passthrough_nodes.len())
             .field("terms_url", &self.terms_url)
             .field("privacy_url", &self.privacy_url)
             .field("support_email", &self.support_email.is_some())
@@ -563,6 +572,9 @@ impl Config {
             push_allow_hosts: None,
             mailer_override: None,
             preview: None,
+            webhook_service_token: None,
+            webhook_passthrough_suffix: None,
+            webhook_passthrough_nodes: BTreeMap::new(),
             terms_url: None,
             privacy_url: None,
             support_email: None,
@@ -634,6 +646,21 @@ impl Config {
         if let Some(s) = raw.preview_url.as_deref().filter(|s| !s.trim().is_empty()) {
             cfg.preview = Some(parse_preview_url(s, &cfg.public_url, cfg.mode)?);
         }
+        if let Some(token) = raw.webhook_service_token {
+            cfg.webhook_service_token = Some(token);
+        }
+        cfg.webhook_passthrough_suffix = raw.webhook_passthrough_suffix;
+        if let Some(nodes) = raw.webhook_passthrough_nodes {
+            for pair in nodes.split(',').map(str::trim).filter(|pair| !pair.is_empty()) {
+                let (host, node) = pair.split_once('=').ok_or_else(|| {
+                    invalid("ANYCON_WEBHOOK_PASSTHROUGH_NODES", "expected comma-separated hostname=node_id pairs")
+                })?;
+                if cfg.webhook_passthrough_nodes.insert(host.to_owned(), node.to_owned()).is_some() {
+                    return Err(invalid("ANYCON_WEBHOOK_PASSTHROUGH_NODES", "duplicate hostname"));
+                }
+            }
+        }
+        cfg.check_webhook()?;
         if let Some(s) = raw.preview_bytes_per_min.as_deref() {
             cfg.limits.preview_bytes_per_min = parse_rate("ANYCON_PREVIEW_BYTES_PER_MIN", s)?;
         }
@@ -822,6 +849,7 @@ impl Config {
     /// `multi` 里预览域名不能和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下。
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check_sign_in()?;
+        self.check_webhook()?;
         check_metrics_token(self.metrics_token.as_deref())?;
         if let Some(preview) = &self.preview {
             check_preview_site(preview, &self.public_url, self.mode)?;
@@ -834,6 +862,46 @@ impl Config {
                 check_plain_host(&smtp.host)
                     .map_err(|why| invalid("ANYCON_SMTP_URL", plain_host_message(&smtp.host, why)))?;
             }
+        }
+        Ok(())
+    }
+
+    fn check_webhook(&self) -> Result<(), ConfigError> {
+        use anycon_protocol::webhook::{valid_hex, valid_hostname, valid_id, valid_passthrough_hostname};
+
+        if self.webhook_service_token.as_deref().is_some_and(|token| !valid_hex(token, 64)) {
+            return Err(invalid("ANYCON_WEBHOOK_SERVICE_TOKEN", "expected 64 lowercase hex characters"));
+        }
+        let Some(suffix) = &self.webhook_passthrough_suffix else {
+            return if self.webhook_passthrough_nodes.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid("ANYCON_WEBHOOK_PASSTHROUGH_NODES", "requires ANYCON_WEBHOOK_PASSTHROUGH_SUFFIX"))
+            };
+        };
+        if self.webhook_service_token.is_none() || !valid_hostname(suffix) {
+            return Err(invalid("ANYCON_WEBHOOK_PASSTHROUGH_SUFFIX", "expected a DNS domain and a service token"));
+        }
+        let hub_host = self.public_url.host_str().unwrap_or_default();
+        if hub_host == suffix
+            || hub_host.ends_with(&format!(".{suffix}"))
+            || self.preview.as_ref().is_some_and(|preview| {
+                preview.domain == *suffix
+                    || preview.domain.ends_with(&format!(".{suffix}"))
+                    || suffix.ends_with(&format!(".{}", preview.domain))
+            })
+        {
+            return Err(invalid("ANYCON_WEBHOOK_PASSTHROUGH_SUFFIX", "must be separate from hub and preview hosts"));
+        }
+        if self
+            .webhook_passthrough_nodes
+            .iter()
+            .any(|(host, node)| !valid_passthrough_hostname(suffix, host) || !valid_id(node))
+        {
+            return Err(invalid(
+                "ANYCON_WEBHOOK_PASSTHROUGH_NODES",
+                "expected an assigned hostname and 32 lowercase hex node ID",
+            ));
         }
         Ok(())
     }
@@ -1338,6 +1406,9 @@ struct RawConfig {
     email_from: Option<String>,
     vapid_subject: Option<String>,
     preview_url: Option<String>,
+    webhook_service_token: Option<String>,
+    webhook_passthrough_suffix: Option<String>,
+    webhook_passthrough_nodes: Option<String>,
     preview_bytes_per_min: Option<String>,
     preview_max_connections: Option<String>,
     terms_url: Option<String>,

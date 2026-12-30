@@ -1,20 +1,75 @@
 //! 发送受限制的平台 HTTPS 请求，向宿主返回脱敏结果。
 
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anycon_protocol::integration::IntegrationPluginSendResult as Outcome;
-use http::{header, HeaderMap, Method, Request, StatusCode};
+use http::{header, HeaderMap, Method, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
-    client::legacy::{connect::HttpConnector, Client},
+    client::legacy::{
+        connect::{Connect, HttpConnector},
+        Client,
+    },
     rt::TokioExecutor,
 };
 use serde_json::Value;
+use tower_service::Service;
 
-pub(crate) struct Api {
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+/// DNS、TCP 和 TLS 合计的时限。要短于整次请求的时限，连不上才能和发出后失联分开。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// 给建立连接的整个过程加时限。超时作为连接器错误返回，客户端将其归为连接阶段失败。
+#[derive(Clone)]
+pub(crate) struct Bounded<C>(C);
+
+impl<C> Service<Uri> for Bounded<C>
+where
+    C: Service<Uri>,
+    C::Future: Send + 'static,
+    C::Error: Into<BoxError>,
+    C::Response: Send + 'static,
+{
+    type Response = C::Response;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<C::Response, BoxError>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
+        self.0.poll_ready(context).map_err(Into::into)
+    }
+
+    fn call(&mut self, destination: Uri) -> Self::Future {
+        let connecting = self.0.call(destination);
+        Box::pin(async move { tokio::time::timeout(CONNECT_TIMEOUT, connecting).await?.map_err(Into::into) })
+    }
+}
+
+fn client<C>(connector: C) -> Client<Bounded<C>, Full<Bytes>>
+where
+    Bounded<C>: Connect + Clone + Send + Sync + 'static,
+{
+    // 不使用代理环境，也不自动重试 POST 或跟随重定向。不复用空闲连接：
+    // 电脑休眠后旧连接已经失效，拿它发信只能得到不确定的结果。
+    Client::builder(TokioExecutor::new())
+        .retry_canceled_requests(false)
+        .pool_max_idle_per_host(0)
+        .build(Bounded(connector))
+}
+
+enum TransportError {
+    /// 连接没有建立，请求一个字节都没有发出。
+    Connect,
+    Other,
+}
+
+pub(crate) struct Api<C = HttpsConnector<HttpConnector>> {
+    client: Client<Bounded<C>, Full<Bytes>>,
     #[cfg(test)]
     fake: Option<FakeApi>,
 }
@@ -35,9 +90,8 @@ impl Api {
             .https_only()
             .enable_http1()
             .build();
-        // 不使用代理环境，也不自动重试 POST 或跟随重定向。
         Self {
-            client: Client::builder(TokioExecutor::new()).retry_canceled_requests(false).build(connector),
+            client: client(connector),
             #[cfg(test)]
             fake: None,
         }
@@ -74,6 +128,15 @@ impl Api {
             None => Vec::new(),
         };
         let request = request.body(Full::new(Bytes::from(bytes))).map_err(|_| Outcome::Failed)?;
+        self.execute(host, request, side_effect).await
+    }
+}
+
+impl<C> Api<C>
+where
+    Bounded<C>: Connect + Clone + Send + Sync + 'static,
+{
+    async fn execute(&self, host: &str, request: Request<Full<Bytes>>, side_effect: bool) -> Result<Response, Outcome> {
         let network_failure = || {
             if side_effect {
                 Outcome::Uncertain
@@ -85,7 +148,10 @@ impl Api {
         let response = tokio::time::timeout(Duration::from_secs(4), self.transport(request))
             .await
             .map_err(|_| network_failure())?
-            .map_err(|_| network_failure())?;
+            .map_err(|error| match error {
+                TransportError::Connect => Outcome::Retry { retry_after_ms: Some(5000) },
+                TransportError::Other => network_failure(),
+            })?;
         if response.status.is_success() {
             return Ok(response);
         }
@@ -111,14 +177,20 @@ impl Api {
         }
     }
 
-    async fn transport(&self, request: Request<Full<Bytes>>) -> Result<Response, ()> {
+    async fn transport(&self, request: Request<Full<Bytes>>) -> Result<Response, TransportError> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.respond(request).await;
+            return fake.respond(request).await.map_err(|()| TransportError::Other);
         }
-        let response = self.client.request(request).await.map_err(|_| ())?;
+        let response = self.client.request(request).await.map_err(|error| {
+            if error.is_connect() {
+                TransportError::Connect
+            } else {
+                TransportError::Other
+            }
+        })?;
         let (parts, body) = response.into_parts();
-        let bytes = Limited::new(body, 128 * 1024).collect().await.map_err(|_| ())?.to_bytes();
+        let bytes = Limited::new(body, 128 * 1024).collect().await.map_err(|_| TransportError::Other)?.to_bytes();
         let data = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         Ok(Response { status: parts.status, headers: parts.headers, data })
     }
@@ -207,5 +279,96 @@ mod fake {
                 Some(FakeApi { requests: requests.clone(), responses: Mutex::new(responses.into_iter().collect()) });
             (api, requests)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// 永远连不上的连接器，模拟没有回应的 DNS、TCP 或 TLS。
+    #[derive(Clone)]
+    struct Hanging;
+
+    impl Service<Uri> for Hanging {
+        type Response = <HttpConnector as Service<Uri>>::Response;
+        type Error = BoxError;
+        type Future = std::future::Pending<Result<Self::Response, BoxError>>;
+
+        fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _: Uri) -> Self::Future {
+            std::future::pending()
+        }
+    }
+
+    fn plain<C>(connector: C) -> Api<C>
+    where
+        Bounded<C>: Connect + Clone + Send + Sync + 'static,
+    {
+        Api { client: client(connector), fake: None }
+    }
+
+    fn post(address: std::net::SocketAddr) -> Request<Full<Bytes>> {
+        Request::post(format!("http://{address}/")).body(Full::new(Bytes::from_static(b"{}"))).unwrap()
+    }
+
+    fn is_retry(result: Result<Response, Outcome>) -> bool {
+        matches!(result, Err(Outcome::Retry { retry_after_ms: Some(5000) }))
+    }
+
+    #[tokio::test]
+    async fn refused_connection_is_retried_even_for_a_send() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host: &'static str = Box::leak(listener.local_addr().unwrap().to_string().into_boxed_str());
+        drop(listener);
+        assert!(is_retry(Api::new().request(host, "/", None, Some(json!({})), true).await));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hanging_connect_is_retried_even_for_a_send() {
+        let address = "127.0.0.1:9".parse().unwrap();
+        assert!(is_retry(plain(Hanging).execute("synthetic", post(address), true).await));
+    }
+
+    #[tokio::test]
+    async fn silence_after_connecting_leaves_a_send_uncertain() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let result = plain(HttpConnector::new()).execute("synthetic", post(address), true).await;
+        assert!(matches!(result, Err(Outcome::Uncertain)));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn each_request_opens_its_own_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // 每条连接只应答一次，之后保持打开。复用连接的第二个请求得不到回应。
+        let server = tokio::spawn(async move {
+            let mut open = Vec::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await.unwrap();
+                open.push(socket);
+            }
+        });
+        let api = plain(HttpConnector::new());
+        for _ in 0..2 {
+            assert!(api.execute("synthetic", post(address), true).await.is_ok());
+        }
+        server.abort();
     }
 }

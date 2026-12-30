@@ -162,7 +162,7 @@ if ((await node.info()).capabilities.integrations === true) {
 }
 ```
 
-先展示来源和发送者，再调用 `accept({ id, title, description, project })` 收下，或用 `ignore(id)` 忽略。收下后生成一条清单项。条目的 `can_reply` 为真时，先让用户确认原帖和完整回复，再调用 `reply({ id, text, request_id })`。每次确认新回复都用新 ID。RPC 响应丢失时，原样重试并沿用同一 ID。用 `status()` 查看投递结果。状态为 `uncertain` 时，先核对原帖再决定是否重发。
+先展示来源和发送者，再调用 `accept({ id, title, description, project })` 收下，或用 `ignore(id)` 忽略。收下后生成一条清单项。不传 `description` 时，来信原文成为正文；传空串则正文为空。条目的 `can_reply` 为真时，先让用户确认原帖和完整回复，再调用 `reply({ id, text, request_id })`。每次确认新回复都用新 ID。RPC 响应丢失时，原样重试并沿用同一 ID。用 `status()` 查看投递结果。状态为 `uncertain` 时，先核对原帖再决定是否重发。
 
 `pause(connectionId)` 可以暂停本机连接。已登记公网入口的连接要先在节点上关闭入口。安装插件、交付凭据、开放公网接收和指定目标主动发消息都使用[节点 CLI](../../docs/integrations.md)。
 

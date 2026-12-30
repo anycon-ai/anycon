@@ -483,3 +483,41 @@ async fn inbox_cursor_survives_ties_and_deletion_and_preserves_filters() {
         assert_eq!(RpcError::from(err).stable_code(), Some(ErrorCode::Invalid));
     }
 }
+
+#[tokio::test]
+async fn accepting_without_a_description_keeps_the_incoming_text() {
+    let td = TestDaemon::start().await;
+    let package = tempfile::tempdir().unwrap();
+    make_package(package.path());
+    let i = &td.ctx.integrations;
+    i.install(IntegrationInstallParams {
+        path: package.path().to_string_lossy().into_owned(),
+        expected_sha256: None,
+        expected_manifest_sha256: None,
+    })
+    .await
+    .unwrap();
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    let revision = i.connection(&conn.id).await.unwrap().revision;
+    let mut local = td.local_cli_client();
+    for (description, body) in [(None, "external request"), (Some(""), ""), (Some("Reviewed body"), "Reviewed body")] {
+        let id = super::new_id();
+        sqlx::query(
+            "INSERT INTO integration_inbox(id,connection_id,revision,event,text,source,received_at_ms) \
+             VALUES(?,?,?,'message.command','external request','{}',1)",
+        )
+        .bind(&id)
+        .bind(&conn.id)
+        .bind(&revision)
+        .execute(i.store.pool())
+        .await
+        .unwrap();
+        let mut input = json!({"id":id,"title":"Reviewed title"});
+        if let Some(description) = description {
+            input["description"] = json!(description);
+        }
+        let todo: Todo = local.call(&td, methods::INTEGRATION_ACCEPT, input).await.unwrap();
+        assert_eq!(todo.body, body, "{description:?}");
+    }
+    td.shutdown().await;
+}

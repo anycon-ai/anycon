@@ -94,6 +94,7 @@ pub enum IntegrationCmd {
         id: String,
         #[arg(long)]
         title: String,
+        /// Description of the to-do. Defaults to the incoming message text; pass an empty string to leave it empty
         #[arg(long)]
         description: Option<String>,
         #[arg(long)]

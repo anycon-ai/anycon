@@ -264,7 +264,8 @@ pub(super) async fn accept(
         return c.store.todo_get(todo_id).await.map_err(Error::from)?.ok_or_else(|| Error::NotFound.into());
     }
     let title = crate::todos::check_title(&p.title)?;
-    let body = p.description.unwrap_or_default();
+    // 没给描述时用来信原文：收下的同一事务会清掉原文，用空串代替就丢了请求内容。显式的空串保持为空。
+    let body = p.description.or_else(|| row.text.clone()).unwrap_or_default();
     crate::todos::check_body(&body)?;
     let project = p.project.as_deref().filter(|s| !s.trim().is_empty()).map(crate::todos::check_project).transpose()?;
     crate::todos::check_open_capacity(&c.store).await?;

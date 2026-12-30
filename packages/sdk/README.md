@@ -193,7 +193,7 @@ if ((await node.info()).capabilities.integrations === true) {
 }
 ```
 
-Show the source and sender before calling `accept({ id, title, description, project })` or `ignore(id)`. Accepting creates a to-do. For an item with `can_reply`, confirm the original destination and full text before calling `reply({ id, text, request_id })`. Use a fresh request ID for each confirmed reply. If the RPC response is lost, repeat that request with the same ID. Check delivery progress with `status()`. If delivery is `uncertain`, check the original thread before sending again.
+Show the source and sender before calling `accept({ id, title, description, project })` or `ignore(id)`. Accepting creates a to-do. If `description` is omitted, the incoming message text becomes its body; pass an empty string to leave the body empty. For an item with `can_reply`, confirm the original destination and full text before calling `reply({ id, text, request_id })`. Use a fresh request ID for each confirmed reply. If the RPC response is lost, repeat that request with the same ID. Check delivery progress with `status()`. If delivery is `uncertain`, check the original thread before sending again.
 
 Use `pause(connectionId)` for a local connection. Public endpoints must be disabled on the node first. The [node CLI](../../docs/integrations.md) handles plugin installation, credentials, public reception, and sending to a chosen target.
 

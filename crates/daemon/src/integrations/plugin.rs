@@ -255,9 +255,11 @@ impl Process {
             return Err(Error::TooLarge);
         }
         tokio::time::timeout(limit, async {
-            // 只有这一步失败能确定插件没有拿到完整请求（JSON 不完整，无从执行），返回 `NotSent`。
-            // 之后的任何失败和超时，请求都可能已经被处理。
+            // 换行写出之前插件拿不到完整的一帧，无从执行，这两步失败返回 `NotSent`。之后的任何失败和超时，
+            // 请求都可能已经被处理。Windows 上 `write_all` 返回时还没有真正写出，错误要到下一次写或 flush 才出现，
+            // 所以写换行前先 flush（unix 上 flush 什么也不做）。
             self.input.write_all(&request).await.map_err(|_| Error::NotSent)?;
+            self.input.flush().await.map_err(|_| Error::NotSent)?;
             self.input.write_all(b"\n").await?;
             self.input.flush().await?;
             let mut reply = Vec::new();

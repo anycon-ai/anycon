@@ -30,7 +30,7 @@ import type { InboxItem, InboxItemKind, RequestItem, RuleInboxItem } from '../de
 import { useInboxActive } from '../active'
 import { permissionBlock } from '../block'
 import { useItemInfo } from './info'
-import { ReviewBriefLine, ReviewDetail, ReviewRowActions } from './ReviewParts'
+import { ReviewBriefLine, ReviewDetail, ReviewRowActions, ReviewSince } from './ReviewParts'
 
 /** 行和详情里的操作（处理后的焦点转移由页面负责）。 */
 export interface InboxActions {
@@ -105,7 +105,8 @@ export function InboxRow({
   const { t } = useTranslation()
   const info = useItemInfo(item)
   const Icon = KIND_ICON[item.kind]
-  const meta = [info.sessionTitle, info.project, showNode ? info.nodeName : undefined, info.since].filter(Boolean).join(' · ')
+  const lead = [info.sessionTitle, info.project, showNode ? info.nodeName : undefined].filter(Boolean).join(' · ')
+  const since = item.kind === 'review' ? <ReviewSince item={item} /> : info.since
   const expanded = mode === 'inline' && selected
   return (
     <li
@@ -132,7 +133,10 @@ export function InboxRow({
             <Chip tone={KIND_TONE[item.kind]}>{t(item.kind === 'twin_question' ? 'inbox.kind.question' : item.kind === 'later' && !isAgentSource(item.todo.source) ? 'inbox.kind.laterOther' : `inbox.kind.${item.kind}`)}</Chip>
             {info.online && item.kind !== 'waiting' ? null : <CachedChip nodeName={info.nodeName} conn={info.conn} />}
           </span>
-          {meta ? <span className="mt-0.5 block truncate text-xs text-fg-subtle">{meta}</span> : null}
+          <span className="mt-0.5 block truncate text-xs text-fg-subtle">
+            {lead ? `${lead} · ` : null}
+            {since}
+          </span>
           {item.kind === 'review' ? <ReviewBriefLine todo={item.todo} /> : null}
         </span>
         {mode === 'inline' ? <ChevronRight className={cn('mt-1 size-icon shrink-0 text-fg-subtle transition-transform', expanded && 'rotate-90')} aria-hidden /> : null}
@@ -237,7 +241,7 @@ function DetailHeader({ item }: { item: InboxItem }) {
           </>
         ) : null}
       </dl>
-      <p className="text-xs text-fg-subtle">{info.since}</p>
+      <p className="text-xs text-fg-subtle" data-testid="inbox-detail-since">{item.kind === 'review' ? <ReviewSince item={item} /> : info.since}</p>
       {info.online ? null : (
         <p className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning-subtle px-2.5 py-1.5 text-sm text-warning" role="status" data-testid="inbox-cached-note">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />

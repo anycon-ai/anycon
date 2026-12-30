@@ -16,6 +16,7 @@ import { useReworkDraft } from '@/features/todos/reworkDraft'
 import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
 import { reviewActionGrid, ReworkRunAction, ReworkRunHint, useReworkRun } from '@/features/todos/ui/ReworkRun'
 import type { ViewTodo } from '@/features/todos/types'
+import { formatRelative, RELATIVE_NOW_MS } from '@/lib/format'
 import { shortNodeId } from '@/lib/ids'
 import { useIsWide } from '@/lib/useMediaQuery'
 import { useNodes } from '@/stores/nodes'
@@ -25,6 +26,7 @@ import { Textarea } from '@/ui/Field'
 import { Spinner } from '@/ui/Misc'
 import { holdHandled, unmarkHandled } from '@/features/session/inflight'
 import type { ReviewInboxItem } from '../derive'
+import { useMinute } from './info'
 import { inboxFocusReturn } from '../useSelection'
 
 /** 哪一条的「再改改」输入框开着（行上的按钮把它打开，详情里显示）。 */
@@ -86,6 +88,18 @@ export function useReviewBrief(todo: ViewTodo, detailed = false): ReviewBrief {
 
 /** 有运行的项要等交付定下来（流程交付还要读到结论）才能在这里直接通过，那一步的会话在干活时也不行；没有运行的项只要节点在线。 */
 const canApprove = (todo: ViewTodo, b: DeliveryState): boolean => !todo.runs?.length || b.status === 'ordinary' || (b.status === 'flow' && !b.stepActive)
+
+/** 「做完的」时刻：读到交付之后用它做完的时间，之前用排序的那个时间。行和详情本来就读交付，不多发请求。 */
+export function ReviewSince({ item }: { item: ReviewInboxItem }) {
+  const { t, i18n } = useTranslation()
+  useMinute()
+  const online = useNodes((s) => s.byId[item.nodeId]?.conn === 'ready')
+  const { finishedMs } = useDelivery(item.todo, online)
+  const at = finishedMs ?? item.sinceMs
+  // 「现在做完的」不成话，单独一句；节点的时钟可能略快，前后都算
+  if (Math.abs(Date.now() - at) < RELATIVE_NOW_MS) return <>{t('inbox.reviewJustNow')}</>
+  return <>{t('inbox.reviewSince', { time: formatRelative(at, i18n.language) })}</>
+}
 
 /** 行上的一行字：结果开头的一段（去掉 Markdown 记号）+ 改了几个文件和行数。都读不到时什么都不画。 */
 export function ReviewBriefLine({ todo }: { todo: ViewTodo }) {

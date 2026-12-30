@@ -50,7 +50,7 @@ export interface ItemInfo {
   /** 节点现在连得上：连不上时这条是缓存，答复和归档都要等它回来。 */
   online: boolean
   conn?: NodeConnState
-  /** 「提出 / 停下来 / 出错 N 分钟前」。 */
+  /** 「提出 / 停下来 / 出错 N 分钟前」。待验收的行和详情显示交付做完的时间（`ReviewSince`），不用这一个。 */
   since: string
 }
 

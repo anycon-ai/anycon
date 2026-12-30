@@ -68,6 +68,11 @@ export interface DeliveryState {
   /** 从「经过」认出的运行；详情还在读时也有。 */
   runId?: string
   conclusion?: Conclusion
+  /**
+   * 这次交付做完的时刻（节点的时钟）：之后记下的结果、否则流程运行结束；普通派发是显示着的那条结果（最后一条 `result`）。
+   * 一条 `result` 都没有、只有别的节点传回的 `remote_result` 时取其中最新的，是本节点收到结果的时刻。还没读到时没有。
+   */
+  finishedMs?: number
   /** 这次交付的会话：改动、「打开改动」和「再改改」都用它。定不下来时没有，不退回更早的普通会话。 */
   session?: SessionItem
   resolving: boolean
@@ -104,6 +109,13 @@ function fetchRunDetail(nodeId: string, runId: string): void {
       finish({ failed: true })
     },
   )
+}
+
+/** 别的节点传回的结果里 `seq` 最大的那条的时间。 */
+function latestRemoteResultMs(events: readonly TodoEvent[]): number | undefined {
+  let last: TodoEvent | undefined
+  for (const e of events) if (e.kind === 'remote_result' && (!last || e.seq > last.seq)) last = e
+  return last?.ts_ms
 }
 
 function flowConclusion(detail: FlowRunGetResult, exec: FlowExec | undefined): Conclusion {
@@ -172,10 +184,9 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
   // 旧节点不记流程会话的 `result`、这一项也一直是待验收，所以靠会话摘要自己看：`updated_at_ms` 是最后一次活动的时间，和 `finished_ms` 同一个节点的时钟
   const stepSession = status === 'flow' ? linked.session : undefined
   const stepActive = !!stepSession && isSessionActive(stepSession)
-  const finishedMs = detail?.run.finished_ms
   // 结论是之后记下的结果时和那条结果比：节点记 `result` 时这一轮的会话活动都已发生，正常接着做完不会晚于它。之后的工作可能
   // 没记下（节点不支持、有了更新的运行、取消或出错、报告丢了）
-  const concludedMs = followUp ? followUp.ts_ms : finishedMs
+  const concludedMs = followUp ? followUp.ts_ms : detail?.run.finished_ms
   const workedSince = stepActive || (!!stepSession && concludedMs != null && stepSession.updated_at_ms > concludedMs)
   const retry = useCallback(() => {
     if (runId) fetchRunDetail(nodeId, runId)
@@ -186,6 +197,7 @@ export function useDelivery(item: ViewTodo, online: boolean): DeliveryState {
     status,
     runId,
     conclusion,
+    finishedMs: delivery.kind === 'flow' ? concludedMs ?? undefined : status === 'ordinary' ? result?.ts_ms ?? latestRemoteResultMs(history.events) : undefined,
     session: linked.session,
     // 离线时什么都不会读到，不能写「正在找」
     resolving: status === 'pending' ? online : linked.resolving,

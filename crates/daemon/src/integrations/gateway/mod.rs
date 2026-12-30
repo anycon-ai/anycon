@@ -141,7 +141,28 @@ struct CachedTicket {
     expires_at_ms: u64,
 }
 
+/// 早于 hub 的有效期续签。
+const TICKET_RENEW: Duration = Duration::from_secs(60);
+/// 剩余有效期不超过这个值的票据不用。
+const TICKET_MARGIN_MS: u64 = 5_000;
+/// hub 给出的有效期超过这个值时按这个值算。
+const TICKET_LIFETIME_MAX_MS: u64 = 90_000;
+
 impl CachedTicket {
+    /// `now` 和 `local_ms` 在发请求之前读取，算出的本机截止时间只会偏早。单调时钟在 macOS 睡眠期间停走，
+    /// 所以除了按它续签，还要按本机墙钟检查截止时间。两者都只和本机读数比较。
+    fn issued(ticket: RouteTicket, now: Instant, local_ms: u64) -> Option<Self> {
+        let RouteTicket { bearer, expires_in_ms } = ticket;
+        if !valid_hex(&bearer, 64) || expires_in_ms <= TICKET_MARGIN_MS {
+            return None;
+        }
+        Some(Self {
+            bearer,
+            renew_at: now + TICKET_RENEW,
+            expires_at_ms: local_ms.saturating_add(expires_in_ms.min(TICKET_LIFETIME_MAX_MS)),
+        })
+    }
+
     fn usable(&self, now: Instant, soon: u64) -> bool {
         self.renew_at > now && self.expires_at_ms > soon
     }
@@ -395,7 +416,7 @@ impl Gateway {
         let slot = {
             let mut tickets = self.tickets.lock().await;
             let now = Instant::now();
-            let soon = now_ms().saturating_add(5_000);
+            let soon = now_ms().saturating_add(TICKET_MARGIN_MS);
             tickets.retain(|_, slot| {
                 Arc::strong_count(slot) > 1
                     || slot.try_lock().ok().is_some_and(|cached| cached.as_ref().is_some_and(|t| t.usable(now, soon)))
@@ -405,7 +426,8 @@ impl Gateway {
         // hub 只接受每个入口当前的一张票据。同一入口串行续签，其他入口无需等这一趟网络请求。
         let mut cached = slot.lock().await;
         let now = Instant::now();
-        let soon = now_ms().saturating_add(5_000);
+        let local_ms = now_ms();
+        let soon = local_ms.saturating_add(TICKET_MARGIN_MS);
         if let Some(ticket) = cached.as_ref().filter(|ticket| ticket.usable(now, soon)) {
             return Ok(ticket.bearer.clone());
         }
@@ -419,15 +441,9 @@ impl Gateway {
         )
         .await?;
         let ticket: RouteTicket = serde_json::from_slice(&bytes).map_err(|_| GatewayError::Unavailable)?;
-        if !valid_hex(&ticket.bearer, 64) || ticket.expires_at_ms <= soon {
-            return Err(GatewayError::Unavailable);
-        }
-        let bearer = ticket.bearer;
-        *cached = Some(CachedTicket {
-            bearer: bearer.clone(),
-            renew_at: now + Duration::from_secs(60),
-            expires_at_ms: ticket.expires_at_ms,
-        });
+        let ticket = CachedTicket::issued(ticket, now, local_ms).ok_or(GatewayError::Unavailable)?;
+        let bearer = ticket.bearer.clone();
+        *cached = Some(ticket);
         Ok(bearer)
     }
 
@@ -1046,5 +1062,21 @@ mod tests {
         gateway.poll_route(&route, &offer, &integrations).await.unwrap();
         assert_eq!(receipts(), [(ids[0].clone(), "quarantine".into()), (ids[1].clone(), "ack".into())]);
         hub.shutdown().await;
+    }
+
+    #[test]
+    fn ticket_deadline_follows_the_node_clock_not_the_hub_clock() {
+        let now = Instant::now();
+        let ticket = |expires_in_ms| RouteTicket { bearer: random_hex::<32>(), expires_in_ms };
+        // 本机墙钟远远落后或超前时，新票据都可用。
+        for local_ms in [1_000, 4_000_000_000_000] {
+            let cached = CachedTicket::issued(ticket(90_000), now, local_ms).unwrap();
+            assert!(cached.usable(now, local_ms + TICKET_MARGIN_MS));
+            assert!(!cached.usable(now + TICKET_RENEW, local_ms + TICKET_MARGIN_MS));
+            // 单调时钟因睡眠停走时，墙钟截止时间仍然生效。
+            assert!(!cached.usable(now, local_ms + 90_000));
+        }
+        assert!(CachedTicket::issued(ticket(TICKET_MARGIN_MS), now, 1_000).is_none());
+        assert_eq!(CachedTicket::issued(ticket(u64::MAX), now, 1_000).unwrap().expires_at_ms, 91_000);
     }
 }

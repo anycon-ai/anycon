@@ -55,8 +55,7 @@ async fn webhook_tickets_are_short_lived_and_account_and_node_revocations_take_e
     assert_eq!(issue(&node.token, &registration.bearer_hash).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     let ticket: RouteTicket =
         issue(&node.token, &proof).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert!(ticket.expires_at_ms.saturating_sub(now_ms()) <= 90_000);
-    assert!(ticket.expires_at_ms > now_ms());
+    assert_eq!(ticket.expires_in_ms, 90_000);
 
     let authorize = |service: &str, bearer: Option<&str>| {
         hub.http

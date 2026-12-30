@@ -80,7 +80,8 @@ pub struct RouteTicketRequest {
 #[derive(Serialize, Deserialize)]
 pub struct RouteTicket {
     pub bearer: String,
-    pub expires_at_ms: u64,
+    /// 从签发起的剩余有效期。用相对值，节点的时钟不必和 hub 一致。
+    pub expires_in_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]

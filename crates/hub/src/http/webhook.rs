@@ -20,6 +20,8 @@ use crate::util::{ct_eq, new_secret, now_ms};
 use super::json::ApiJson;
 use super::session::{bearer_token, AccountReader, Authed, Client, DeviceBearer};
 
+const TICKET_LIFETIME_MS: u64 = 90_000;
+
 fn assigned_hostname(state: &AppState, hostname: Option<&str>, node: &str) -> bool {
     hostname
         .and_then(|hostname| state.config.webhook_passthrough_nodes.get(hostname))
@@ -151,7 +153,7 @@ pub(super) async fn ticket(
         return Err(ApiError::rate_limited(wait));
     }
     let bearer = new_secret();
-    let expires_at_ms = now_ms() + 90_000;
+    let expires_at_ms = now_ms() + TICKET_LIFETIME_MS;
     let issued = state
         .store
         .issue_webhook_ticket(NewWebhookTicket {
@@ -166,7 +168,7 @@ pub(super) async fn ticket(
     if !issued {
         return Err(ApiError::not_found());
     }
-    Ok(Json(RouteTicket { bearer, expires_at_ms }))
+    Ok(Json(RouteTicket { bearer, expires_in_ms: TICKET_LIFETIME_MS }))
 }
 
 pub(super) async fn confirm_revocation(

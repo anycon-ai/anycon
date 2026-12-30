@@ -616,7 +616,7 @@ base-uri 'none'; form-action 'none'
 | `GET /{id}`、`DELETE /{id}` | daemon 查询或撤销自己的入口 |
 | `DELETE /{id}/account` | 已登录账号紧急撤销本账号入口，节点丢失后仍可操作。会放弃积压 |
 | `POST /{id}/revocation` | 凭原节点 ID 和入口凭据核实已有的撤销记录，供设备重新配对后清理本地状态。没有撤销或领取权限 |
-| `POST /{id}/ticket` | 节点证明路由归属，申请供接收服务查验的短期票据 |
+| `POST /{id}/ticket` | 节点证明路由归属，申请供接收服务查验的短期票据。返回 `bearer` 和剩余有效期 `expires_in_ms`（90 秒），hub 自己记录到期时刻 |
 | `POST /{id}/access` | 独立接收服务使用服务凭据核对有效性，执行节点操作时同时验证票据 |
 
 SQLite 和 Postgres 保存相同的登记信息。主站没有平台回调 HTTP 路由。配置变量、域名分配和部署限制见[自建指南](../integrations.md#6-自建-hub-的运营者)。设备信封的 `queue_enabled` 与此功能无关。

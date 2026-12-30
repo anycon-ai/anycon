@@ -33,7 +33,7 @@ impl FixtureServer {
         let response = if path == "/v1/offer" {
             Response::new(Full::new(Bytes::from(serde_json::to_vec(&self.offer)?)))
         } else if path.starts_with("/api/webhook/routes/") && path.ends_with("/ticket") {
-            let ticket = RouteTicket { bearer: "b".repeat(64), expires_at_ms: now_ms() + 60_000 };
+            let ticket = RouteTicket { bearer: "b".repeat(64), expires_in_ms: 60_000 };
             Response::new(Full::new(Bytes::from(serde_json::to_vec(&ticket)?)))
         } else if let Some(route_id) = path.strip_prefix("/v1/routes/").and_then(|p| p.strip_suffix("/authorization")) {
             if self.reject.load(Ordering::Relaxed) {

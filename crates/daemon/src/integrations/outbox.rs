@@ -291,7 +291,7 @@ impl Integrations {
                 let id = id.strip_prefix("todo_").ok_or(Error::Plugin)?;
                 Ok(self
                     .store
-                    .flow_latest_run(id)
+                    .flow_deciding_run(id)
                     .await?
                     .is_some_and(|(_, status)| matches!(status, FlowRunStatus::Waiting | FlowRunStatus::Paused)))
             }

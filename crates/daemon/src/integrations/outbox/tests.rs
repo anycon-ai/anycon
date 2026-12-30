@@ -180,3 +180,61 @@ async fn stale_routing_cancels_old_output_and_expiry_clears_notice_references() 
     assert_eq!(expired.public().state, IntegrationDeliveryState::Canceled);
     assert!(expired.notice.is_none() && expired.text.is_none() && expired.target.is_none());
 }
+
+#[tokio::test]
+async fn flow_waiting_delivery_requires_the_deciding_run_to_still_need_attention() {
+    let (_tmp, i) = fixture_host().await;
+    let conn = i.put_connection(fixture_connection("room-X")).await.unwrap();
+    i.put_rule(rule(None, Some(&conn.id), "notice.flow_waiting")).await.unwrap();
+    // 取消返工后，这一项仍由上次已完结的交付决定，旧等待提醒应该撤下。
+    sqlx::query(
+        "INSERT INTO flow_runs (id,todo_id,flow_id,flow_name,project,base,base_display,base_sha,definition,roles, \
+          status,limits,started_by,started_ms,finished_ms) VALUES \
+          ('delivered','fixture-todo','flow','Fixture','proj','main','main','','{}','[]','done','{}','{}',1,2), \
+          ('rework','fixture-todo','flow','Fixture','proj','main','main','','{}','[]','running','{}','{}',3,NULL)",
+    )
+    .execute(i.store.pool())
+    .await
+    .unwrap();
+
+    for (status, sent) in [
+        (Some("waiting"), true),
+        (Some("paused"), true),
+        (Some("running"), false),
+        (Some("done"), false),
+        (Some("cancelled"), false),
+        (Some("unrecognized"), false),
+        (None, false),
+    ] {
+        sqlx::query("UPDATE flow_runs SET status='waiting' WHERE id='rework'").execute(i.store.pool()).await.unwrap();
+        i.queue_notice(Notice {
+            body: NotifyBody {
+                category: NotifyCategory::FlowWaiting,
+                session_id: Some("todo_fixture-todo".into()),
+                detail: None,
+            },
+            permission_id: None,
+        })
+        .await
+        .unwrap();
+        let queued =
+            i.deliveries().await.unwrap().into_iter().find(|d| d.state == IntegrationDeliveryState::Queued).unwrap();
+        if let Some(status) = status {
+            sqlx::query("UPDATE flow_runs SET status=? WHERE id='rework'")
+                .bind(status)
+                .execute(i.store.pool())
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("DELETE FROM flow_runs WHERE todo_id='fixture-todo'").execute(i.store.pool()).await.unwrap();
+        }
+        i.run_delivery(job(&i, &queued.id).await).await.unwrap();
+        let delivery = job(&i, &queued.id).await.public();
+        assert_eq!(
+            delivery.state,
+            if sent { IntegrationDeliveryState::Sent } else { IntegrationDeliveryState::Canceled },
+            "{status:?}"
+        );
+        assert_eq!(delivery.attempts, u32::from(sent), "{status:?}");
+    }
+}

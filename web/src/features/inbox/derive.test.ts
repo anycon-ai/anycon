@@ -2,7 +2,7 @@
 // 这些规则原来分散在左栏的两个置顶组和应用角标里（待审批 / 待处理的会话 / 计数不重复），现在都在这里。
 import { describe, expect, it } from 'vitest'
 import type { EnrollInfo, PermissionKind } from '@/protocol'
-import { summary } from '@/test/factories'
+import { summary, todoItem } from '@/test/factories'
 import type { EnrollItem } from '@/stores/enroll'
 import type { PendingPermission, SessionItem } from '@/stores/sessions'
 import { ERROR_WINDOW_MS, deriveInbox, inboxNowCount, isArmed, isRecentError, nowItems, type InboxInputs } from './derive'
@@ -231,5 +231,37 @@ describe('what the badge counts', () => {
 
   it('is zero for an empty inbox', () => {
     expect(inboxNowCount(derive())).toBe(0)
+  })
+})
+
+describe('the order of the items to review', () => {
+  const HOUR = 3600 * 1000
+  const item = (id: string, updated: number, over: Partial<Parameters<typeof todoItem>[0]> = {}, node = A) => ({ ...todoItem({ activity: 'review', updated_ms: updated, ...over, id }), node_id: node, unsynced: false })
+  const reviewOf = (todos: ReturnType<typeof item>[], sessions: SessionItem[]) => {
+    const m = deriveInbox({ sessions: Object.fromEntries(sessions.map((s) => [s.id, s])), pending: {}, enroll: { items: {}, resolved: {} }, selected: [A, B], now: NOW, todos })
+    return m.sections.find((s) => s.id === 'review')!.items.map((i) => [i.nodeId === A ? i.key.split(':')[2] : `B:${i.key.split(':')[2]}`, i.sinceMs])
+  }
+
+  it('is by the last activity of the dispatched sessions, not by when the to-do was last edited', () => {
+    // early：很早记下、刚做完；late：之后改过标题，但很早就做完了
+    const todos = [item('early', 1 * HOUR, { sessions: ['s1', 's2'] }), item('late', 9 * HOUR, { sessions: ['s3'] })]
+    const sessions = [session({ id: 's1', updated_at_ms: 2 * HOUR }), session({ id: 's2', updated_at_ms: 8 * HOUR }), session({ id: 's3', updated_at_ms: 3 * HOUR })]
+    expect(reviewOf(todos, sessions)).toEqual([['late', 3 * HOUR], ['early', 8 * HOUR]])
+  })
+
+  it('counts the sessions of the item’s flow runs', () => {
+    const todos = [item('flow', 1 * HOUR, { runs: ['r1'] }), item('other', 4 * HOUR)]
+    const sessions = [session({ id: 'a', updated_at_ms: 6 * HOUR, flow_run: { run_id: 'r1', node: 'x', seq: 1 } }), session({ id: 'b', updated_at_ms: 5 * HOUR, flow_run: { run_id: 'r1', node: 'y', seq: 2 } })]
+    expect(reviewOf(todos, sessions)).toEqual([['other', 4 * HOUR], ['flow', 6 * HOUR]])
+  })
+
+  it('falls back to the to-do’s own time when none of its sessions is in the list', () => {
+    expect(reviewOf([item('gone', 7 * HOUR, { sessions: ['nope'], runs: ['r9'] })], [])).toEqual([['gone', 7 * HOUR]])
+  })
+
+  it('does not take the sessions of another node with the same ids', () => {
+    const todos = [item('a', 1 * HOUR, { sessions: ['s1'], runs: ['r1'] }), item('b', 2 * HOUR, { sessions: ['s1'], runs: ['r1'] }, B)]
+    const sessions = [session({ id: 's1', node_id: B, updated_at_ms: 9 * HOUR }), session({ id: 's2', node_id: B, updated_at_ms: 8 * HOUR, flow_run: { run_id: 'r1', node: 'x', seq: 1 } })]
+    expect(reviewOf(todos, sessions)).toEqual([['a', 1 * HOUR], ['B:b', 9 * HOUR]])
   })
 })

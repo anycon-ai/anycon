@@ -13,6 +13,8 @@ import { setTodoState } from '@/features/todos/actions'
 import { execStepLabel, useDelivery, type DeliveryState } from '@/features/todos/delivery'
 import { isSessionActive, loadChangeSummary, readAfterHead, type ChangeSummary } from '@/features/todos/review'
 import { useReworkDraft } from '@/features/todos/reworkDraft'
+import { formatRelative } from '@/lib/format'
+import { useMinute } from './info'
 import { CheckSummaryLine } from '@/features/todos/ui/FlowDeliveryParts'
 import { reviewActionGrid, ReworkRunAction, ReworkRunHint, useReworkRun } from '@/features/todos/ui/ReworkRun'
 import type { ViewTodo } from '@/features/todos/types'
@@ -86,6 +88,15 @@ export function useReviewBrief(todo: ViewTodo, detailed = false): ReviewBrief {
 
 /** 有运行的项要等交付定下来（流程交付还要读到结论）才能在这里直接通过，那一步的会话在干活时也不行；没有运行的项只要节点在线。 */
 const canApprove = (todo: ViewTodo, b: DeliveryState): boolean => !todo.runs?.length || b.status === 'ordinary' || (b.status === 'flow' && !b.stepActive)
+
+/** 「做完的」时刻：读到交付之后用它做完的时间，之前用排序的那个时间。行和详情本来就读交付，不多发请求。 */
+export function ReviewSince({ item }: { item: ReviewInboxItem }) {
+  const { t, i18n } = useTranslation()
+  useMinute()
+  const online = useNodes((s) => s.byId[item.nodeId]?.conn === 'ready')
+  const { finishedMs } = useDelivery(item.todo, online)
+  return <>{t('inbox.reviewSince', { time: formatRelative(finishedMs ?? item.sinceMs, i18n.language) })}</>
+}
 
 /** 行上的一行字：结果开头的一段（去掉 Markdown 记号）+ 改了几个文件和行数。都读不到时什么都不画。 */
 export function ReviewBriefLine({ todo }: { todo: ViewTodo }) {

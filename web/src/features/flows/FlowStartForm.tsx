@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from '@tanstack/react-router'
-import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowConfigGetResult, type FlowReworkStart, type FlowStartParams, type NodeInfo } from '@/protocol'
+import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowConfigGetResult, type FlowReworkStart, type FlowRunGetResult, type FlowStartParams, type NodeInfo } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
@@ -22,6 +22,7 @@ import { InvalidFlow } from './FlowPicker'
 import { flowName, roleLabel } from './labels'
 import { startFlow } from './service'
 import { flowError } from './errors'
+import { reworkPrefill, type RolePrefill } from './rework'
 import { agentKind, defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
 import { useMirrorLinks } from './remoteChecks'
 import { rows } from './model/outline'
@@ -31,17 +32,19 @@ interface RoleChoice {
   agentId: string
   model: string
   allowPush: boolean
+  /** 用户在下拉里选过这个角色的 agent。 */
+  picked?: boolean
 }
 
 const hostName = (agent: AgentInfo): string => cleanHintText(agent.host?.name) || agent.host?.node_id || ''
 
-function agentFor(name: string, roles: Flow['roles'], choices: Record<string, RoleChoice>, agents: AgentInfo[], resolving = new Set<string>()): AgentInfo | undefined {
+function agentFor(name: string, roles: Flow['roles'], choices: Record<string, RoleChoice>, agents: AgentInfo[], prefill: Record<string, RolePrefill> = {}, resolving = new Set<string>()): AgentInfo | undefined {
   const role = roles[name]
-  const chosen = agents.find((agent) => agent.id === (choices[name]?.agentId || role?.agent))
+  const chosen = agents.find((agent) => agent.id === (choices[name]?.agentId || prefill[name]?.agent || role?.agent))
   if (chosen) return chosen
   if (role?.differ_from && !resolving.has(name)) {
     resolving.add(name)
-    return defaultRoleAgent(agents, agentFor(role.differ_from, roles, choices, agents, resolving))
+    return defaultRoleAgent(agents, agentFor(role.differ_from, roles, choices, agents, prefill, resolving))
   }
   return defaultRoleAgent(agents)
 }
@@ -62,6 +65,8 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
   onStarted?: () => void
   /** 返工运行（daemon.md § 30.6「返工」）：带着它开始，不带 `base`。请求交给返工对话框发（回执丢了时它保管原样再发的那一份）。 */
   rework?: {
+    /** 较早那次运行：选的还是它的流程时，agent、模型和派发上限按它预填。 */
+    detail: FlowRunGetResult
     /** 要改的话没填好、起点提交没读到时没有：这时不能开始。 */
     params?: FlowReworkStart
     /** 节点明确拒绝时抛出那个错误。 */
@@ -115,15 +120,19 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
   }, [item.node_id, online, parallelBound])
 
   const bound = flow?.bounds?.max_dispatches
-  const maxText = maxInput ?? (bound === undefined ? '' : String(Math.max(1, bound)))
+  // 预填是现算的缺省值，排在用户的 `choices` / `maxInput` 后面：agent 可能在对话框打开之后才可用
+  const prefill = rework && flow ? reworkPrefill(rework.detail, flow, flowId, agents) : undefined
+  const maxText = maxInput ?? (bound === undefined ? '' : String(prefill?.maxDispatches ?? Math.max(1, bound)))
   const max = Number(maxText)
   const maxValid = Number.isInteger(max) && max >= 1 && max <= 10_000
   const deadline = dueFromInput(deadlineInput)
   const deadlineValid = !deadlineInput || (deadline !== undefined && deadline > Date.now())
   const roles = Object.entries(flow?.roles ?? {}).map(([name, role]) => {
-    const agent = agentFor(name, flow?.roles ?? {}, choices, agents)
+    const agent = agentFor(name, flow?.roles ?? {}, choices, agents, prefill?.roles)
     const pick = agent && choices[name]?.agentId === agent.id ? choices[name] : undefined
-    const model = pick?.model ?? (role.agent === agent?.id ? role.model ?? '' : '')
+    const fill = prefill?.roles[name]
+    // 上一次的 agent 不可用时，换上的那个用它自己的缺省模型
+    const model = pick?.model ?? (fill && (fill.agent === undefined || fill.agent === agent?.id) ? fill.model : role.agent === agent?.id ? role.model ?? '' : '')
     const noPush = declaresNoPush(agent)
     return { name, role, agent, model, noPush, allowPush: pick?.allowPush === true }
   })
@@ -206,7 +215,12 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
         </p>
       ))}
       {requirements.content}
+      {prefill?.notice ? <p className="text-fg-muted" data-testid="flow-prefill">{t(`flows.rework.prefill.${prefill.notice}`)}</p> : null}
       {roles.map(({ name, role, agent, model, noPush, allowPush }) => {
+        const fill = prefill?.roles[name]
+        const gone = fill?.missingAgent !== undefined && !choices[name]?.picked ? fill.missingAgent : undefined
+        const goneLabel = gone === undefined ? '' : cleanHintText([...(entry?.agents ?? []), ...listed].find((a) => a.id === gone)?.label) || cleanHintText(gone)
+        const goneModel = fill?.missingModel !== undefined && agent?.id === fill.agent && model === '' ? fill.missingModel : undefined
         const label = roleLabel(t, flow?.id, name, role.label)
         const models = agent?.models ?? []
         const custom = !!agent?.allow_custom_model
@@ -221,9 +235,9 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
               <div className="space-y-1">
                 <span>{t('options.agent')}</span>
                 {hasMirror ? (
-                  <AgentPicker agents={listed} value={agent?.id ?? ''} onChange={(id) => setChoices((prev) => ({ ...prev, [name]: { agentId: id, model: '', allowPush: false } }))} stacked={false} label={t('flows.roleAgent', { role: label })} testId={`flow-agent-${name}`} disabled={busy} />
+                  <AgentPicker agents={listed} value={agent?.id ?? ''} onChange={(id) => setChoices((prev) => ({ ...prev, [name]: { agentId: id, model: '', allowPush: false, picked: true } }))} stacked={false} label={t('flows.roleAgent', { role: label })} testId={`flow-agent-${name}`} disabled={busy} />
                 ) : (
-                  <Select aria-label={t('flows.roleAgent', { role: label })} value={agent?.id ?? ''} onValueChange={(next) => setChoices((prev) => ({ ...prev, [name]: { agentId: next, model: '', allowPush: false } }))}>
+                  <Select aria-label={t('flows.roleAgent', { role: label })} value={agent?.id ?? ''} onValueChange={(next) => setChoices((prev) => ({ ...prev, [name]: { agentId: next, model: '', allowPush: false, picked: true } }))}>
                     {agents.map((option) => <SelectOption key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</SelectOption>)}
                   </Select>
                 )}
@@ -231,9 +245,9 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
               <label className="space-y-1">
                 <span>{t('options.model')}</span>
                 {custom ? (
-                  <Input aria-label={modelLabel} list={`flow-models-${name}`} placeholder={t('options.modelAgentDefault')} value={model} onChange={(event) => agent && setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model: event.target.value, allowPush } }))} />
+                  <Input aria-label={modelLabel} list={`flow-models-${name}`} placeholder={t('options.modelAgentDefault')} value={model} onChange={(event) => agent && setChoices((prev) => ({ ...prev, [name]: { ...prev[name], agentId: agent.id, model: event.target.value, allowPush } }))} />
                 ) : (
-                  <Select aria-label={modelLabel} value={model} disabled={!models.length} onValueChange={(next) => agent && setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model: next, allowPush } }))}>
+                  <Select aria-label={modelLabel} value={model} disabled={!models.length} onValueChange={(next) => agent && setChoices((prev) => ({ ...prev, [name]: { ...prev[name], agentId: agent.id, model: next, allowPush } }))}>
                     <SelectOption value="">{t('options.modelAgentDefault')}</SelectOption>
                     {models.map((option) => <SelectOption key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</SelectOption>)}
                   </Select>
@@ -241,6 +255,16 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
               </label>
               {custom ? <datalist id={`flow-models-${name}`}>{models.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label)}</option>)}</datalist> : null}
             </div>
+            {gone !== undefined && agent ? (
+              <p className="text-warning" role="note" data-testid={`flow-prefill-agent-${name}`}>
+                {t('flows.rework.agentGone', { agent: goneLabel, current: cleanHintText(agent.label) || agent.id })}
+              </p>
+            ) : null}
+            {goneModel !== undefined ? (
+              <p className="text-warning" role="note" data-testid={`flow-prefill-model-${name}`}>
+                {t('flows.rework.modelGone', { model: cleanHintText(goneModel) })}
+              </p>
+            ) : null}
             {overlap && other ? (
               <p className="text-warning" role="note" data-testid={`flow-same-agent-${name}`} data-overlap={overlap}>
                 {t(`flows.${overlap}`, { role: label, other: roleLabel(t, flow?.id, other.name, other.role.label) })}
@@ -259,7 +283,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, base, onBa
             ) : null}
             {agent && !noPush ? (
               <label className="flex items-start gap-2 rounded-md bg-warning-subtle p-2">
-                <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" checked={allowPush} onChange={(event) => setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model, allowPush: event.target.checked } }))} />
+                <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" checked={allowPush} onChange={(event) => setChoices((prev) => ({ ...prev, [name]: { ...prev[name], agentId: agent.id, model, allowPush: event.target.checked } }))} />
                 {t('flows.confirmPush', { role: label, agent: cleanHintText(agent.label) || agent.id })}
               </label>
             ) : null}

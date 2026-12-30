@@ -204,10 +204,25 @@ export function deriveInbox(i: InboxInputs): InboxModel {
   }
   now.sort(compareNow)
   inProgress.sort((a, b) => b.updated_at_ms - a.updated_at_ms)
-  // 待验收：派发过的项 `activity = review`，等得最久的在前（没有「开始等」的时刻，用最近一次修改的时间）。验收（通过 / 不要了）之后状态变成关闭，自然不在这里
+  // 待验收：派发过的项 `activity = review`，等得最久的在前。「开始等」用本地会话列表里属于这一项的会话最后一次活动的时间
+  // （派发的会话和它那些流程运行的会话）：清单项的 `updated_ms` 只随编辑变，运行和 turn 不动它。一个都不在列表里时才用它。
+  // 不用懒读的交付时间：它到了以后行不能跳位置。验收（通过 / 不要了）之后状态变成关闭，自然不在这里
+  const runActivity = new Map<string, number>()
+  for (const s of Object.values(i.sessions)) {
+    if (!s.flow_run) continue
+    const key = `${s.node_id}:${s.flow_run.run_id}`
+    runActivity.set(key, Math.max(s.updated_at_ms, runActivity.get(key) ?? 0))
+  }
+  const workedMs = (t: ViewTodo): number => {
+    const times = [
+      ...(t.sessions ?? []).map((id) => (i.sessions[id]?.node_id === t.node_id ? i.sessions[id].updated_at_ms : undefined)),
+      ...(t.runs ?? []).map((id) => runActivity.get(`${t.node_id}:${id}`)),
+    ].filter((ms) => ms !== undefined)
+    return times.length ? Math.max(...times) : t.updated_ms
+  }
   const review: InboxItem[] = (i.todos ?? [])
     .filter((t) => isReview(t) && picked.has(t.node_id))
-    .map((t): InboxItem => ({ key: `review:${t.node_id}:${t.id}`, section: 'review', kind: 'review', nodeId: t.node_id, todo: t, sinceMs: t.updated_ms, expiresAtMs: null }))
+    .map((t): InboxItem => ({ key: `review:${t.node_id}:${t.id}`, section: 'review', kind: 'review', nodeId: t.node_id, todo: t, sinceMs: workedMs(t), expiresAtMs: null }))
     .sort(compareNow)
   // 稍后：agent 记的、还没人收下的项，等得最久的在前。收下或丢掉之后它们就不在这里了（丢掉 = 状态 dropped，不物理删除）
   const later: InboxItem[] = (i.todos ?? [])

@@ -1,9 +1,9 @@
 import type { ComponentProps } from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { METHODS } from '@/protocol'
-import { builtinFlow, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
+import { METHODS, type FlowStartParams } from '@/protocol'
+import { builtinFlow, flowRun, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { mirroredAgent } from '@/test/fakeMirrorDaemon'
 import { chooseOption } from '@/test/select'
@@ -107,4 +107,108 @@ it('says nothing for roles that need not differ', async () => {
   open()
   await screen.findByRole('combobox', { name: 'Review agent' })
   expect(screen.queryByTestId('flow-same-agent-review')).toBeNull()
+})
+
+const previous = () => ({
+  run: flowRun({
+    flow_id: 'mine',
+    roles: { build: { agent: 'beta', model: 'big', mode: 'auto', no_push: false }, review: { agent: 'alpha', model: null, mode: 'auto', no_push: true } },
+    limits: { max_dispatches: 14 },
+  }),
+  flow: builtinFlow({ id: 'mine', roles, body: [], bounds: { max_dispatches: 74, max_parallel: 1 } }),
+  execs: [],
+  has_more: false,
+})
+const alpha = () => mockAgent({ id: 'alpha', label: 'Alpha', models: [{ id: 'small', label: 'Small' }] })
+const beta = () => mockAgent({ id: 'beta', label: 'Beta', models: [{ id: 'big', label: 'Big' }] })
+
+function openRework(flowId = 'mine') {
+  const submit = vi.fn(async (_params: FlowStartParams, _name: string) => {})
+  rpc.handlers[METHODS.FLOW_GET] = (p: unknown) => builtinFlow({ id: (p as { id: string }).id, roles, body: [], bounds: { max_dispatches: 74, max_parallel: 1 } })
+  render(<FlowStartForm flowId={flowId} item={{ ...todoItem({ id: 't1' }), node_id: N, unsynced: false }} project="proj" worktreeReady busy={false} setBusy={vi.fn()} onClose={vi.fn()} rework={{ detail: previous(), params: { run_id: 'r1', sha: 'c'.repeat(40), note: 'x' }, submit, errorText: () => undefined }} />)
+  return submit
+}
+const agentBox = (role: string) => screen.getByRole('combobox', { name: `${role} agent` })
+const modelBox = (role: string) => screen.getByRole('combobox', { name: `${role} model` })
+const limit = () => screen.getByRole('spinbutton', { name: 'Dispatch limit' })
+const confirmAll = async (user: ReturnType<typeof userEvent.setup>) => {
+  for (const box of screen.getAllByRole('checkbox')) await user.click(box)
+}
+
+it('fills a rework in from the previous run, asks for the push confirmation again and sends those values', async () => {
+  const user = userEvent.setup()
+  agents([alpha(), beta()])
+  const submit = openRework()
+  expect(await screen.findByTestId('flow-prefill')).toHaveTextContent('Agents, models and the dispatch limit are filled in from the previous run. You can change them.')
+  expect(agentBox('Build')).toHaveAttribute('data-value', 'beta')
+  expect(modelBox('Build')).toHaveAttribute('data-value', 'big')
+  expect(agentBox('Review')).toHaveAttribute('data-value', 'alpha')
+  expect(limit()).toHaveValue(14)
+  expect(screen.queryByRole('note')).toBeNull()
+  for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked()
+  await confirmAll(user)
+  expect(modelBox('Build')).toHaveAttribute('data-value', 'big')
+  await user.click(screen.getByRole('button', { name: 'Start flow' }))
+  await waitFor(() => expect(submit).toHaveBeenCalled())
+  expect(submit.mock.calls[0]![0]).toMatchObject({
+    roles: { build: { agent: 'beta', model: 'big' }, review: { agent: 'alpha' } },
+    limits: { max_dispatches: 14 },
+  })
+  expect(submit.mock.calls[0]![0].roles!.review!.model).toBeUndefined()
+})
+
+it('lets the user’s edits win over the prefill, and resets the model when the agent is switched', async () => {
+  const user = userEvent.setup()
+  agents([alpha(), beta()])
+  openRework()
+  await screen.findByTestId('flow-prefill')
+  fireEvent.change(limit(), { target: { value: '9' } })
+  await chooseOption(user, modelBox('Review'), 'small')
+  expect(agentBox('Review')).toHaveAttribute('data-value', 'alpha')
+  await chooseOption(user, agentBox('Build'), 'alpha')
+  expect(modelBox('Build')).toHaveAttribute('data-value', '')
+  expect(limit()).toHaveValue(9)
+  expect(modelBox('Review')).toHaveAttribute('data-value', 'small')
+})
+
+it('says when the previous agent is not available, until the user picks one, and fills it in once it is', async () => {
+  const user = userEvent.setup()
+  agents([alpha(), mockAgent({ id: 'gamma', label: 'Gamma' }), { ...beta(), status: 'not_installed' }])
+  openRework()
+  const note = await screen.findByTestId('flow-prefill-agent-build')
+  expect(note).toHaveTextContent('Beta from the previous run is not available now, so Alpha is selected instead.')
+  expect(note).toHaveAttribute('role', 'note')
+  expect(modelBox('Build')).toHaveAttribute('data-value', '')
+  expect(screen.getByTestId('flow-prefill')).toHaveTextContent('Some of the choices below are filled in from the previous run.')
+  await chooseOption(user, agentBox('Build'), 'gamma')
+  expect(screen.queryByTestId('flow-prefill-agent-build')).toBeNull()
+  act(() => agents([alpha(), mockAgent({ id: 'gamma', label: 'Gamma' }), beta()]))
+  expect(agentBox('Build')).toHaveAttribute('data-value', 'gamma')
+})
+
+it('prefills an agent that becomes ready after the form opened', async () => {
+  agents([alpha(), { ...beta(), status: 'not_installed' }])
+  openRework()
+  await screen.findByTestId('flow-prefill-agent-build')
+  act(() => agents([alpha(), beta()]))
+  expect(agentBox('Build')).toHaveAttribute('data-value', 'beta')
+  expect(modelBox('Build')).toHaveAttribute('data-value', 'big')
+  expect(screen.queryByTestId('flow-prefill-agent-build')).toBeNull()
+})
+
+it('says when the previous model is no longer offered', async () => {
+  agents([alpha(), mockAgent({ id: 'beta', label: 'Beta', models: [{ id: 'other', label: 'Other' }] })])
+  openRework()
+  expect(await screen.findByTestId('flow-prefill-model-build')).toHaveTextContent('The model from the previous run (big) is no longer offered')
+  expect(modelBox('Build')).toHaveAttribute('data-value', '')
+  expect(agentBox('Build')).toHaveAttribute('data-value', 'beta')
+})
+
+it('starts from the defaults when another flow is selected in a rework', async () => {
+  agents([alpha(), beta()])
+  openRework('other')
+  await screen.findByRole('combobox', { name: 'Build agent' })
+  expect(agentBox('Build')).toHaveAttribute('data-value', 'alpha')
+  expect(limit()).toHaveValue(74)
+  expect(screen.queryByTestId('flow-prefill')).toBeNull()
 })

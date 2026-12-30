@@ -230,8 +230,12 @@ test.describe.serial('返工交付', () => {
     await expect(dialog()).toBeVisible(ready)
   }
 
-  async function startInitial(name: string) {
+  const limitInput = () =>
+    dialog().getByRole('spinbutton', { name: exactText('flows.maxDispatches') })
+
+  async function startInitial(name: string, limit?: string) {
     await flowDispatchDialog(page, project, flow, name, todoIds)
+    if (limit) await limitInput().fill(limit)
     await startButton().click()
     await expect(dialog()).toHaveCount(0, ready)
     return delivery(await runAt(todoIds.at(-1)!, 1))
@@ -302,7 +306,7 @@ test.describe.serial('返工交付', () => {
     await expect(page).toHaveURL(/\/flows\/[^/]+\/[0-9a-f-]{36}$/)
     flowId = new URL(page.url()).pathname.split('/').at(-1)!
 
-    original = await startInitial(title)
+    original = await startInitial(title, '7')
     todoUrl = page.url()
     expect(repo(original.directory, 'show', 'HEAD:anycon-mock.txt')).toBe('mock write turn 1')
     await showReview()
@@ -337,6 +341,11 @@ test.describe.serial('返工交付', () => {
       ready,
     )
     await expect(start).toContainText(original.branch)
+    // 上一次运行填的派发上限和 agent。
+    await expect(limitInput()).toHaveValue('7')
+    await expect(
+      dialog().getByRole('combobox', { name: exactText('flows.roleAgent', { role: 'role' }) }),
+    ).toHaveAttribute('data-value', 'mock')
     await expect(runNote()).toHaveValue('')
     await expect(startButton()).toBeDisabled()
     await runNote().fill(note)

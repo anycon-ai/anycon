@@ -55,6 +55,7 @@ reply = true
 "#;
 
 const PLUGIN: &str = r#"#!/bin/sh
+echo start >> "$0.starts"
 if [ -e "$0.fail-once" ]; then rm "$0.fail-once"; exit 1; fi
 n=0
 while IFS= read -r line; do
@@ -102,6 +103,9 @@ while IFS= read -r line; do
         *) exit 1 ;;
     esac
     printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$n" "$result"
+    if [ -e "$0.exit-after-open" ]; then
+        case "$line" in *connection.open*) exit 0 ;; esac
+    fi
 done
 "#;
 

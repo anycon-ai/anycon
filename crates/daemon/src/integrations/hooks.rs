@@ -377,7 +377,7 @@ impl Integrations {
                 .await?;
         }
         tx.commit().await?;
-        self.notice_dropped.fetch_add(dropped, std::sync::atomic::Ordering::Relaxed);
+        self.notice_dropped.fetch_add(dropped, Ordering::Relaxed);
         Ok(())
     }
 
@@ -404,6 +404,11 @@ impl Integrations {
             return None;
         }
         let result = async {
+            // 不轮询的连接在槽里已有当前版本的进程时不调用 `prepare`，即使进程已经退出：插件可以在空闲时自行退出，
+            // 这里跟着重启会每轮拉起一次，启动成功又不会退避。下一个回调或发送会换上新进程。
+            if !poll && slot.as_ref().is_some_and(|(revision, _)| *revision == conn.revision) {
+                return Ok(());
+            }
             let mut process = self.prepare(&conn, &mut slot).await?;
             if !poll {
                 *slot = Some((conn.revision.clone(), process));
@@ -425,7 +430,7 @@ impl Integrations {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::integrations::tests::{fixture_connection, fixture_host};
+    use crate::integrations::tests::{fixture_connection, fixture_headers, fixture_host};
 
     #[tokio::test]
     async fn scheduled_receiver_uses_live_cursor_without_replacing_new_or_paused_processes() {
@@ -463,6 +468,35 @@ mod tests {
         i.revoke(&id).await.unwrap();
         assert_eq!(i.run_receiver(scheduled).await, None);
         assert!(!i.slots.lock().unwrap().contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn an_idle_plugin_exit_is_not_restarted_until_the_next_request() {
+        let (tmp, i) = fixture_host().await;
+        let package = tmp.path().join("integrations/plugins/fixture.test");
+        let starts = || std::fs::read_to_string(package.join("plugin.starts")).unwrap().lines().count();
+        let id = i.put_connection(fixture_connection("room-X")).await.unwrap().id;
+        let slot = i.slot(&id);
+        *slot.lock().await = None;
+        std::fs::write(package.join("plugin.exit-after-open"), "").unwrap();
+        let before = starts();
+        for _ in 0..3 {
+            assert_eq!(i.run_receiver(i.connection(&id).await.unwrap()).await, Some(true));
+            // 确认进程已经退出再进下一轮。
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !slot.lock().await.as_mut().unwrap().1.exited() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(starts(), before + 1);
+
+        std::fs::remove_file(package.join("plugin.exit-after-open")).unwrap();
+        let path = i.connection(&id).await.unwrap().path;
+        i.receive(&path, &fixture_headers(), b"{}", now_ms(), None).await.unwrap();
+        assert_eq!(starts(), before + 2);
     }
 }
 

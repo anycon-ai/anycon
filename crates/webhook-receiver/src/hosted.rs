@@ -3,11 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anycon_integration_platforms::{verify_webhook, PlatformError, Verification};
 use anycon_protocol::webhook::{
     valid_hex, valid_id, ByteString, DeliveryClaim, DeliveryReceipt, HostedAuthorization, HostedDelivery, HostedOffer,
     HostedRegistration, HostedStatus, RouteMode, RouteOwner, SealedDelivery, MAX_BODY_BYTES, MAX_HEADER_BYTES,
 };
+use anycon_webhook_verify::{verify_webhook, PlatformError, Verification};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};

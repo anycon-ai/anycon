@@ -1,4 +1,4 @@
-//! 供官方平台插件和独立托管接收服务复用的 HTTP 验证逻辑。
+//! 平台 Webhook 回调的验签和分类，供独立托管接收服务和官方平台插件仓库复用。
 
 use std::collections::BTreeMap;
 
@@ -10,9 +10,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-const BODY_LIMIT: usize = 1024 * 1024;
+/// 回调请求体的字节上限。
+pub const BODY_LIMIT: usize = 1024 * 1024;
 const FEISHU_SKEW_MS: u64 = 5 * 60 * 1000;
 
+/// 只含分类的验证结果，不带事件内容。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verification {
     Event,
@@ -31,7 +33,8 @@ pub enum PlatformError {
     Format,
 }
 
-enum Verified {
+/// 验证通过后的结果，事件带解析（飞书为解密）后的 JSON。
+pub enum Verified {
     Event(Value),
     Ignore,
     Challenge(String),
@@ -58,7 +61,8 @@ pub fn verify_webhook(
     }
 }
 
-fn verify(
+/// 验签并解析原始请求。不要求带 `content-type`，带了就必须是 JSON。
+pub fn verify(
     platform: &str,
     secrets: &BTreeMap<String, String>,
     headers: &HeaderMap,
@@ -199,11 +203,13 @@ fn verify_telegram(
     }
 }
 
-fn secret<'a>(secrets: &'a BTreeMap<String, String>, key: &str) -> Result<&'a str, PlatformError> {
+/// 取一项非空的验证密钥，缺少时按未认证处理。
+pub fn secret<'a>(secrets: &'a BTreeMap<String, String>, key: &str) -> Result<&'a str, PlatformError> {
     secrets.get(key).map(String::as_str).filter(|s| !s.is_empty()).ok_or(PlatformError::Authentication)
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, PlatformError> {
+/// 取一个必须出现且只出现一次的请求头。
+pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, PlatformError> {
     optional_header(headers, name)?.ok_or(PlatformError::Authentication)
 }
 
@@ -233,11 +239,6 @@ fn decode_hash(text: &str) -> Option<[u8; 32]> {
     hex::decode_to_slice(text, &mut bytes).ok()?;
     Some(bytes)
 }
-
-#[cfg(feature = "plugin")]
-mod api;
-#[cfg(feature = "plugin")]
-pub mod plugin;
 
 #[cfg(test)]
 mod tests {

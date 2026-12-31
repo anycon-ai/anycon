@@ -64,6 +64,7 @@ while IFS= read -r line; do
         *plugin.initialize*) result='{"protocol":1,"plugin_id":"fixture.test"}' ;;
         *connection.open*)
             case "$line" in
+                *room-without-account*) result='{"account_id":null}' ;;
                 *room-Y*outbound-fixture-secret*inbound-fixture-secret*) result='{"account_id":"fixture-other-account"}' ;;
                 *outbound-fixture-secret*inbound-fixture-secret*) result='{"account_id":"fixture-account"}' ;;
                 *'"secrets":{}'*) result='{"account_id":"fixture-account"}' ;;
@@ -165,6 +166,27 @@ pub(super) fn fixture_headers() -> HeaderMap {
 
 async fn post(i: &Integrations, path: &str, headers: &HeaderMap) -> Result<(), HookError> {
     i.receive(path, headers, b"{}", now_ms(), None).await.map(|_| ())
+}
+
+#[tokio::test]
+async fn reconfiguring_keeps_the_cursor_only_for_the_same_known_account() {
+    let (_tmp, i) = fixture_host().await;
+    for (room, kept) in [("room-X", Some("saved-cursor")), ("room-without-account", None)] {
+        let id = i.put_connection(fixture_connection(room)).await.unwrap().id;
+        for enabled in [true, false] {
+            sqlx::query("UPDATE integration_connections SET cursor='saved-cursor' WHERE id=?")
+                .bind(&id)
+                .execute(i.store.pool())
+                .await
+                .unwrap();
+            let mut p = fixture_connection(room);
+            p.id = Some(id.clone());
+            p.enabled = enabled;
+            i.put_connection(p).await.unwrap();
+            let cursor = i.connection(&id).await.unwrap().cursor;
+            assert_eq!(cursor.as_deref(), kept, "{room}, enabled: {enabled}");
+        }
+    }
 }
 
 #[tokio::test]

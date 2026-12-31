@@ -539,6 +539,7 @@ impl Integrations {
         connection.public(true)
     }
 
+    /// 账号没变就保留轮询游标，否则换令牌期间的事件会丢；账号未知时来源可能已经变了，要清空。
     async fn save_connection(&self, c: &Connection, old: Option<&Connection>) -> Result<Vec<String>> {
         let _writes = self.writes.lock().await;
         let mut tx = self.store.pool().begin().await?;
@@ -546,7 +547,7 @@ impl Integrations {
             "INSERT INTO integration_connections (id,plugin_id,label,capabilities,config,revision,path,enabled,account_id,condition) \
              VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,capabilities=excluded.capabilities,\
              config=excluded.config,revision=excluded.revision,enabled=excluded.enabled,account_id=excluded.account_id,\
-             cursor=NULL,condition=excluded.condition,outbound_paused=0"
+             cursor=CASE WHEN account_id=excluded.account_id THEN cursor END,condition=excluded.condition,outbound_paused=0"
         ).bind(&c.id).bind(&c.plugin_id).bind(&c.label).bind(&c.capabilities).bind(&c.config).bind(&c.revision)
             .bind(&c.path).bind(c.enabled).bind(&c.account_id).bind(&c.condition).execute(&mut *tx).await?;
         let affected = if old.is_some() {

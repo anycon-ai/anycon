@@ -37,7 +37,7 @@
 ```
 
 - **插件**声明平台能力。一份插件可建多个**连接**，分别绑定不同账号、仓库或机器人。插件报告的同一账号标识在同一节点内只能绑定一次。多个节点不会自动共享凭据或积压。
-- **规则**选择来源、事件、筛选条件和动作。发送操作只需能向外联网。三个平台的官方插件首版都通过 HTTP 回调收消息。
+- **规则**选择来源、事件、筛选条件和动作。发送操作只需能向外联网。GitHub、飞书和 Telegram 的官方插件通过 HTTP 回调收消息，GitLab 插件由节点主动轮询，不需要回调地址。
 - **自管反代**只需转发 `POST /hooks/v1/<随机标识>` 到专用回环端口。随机路径用来找到对应连接，仍须验证来源。它与[本地直连](daemon.md#28-本地直连)、预览、daemon socket 和 hub 主站分开。
 - 插件协议也允许插件自己维护游标和连接，详见[主动收取](integration-plugins.md#42-轮询和长连接)。同一机器人只配置一个逻辑消费者。
 
@@ -91,8 +91,14 @@
 ### GitHub
 
 - 使用[独立的 Webhook 密钥](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)核对原始字节。按仓库数字 ID 限定来源。平台可能重复投递，投递 ID 和事件名在 HTTP 头里，插件还从正文提取业务键并检查结构。失败后可在 GitHub [手动补投](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)。
-- 支持[拉取请求、评审、工作流和评论事件](https://docs.github.com/en/webhooks/webhook-events-and-payloads)。事件名、筛选字段见 [github.toml](../../crates/integration-platforms/manifests/github.toml)。构建可按 `workflow_id` 和 `conclusion` 精确筛选。接收任务只解析授权用户新发的评论命令。
+- 支持[拉取请求、评审、工作流和评论事件](https://docs.github.com/en/webhooks/webhook-events-and-payloads)。事件名、筛选字段见 [github.toml](https://github.com/anycon-ai/anycon-plugins/blob/main/manifests/github.toml)。构建可按 `workflow_id` 和 `conclusion` 精确筛选。接收任务只解析授权用户新发的评论命令。
 - 回复需要另配 GitHub App。插件为指定仓库获取[短期安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)，在原 Issue 或 PR 会话下[发普通评论](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment)。评论可见范围由仓库决定，还可能触发 [`issue_comment` 工作流](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)。GitHub 登录不授予这一能力。
+
+### GitLab
+
+- 节点用项目令牌定时读取 [Events API](https://docs.gitlab.com/api/events/) 和[流水线列表](https://docs.gitlab.com/api/pipelines/)，不需要公网入口，也不用在 GitLab 上建 Webhook。自建和内网实例只要节点能访问就行。
+- 收 MR 打开、合并、关闭、批准和流水线失败。授权用户在 MR 里发 `/anycon …` 会进入待处理，可以在原 MR 下回复。GitLab 自己有 [`/todo` 命令](https://docs.gitlab.com/user/project/quick_actions/)，会执行掉整行而不保存评论，所以不用它。节点关机期间的事件，开机后补取最近 7 天的。
+- 设置和行为细节见 [GitLab 插件说明](https://github.com/anycon-ai/anycon-plugins/blob/main/docs/gitlab.md)。
 
 ### 飞书
 

@@ -1,0 +1,18 @@
+[package]
+name = "anycon-webhook-verify"
+description = "平台 Webhook 回调的验签和分类"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+aes = "0.9.3"
+cbc = { version = "0.2", features = ["block-padding"] }
+http = "1.5.0"
+ring = "0.17.14"
+sha2 = "0.11.0"
+subtle = "2.6.1"

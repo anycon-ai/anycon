@@ -960,6 +960,11 @@ export type IntegrationAction = "inbox" | "send";
 export type IntegrationCondition = "ready" | "starting" | "paused" | "failed";
 export type IntegrationMode = "local" | "hosted" | "passthrough";
 export type IntegrationDeliveryState = "queued" | "sending" | "sent" | "failed" | "uncertain" | "canceled";
+/**
+ * 运行插件 `entry` 所需的运行时。清单不写就是可执行文件；`Node` 表示 `entry` 是一个 `.mjs` 文件，由本机的
+ * Node.js 运行。
+ */
+export type IntegrationRuntime = "node";
 export type IntegrationWebhookResult =
   | {
       kind: "reject";
@@ -4029,6 +4034,7 @@ export interface IntegrationPluginManifest {
     [k: string]: string;
   };
   protocol: number;
+  runtime?: IntegrationRuntime | null;
   secrets?: {
     [k: string]: IntegrationCapability[];
   };

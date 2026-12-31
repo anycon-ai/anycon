@@ -342,33 +342,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anycon-integration-platforms"
-version = "0.6.7"
-dependencies = [
- "aes",
- "anycon-daemon",
- "anycon-protocol",
- "base64 0.22.1",
- "cbc",
- "hex",
- "http",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "ring",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "subtle",
- "tempfile",
- "thiserror",
- "tokio",
- "tower-service",
-]
-
-[[package]]
 name = "anycon-protocol"
 version = "0.6.7"
 dependencies = [
@@ -386,8 +359,8 @@ version = "0.6.7"
 dependencies = [
  "aes-gcm",
  "anycon-hub",
- "anycon-integration-platforms",
  "anycon-protocol",
+ "anycon-webhook-verify",
  "anyhow",
  "axum",
  "crypto_box",
@@ -414,6 +387,22 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "anycon-webhook-verify"
+version = "0.6.7"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cbc",
+ "hex",
+ "http",
+ "ring",
+ "serde_json",
+ "sha2 0.11.1",
+ "subtle",
+ "thiserror",
 ]
 
 [[package]]

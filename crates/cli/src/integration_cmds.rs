@@ -251,6 +251,9 @@ fn inspect(directory: &Path) -> Result<PluginInspection> {
 fn print_package(package: &PluginInspection, print: impl Fn(&str)) {
     let manifest = &package.manifest;
     print(&format!("{} v{} ({})", visible(&manifest.id), visible(&manifest.version), visible(&manifest.entry)));
+    if manifest.runtime == Some(IntegrationRuntime::Node) {
+        print("Runs on Node.js 22 or later from this machine (the digest covers only the plugin file)");
+    }
     print(&format!("Executable SHA-256 {}", package.sha256));
     print(&format!("Manifest SHA-256 {}", package.manifest_sha256));
     for capability in &manifest.capabilities {
@@ -988,6 +991,25 @@ pub async fn integration(app: &App, cmd: IntegrationCmd) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_package_says_what_runs_it() {
+        let lines = |runtime: &str| {
+            let manifest = toml_edit::de::from_str(&format!(
+                "id='example'\nversion='1'\nprotocol=1\nentry='plugin.mjs'\ncapabilities=['send.text']\n{runtime}"
+            ))
+            .unwrap();
+            let package = PluginInspection { manifest, sha256: String::new(), manifest_sha256: String::new() };
+            let lines = std::cell::RefCell::new(Vec::new());
+            print_package(&package, |line| lines.borrow_mut().push(line.to_owned()));
+            lines.into_inner()
+        };
+        assert_eq!(
+            lines("runtime='node'")[1],
+            "Runs on Node.js 22 or later from this machine (the digest covers only the plugin file)"
+        );
+        assert!(!lines("").iter().any(|line| line.contains("Node.js")));
+    }
 
     #[test]
     fn message_text_checks_utf8_byte_length_in_arguments_and_files() {

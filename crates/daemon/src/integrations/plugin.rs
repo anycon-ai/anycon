@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use anycon_adapters::common::proctree;
 use anycon_protocol::{
-    IntegrationPluginInitialize, IntegrationPluginManifest, INTEGRATION_PLUGIN_BINARY_MAX, INTEGRATION_PLUGIN_PROTOCOL,
+    IntegrationPluginInitialize, IntegrationPluginManifest, IntegrationRuntime, INTEGRATION_PLUGIN_BINARY_MAX,
+    INTEGRATION_PLUGIN_PROTOCOL,
 };
 use figment::{
     providers::{Format, Toml},
@@ -21,7 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use super::{Error, Result};
+use super::{node, Error, Result};
 
 const MAX_MANIFEST: usize = 64 * 1024;
 const MAX_ENTRY: usize = INTEGRATION_PLUGIN_BINARY_MAX as usize;
@@ -51,12 +52,14 @@ fn read_regular(path: &Path, max: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn install(
-    source: &Path,
-    packages: &Path,
-    expected: Option<&str>,
-    expected_manifest: Option<&str>,
-) -> Result<(IntegrationPluginManifest, String)> {
+/// 读进内存并核对过摘要、还没写盘的包。
+pub(super) struct Package {
+    pub(super) manifest: IntegrationPluginManifest,
+    digest: String,
+    binary: Vec<u8>,
+}
+
+pub(super) fn read_package(source: &Path, expected: Option<&str>, expected_manifest: Option<&str>) -> Result<Package> {
     if !source.is_absolute() {
         return Err(Error::Invalid("plugin package path must be absolute"));
     }
@@ -84,31 +87,45 @@ pub(super) fn install(
     if expected.is_some_and(|expected| expected != digest) {
         return Err(Error::Invalid("plugin digest changed since confirmation"));
     }
-    let package = packages.join(&manifest.id);
-    std::fs::create_dir(&package).map_err(|err| match err.kind() {
-        std::io::ErrorKind::AlreadyExists => Error::Invalid("plugin ID already installed"),
-        _ => err.into(),
-    })?;
-    let result = (|| -> Result<()> {
-        crate::sys::restrict_to_owner(&package)?;
-        let executable = installed_entry(&package);
-        std::fs::write(&executable, binary)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(package);
-    }
-    result?;
-    Ok((manifest, digest))
+    Ok(Package { manifest, digest, binary })
 }
 
-fn installed_entry(dir: &Path) -> PathBuf {
-    dir.join(if cfg!(windows) { "plugin.exe" } else { "plugin" })
+impl Package {
+    pub(super) fn write(self, packages: &Path) -> Result<(IntegrationPluginManifest, String)> {
+        let Self { manifest, digest, binary } = self;
+        let package = packages.join(&manifest.id);
+        std::fs::create_dir(&package).map_err(|err| match err.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::Invalid("plugin ID already installed"),
+            _ => err.into(),
+        })?;
+        let result = (|| -> Result<()> {
+            crate::sys::restrict_to_owner(&package)?;
+            let entry = installed_entry(&package, manifest.runtime);
+            std::fs::write(&entry, binary)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Node 插件只被读取，不需要执行权限。
+                let mode = if manifest.runtime == Some(IntegrationRuntime::Node) { 0o600 } else { 0o700 };
+                std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(mode))?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(package);
+        }
+        result?;
+        Ok((manifest, digest))
+    }
+}
+
+fn installed_entry(dir: &Path, runtime: Option<IntegrationRuntime>) -> PathBuf {
+    dir.join(match runtime {
+        // Node 按扩展名决定模块格式。
+        Some(IntegrationRuntime::Node) => "plugin.mjs",
+        None if cfg!(windows) => "plugin.exe",
+        None => "plugin",
+    })
 }
 
 fn validate(m: &IntegrationPluginManifest) -> Result<()> {
@@ -130,6 +147,9 @@ fn validate(m: &IntegrationPluginManifest) -> Result<()> {
         })
     {
         return Err(Error::Invalid("incompatible plugin manifest"));
+    }
+    if m.runtime == Some(IntegrationRuntime::Node) && !m.entry.ends_with(".mjs") {
+        return Err(Error::Invalid("a Node plugin entry must be an .mjs file"));
     }
     let caps: BTreeSet<_> = m.capabilities.iter().collect();
     let fields: BTreeSet<_> = m.fields.iter().map(|field| field.key.as_str()).collect();
@@ -187,10 +207,24 @@ impl Drop for Process {
 }
 
 impl Process {
-    pub(super) async fn start(packages: &Path, manifest: &IntegrationPluginManifest, digest: &str) -> Result<Self> {
-        let entry = installed_entry(&packages.join(&manifest.id));
+    pub(super) async fn start(
+        packages: &Path,
+        manifest: &IntegrationPluginManifest,
+        digest: &str,
+        node: &node::Finder,
+    ) -> Result<Self> {
+        // 找 Node 可能要几秒，放在摘要检查之前，让检查紧挨着启动。
+        let node = match manifest.runtime {
+            Some(IntegrationRuntime::Node) => Some(node.find().await.ok_or_else(|| {
+                tracing::warn!(plugin_id = %manifest.id, "Node.js 22 or later was not found; plugin not started");
+                Error::Invalid(node::MISSING)
+            })?),
+            None => None,
+        };
+        // 插件的工作目录换成了临时目录，数据目录是相对路径时要先转成绝对路径。
+        let entry = std::path::absolute(installed_entry(&packages.join(&manifest.id), manifest.runtime))?;
         let expected = digest.to_string();
-        let executable = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+        let entry = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
             let mut file = open_regular(&entry)?.take(MAX_ENTRY as u64 + 1);
             let mut sha = Sha256::new();
             let mut buffer = [0u8; 16 * 1024];
@@ -209,7 +243,14 @@ impl Process {
         .await
         .map_err(|_| Error::Plugin)??;
         let work = tempfile::tempdir_in(packages)?;
-        let mut cmd = Command::new(executable);
+        let mut cmd = match node {
+            Some(node) => {
+                let mut cmd = Command::new(node);
+                cmd.arg(entry);
+                cmd
+            }
+            None => Command::new(entry),
+        };
         cmd.args(&manifest.args)
             .env_clear()
             .current_dir(work.path())

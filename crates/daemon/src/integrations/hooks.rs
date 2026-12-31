@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anycon_protocol::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -26,6 +26,31 @@ use crate::util::now_ms;
 
 const RECEIVE_LIMIT: Duration = Duration::from_secs(9);
 const POLL_LIMIT: Duration = Duration::from_secs(35);
+/// 退避到期后过了这么久还在成功，才算恢复。
+const RECOVERED_AFTER: Duration = Duration::from_secs(60);
+
+/// 一个连接接收失败后的退避。插件可能把一轮事件分几批交付，前几批成功、某一批总被拒，所以一次成功不清掉
+/// 失败次数，否则节点每隔几秒就让插件把整轮向平台重读一遍。
+struct Backoff {
+    attempts: u32,
+    until: Instant,
+}
+
+impl Backoff {
+    fn new(now: Instant) -> Self {
+        Self { attempts: 0, until: now }
+    }
+
+    fn failed(&mut self, now: Instant) {
+        self.attempts = (self.attempts + 1).min(6);
+        self.until = now + Duration::from_secs(2u64.pow(self.attempts));
+    }
+
+    /// 返回 `true` 表示已经恢复，这条记录可以删掉。
+    fn succeeded(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.until) >= RECOVERED_AFTER
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct HookResponse {
@@ -432,6 +457,36 @@ mod tests {
     use super::*;
     use crate::integrations::tests::{fixture_connection, fixture_headers, fixture_host};
 
+    #[test]
+    fn backoff_keeps_growing_while_successes_and_failures_alternate() {
+        let mut now = Instant::now();
+        let mut backoff = Backoff::new(now);
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            backoff.failed(now);
+            waits.push((backoff.until - now).as_secs());
+            now = backoff.until;
+            assert!(!backoff.succeeded(now));
+            now += Duration::from_secs(2);
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 64, 64, 64]);
+    }
+
+    #[test]
+    fn backoff_is_forgotten_after_a_minute_of_success() {
+        let start = Instant::now();
+        let mut backoff = Backoff::new(start);
+        backoff.failed(start);
+        let until = backoff.until;
+        assert!(!backoff.succeeded(until + RECOVERED_AFTER - Duration::from_secs(1)));
+        assert!(backoff.succeeded(until + RECOVERED_AFTER));
+        // 记录删掉之后，下一次失败从头算起。
+        let later = until + RECOVERED_AFTER;
+        let mut fresh = Backoff::new(later);
+        fresh.failed(later);
+        assert_eq!(fresh.until - later, Duration::from_secs(2));
+    }
+
     #[tokio::test]
     async fn scheduled_receiver_uses_live_cursor_without_replacing_new_or_paused_processes() {
         let (_tmp, i) = fixture_host().await;
@@ -524,7 +579,7 @@ pub(super) fn spawn_receivers(i: Arc<Integrations>) -> JoinHandle<()> {
         let mut active_setting = i.active.subscribe();
         let mut tasks = JoinSet::new();
         let mut active = std::collections::HashSet::<String>::new();
-        let mut failures = std::collections::HashMap::<String, (u32, std::time::Instant)>::new();
+        let mut failures = std::collections::HashMap::<String, Backoff>::new();
         let mut ticker = tokio::time::interval(Duration::from_secs(2));
         loop {
             if !*active_setting.borrow_and_update() && tasks.is_empty() {
@@ -535,11 +590,14 @@ pub(super) fn spawn_receivers(i: Arc<Integrations>) -> JoinHandle<()> {
                 Some(Ok((id, result))) = tasks.join_next(), if !tasks.is_empty() => {
                     active.remove(&id);
                     match result {
-                        Some(true) => { failures.remove(&id); }
+                        Some(true) => {
+                            if failures.get(&id).is_some_and(|backoff| backoff.succeeded(Instant::now())) {
+                                failures.remove(&id);
+                            }
+                        }
                         Some(false) => {
-                            let failures = failures.entry(id).or_insert((0, std::time::Instant::now()));
-                            failures.0 = (failures.0 + 1).min(6);
-                            failures.1 = std::time::Instant::now() + Duration::from_secs(2u64.pow(failures.0));
+                            let now = Instant::now();
+                            failures.entry(id).or_insert_with(|| Backoff::new(now)).failed(now);
                         }
                         None => {}
                     }
@@ -550,7 +608,7 @@ pub(super) fn spawn_receivers(i: Arc<Integrations>) -> JoinHandle<()> {
                     let rows = rows.unwrap_or_default();
                     failures.retain(|id, _| rows.iter().any(|conn| &conn.id == id));
                     for conn in rows {
-                        if failures.get(&conn.id).is_some_and(|(_, until)| std::time::Instant::now() < *until) {
+                        if failures.get(&conn.id).is_some_and(|backoff| Instant::now() < backoff.until) {
                             continue;
                         }
                         if active.insert(conn.id.clone()) {

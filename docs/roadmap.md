@@ -198,7 +198,7 @@
 
 ## 平台插件与 Webhook
 
-首版支持 GitHub、飞书应用机器人、飞书群自定义机器人和 Telegram。按节点安装插件，把构建和节点通知发到指定目标，收下聊天和评论中的任务，确认后回复原帖。无公网 IP 的节点可[在 hub 登记入口](spec/integrations.md#31-在-hub-登记公网入口)，按连接选择在线 TLS 透传或托管接收。独立托管服务能读到回调，启用前需本机确认，积压最多保留 48 小时。见 [ADR-92](decisions.md#adr-92-平台插件与-webhook)、[接入指南](integrations.md)和[插件接口](spec/integration-plugins.md)。
+首版支持 GitHub、GitLab、飞书应用机器人、飞书群自定义机器人和 Telegram，插件在[单独的仓库](https://github.com/anycon-ai/anycon-plugins)（[ADR-94](decisions.md#adr-94-官方插件放到独立仓库)）。按节点安装插件，把构建和节点通知发到指定目标，收下聊天和评论中的任务，确认后回复原帖。无公网 IP 的节点可[在 hub 登记入口](spec/integrations.md#31-在-hub-登记公网入口)，按连接选择在线 TLS 透传或托管接收。独立托管服务能读到回调，启用前需本机确认，积压最多保留 48 小时。见 [ADR-92](decisions.md#adr-92-平台插件与-webhook)、[接入指南](integrations.md)和[插件接口](spec/integration-plugins.md)。
 
 后续可增加签名分发、通用 HTTP 插件、更多平台及无需公网回调的原生收件方式。使用已有能力的新平台可直接适配插件协议。新的托管验证方式需要接收服务支持。
 

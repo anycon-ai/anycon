@@ -7235,6 +7235,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "runtime": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/IntegrationRuntime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "secrets": {
           "additionalProperties": {
             "items": {
@@ -7585,6 +7595,13 @@
         "action"
       ],
       "type": "object"
+    },
+    "IntegrationRuntime": {
+      "description": "运行插件 `entry` 所需的运行时。清单不写就是可执行文件；`Node` 表示 `entry` 是一个 `.mjs` 文件，由本机的\nNode.js 运行。",
+      "enum": [
+        "node"
+      ],
+      "type": "string"
     },
     "IntegrationSendParams": {
       "properties": {

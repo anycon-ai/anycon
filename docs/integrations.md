@@ -17,14 +17,20 @@ cargo test --locked -p anycon-webhook-receiver
 
 ## 1. 在节点上安装插件
 
-这版从源码构建。官方插件在 [anycon-plugins](https://github.com/anycon-ai/anycon-plugins) 仓库，和 anycon 分开构建。开始前先按[快速开始](../README.zh-CN.md#快速开始)初始化并启动节点。安装插件和交付凭据要在节点本机操作。
+插件功能还没有进正式版，0.6.7 里没有 `anycon plugin`。现在要从源码构建 anycon，并让节点改用构建出来的版本运行，CLI 和 daemon 必须来自同一次构建。官方插件在 [anycon-plugins](https://github.com/anycon-ai/anycon-plugins) 仓库，单独构建。开始前先按[快速开始](../README.zh-CN.md#快速开始)初始化节点。安装插件和交付凭据要在节点本机操作。
+
+**先备份数据目录。** 新版本启动时会升级节点数据，之后 0.6.7 打不开它，想换回去只能用备份。只想试一下的话，另开一个节点：先设 `export ANYCON_HOME=~/.anycon-try`，运行 `anycon init`，问到要不要启动服务时选否，再用 `anycon daemon` 在前台运行。后台服务只能有一个，选了是会顶掉正在用的节点。
 
 ```sh
-# 在 anycon 仓库构建 CLI 和 daemon
-cargo build -p anycon-cli
-export PATH="$PWD/target/debug:$PATH"
+# 在 anycon 仓库构建，停掉正式版，备份后让服务改用新构建的版本
+cargo install --path crates/cli --locked
+export PATH="$HOME/.cargo/bin:$PATH"
+anycon service stop
+cp -Rp ~/.anycon ~/.anycon-backup
+anycon service install
 
-# 在另一个目录构建插件
+# 在 anycon 仓库旁边构建插件
+cd ..
 git clone https://github.com/anycon-ai/anycon-plugins
 cd anycon-plugins
 cargo build --release

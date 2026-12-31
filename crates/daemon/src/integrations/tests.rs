@@ -591,7 +591,9 @@ impl FakeNode {
         );
         write_executable(
             &dir.path().join("shim"),
-            &format!("#!/bin/sh\n[ \"$1\" = -p ] && [ \"$LOGIN_ONLY\" = set ] || exit 1\n{report}\n"),
+            &format!(
+                "#!/bin/sh\npwd -P > \"$0.cwd\"\n[ \"$1\" = -p ] && [ \"$LOGIN_ONLY\" = set ] || exit 1\n{report}\n"
+            ),
         );
         let package = dir.path().join("package");
         std::fs::create_dir(&package).unwrap();
@@ -650,6 +652,8 @@ async fn a_node_plugin_is_installed_only_when_it_can_run() {
 
     f.node_present(true);
     assert_eq!(f.install().await.unwrap().runtime, Some(IntegrationRuntime::Node));
+    let cwd = std::fs::read_to_string(f.dir.path().join("shim.cwd")).unwrap();
+    assert_eq!(Path::new(cwd.trim_end()), f.dir.path().join("integrations").canonicalize().unwrap());
     let entry = f.installed().join("plugin.mjs");
     assert_eq!(std::fs::metadata(entry).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!f.installed().join("plugin").exists());

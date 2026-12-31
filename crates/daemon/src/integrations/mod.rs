@@ -209,11 +209,12 @@ impl Integrations {
         env: Arc<HashMap<String, String>>,
     ) -> Arc<Self> {
         let (notice, notice_rx) = mpsc::channel(64);
+        let dir = home.join("integrations");
         Arc::new(Self {
             store,
-            dir: home.join("integrations"),
+            node: node::Finder::new(env, dir.clone()),
+            dir,
             listen,
-            node: node::Finder::new(env),
             listen_ready: AtomicBool::new(false),
             active: watch::Sender::new(false),
             gateway: gateway.map(Arc::new),

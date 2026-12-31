@@ -71,6 +71,10 @@ export interface PrefsState {
   sidebarSpace: string | null
   /** 左栏顶部是否列出进行中的会话（Recent）；默认开，外观设置里可以关。 */
   sidebarRecent: boolean
+  /** 左栏只列活跃会话，隐藏重复的「运行中」分组。 */
+  sidebarActiveOnly: boolean
+  /** 会话标题下方加一行模型和分支。 */
+  sidebarDetails: boolean
   /** 左栏项目下面，从清单项派出的会话收成一行「来自清单 N」；默认开，外观设置里可以关（spec/web.md § 3）。 */
   sidebarFoldTodo: boolean
   /** 左栏里收起的项目（`${nodeId}:${project}`）；默认都展开。手机的抽屉每次关上就卸载，不存下来的话再打开又全部展开。 */
@@ -225,6 +229,8 @@ export const usePrefs = create<PrefsState>()(
       sidebarOpen: true,
       sidebarWidth: SIDEBAR_DEFAULT,
       sidebarRecent: true,
+      sidebarActiveOnly: false,
+      sidebarDetails: false,
       sidebarFoldTodo: true,
       ...noNodePrefs(),
       notifyBannerDismissed: false,
@@ -301,6 +307,8 @@ export const usePrefs = create<PrefsState>()(
         sidebarNodes: s.sidebarNodes,
         sidebarSpace: s.sidebarSpace,
         sidebarRecent: s.sidebarRecent,
+        sidebarActiveOnly: s.sidebarActiveOnly,
+        sidebarDetails: s.sidebarDetails,
         sidebarFoldTodo: s.sidebarFoldTodo,
         sidebarCollapsed: s.sidebarCollapsed,
         lastNode: s.lastNode,

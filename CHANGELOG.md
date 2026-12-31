@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Filter the sidebar to active sessions, expand other sessions and projects in place, and optionally show the model and branch below each title. Project initials and a softer highlight make the current session easier to spot.
 - Install local integration plugins for GitHub, GitLab, Feishu app bots, Feishu custom bots and Telegram. Route selected events and node notices to a chat, review incoming tasks and reply to the original message. The official plugins live in [anycon-plugins](https://github.com/anycon-ai/anycon-plugins). See the [setup guide](docs/integrations.md).
 - An integration plugin can be a single JavaScript file that runs on the Node.js (22 or later) already on the machine: set `runtime = "node"` in its manifest. anycon-plugins has a TypeScript example.
 - Register public webhook endpoints for nodes behind NAT. Choose online TLS passthrough or explicitly opt into a separate receiver that can read callbacks and queue encrypted copies for up to 48 hours.

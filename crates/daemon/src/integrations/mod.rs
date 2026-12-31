@@ -487,7 +487,8 @@ impl Integrations {
             path,
             enabled: p.enabled,
             outbound_paused: false,
-            cursor: None,
+            // 和 `save_connection` 保留游标的条件一致；账号变了这次配置会被拒绝。
+            cursor: old.as_ref().filter(|old| old.account_id.is_some()).and_then(|old| old.cursor.clone()),
             account_id: None,
             mode: "local".into(),
             terms: None,

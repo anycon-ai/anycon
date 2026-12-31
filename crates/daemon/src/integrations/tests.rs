@@ -63,6 +63,7 @@ while IFS= read -r line; do
     case "$line" in
         *plugin.initialize*) result='{"protocol":1,"plugin_id":"fixture.test"}' ;;
         *connection.open*)
+            printf '%s\n' "$line" > "$0.open"
             case "$line" in
                 *room-without-account*) result='{"account_id":null}' ;;
                 *room-Y*outbound-fixture-secret*inbound-fixture-secret*) result='{"account_id":"fixture-other-account"}' ;;
@@ -170,7 +171,8 @@ async fn post(i: &Integrations, path: &str, headers: &HeaderMap) -> Result<(), H
 
 #[tokio::test]
 async fn reconfiguring_keeps_the_cursor_only_for_the_same_known_account() {
-    let (_tmp, i) = fixture_host().await;
+    let (tmp, i) = fixture_host().await;
+    let opened = tmp.path().join("integrations/plugins/fixture.test/plugin.open");
     for (room, kept) in [("room-X", Some("saved-cursor")), ("room-without-account", None)] {
         let id = i.put_connection(fixture_connection(room)).await.unwrap().id;
         for enabled in [true, false] {
@@ -182,7 +184,11 @@ async fn reconfiguring_keeps_the_cursor_only_for_the_same_known_account() {
             let mut p = fixture_connection(room);
             p.id = Some(id.clone());
             p.enabled = enabled;
+            let _ = std::fs::remove_file(&opened);
             i.put_connection(p).await.unwrap();
+            // 暂停状态不启动插件。
+            let sent = std::fs::read_to_string(&opened).ok().map(|line| line.contains("saved-cursor"));
+            assert_eq!(sent, enabled.then_some(kept.is_some()), "{room}, enabled: {enabled}");
             let cursor = i.connection(&id).await.unwrap().cursor;
             assert_eq!(cursor.as_deref(), kept, "{room}, enabled: {enabled}");
         }

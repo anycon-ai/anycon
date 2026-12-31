@@ -182,7 +182,9 @@ async fn case(
         assert_eq!(run_after, run_before, "{what}");
         assert_eq!(history(td, c, &todo.id).await, history_before, "{what}");
         assert_eq!(audit_rows(td).await, audit_before, "{what}: a refusal is not audited");
-        let notes: Vec<_> = watcher.drain_now().into_iter().map(|n| n.method).collect();
+        // `workspace.changed` 不算：它来自项目目录的后台扫描（`setup` 刚建了仓库），什么时候到和这次拒绝无关
+        let notes: Vec<_> =
+            watcher.drain_now().into_iter().map(|n| n.method).filter(|m| m != methods::WORKSPACE_CHANGED).collect();
         assert!(notes.is_empty(), "{what}: a refusal announces nothing, got {notes:?}");
         return;
     }

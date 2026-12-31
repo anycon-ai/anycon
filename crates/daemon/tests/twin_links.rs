@@ -683,27 +683,25 @@ async fn a_takeover_on_b_while_a_was_away_is_caught_up_once_and_never_repeated()
     r.a.stop().await;
     r.b_says(&sid, "m1").await;
     r.b.fake.last_handle().release();
-    wait_until!("B to record the takeover and the result", {
+    // 被放行的那一轮和 m1 那一轮各有一次结果。两次都等到，否则第二次可能在下面重启前后才同步过去
+    wait_until!("B to record the takeover and both results", {
         let h = r.b_history(&remote.id).await;
-        taken_over_of(&h).len() == 1 && h.iter().any(|e| matches!(e.data, TodoEventData::Result { .. }))
+        taken_over_of(&h).len() == 1 && h.iter().filter(|e| matches!(e.data, TodoEventData::Result { .. })).count() == 2
     });
 
     r.a.start_again().await;
     r.a_cli = r.a.client("a-cli");
     wait_until!("A to catch up", r.a_get(&todo.id).await.handler == TodoHandler::Me);
-    wait_until!("the result", results_of(&r.a_history(&todo.id).await) >= 1);
-    let (taken, results) = {
-        let h = r.a_history(&todo.id).await;
-        (taken_over_of(&h), results_of(&h))
-    };
-    assert_eq!(taken, vec![Some(r.b_id.clone())]);
+    wait_until!("both results", results_of(&r.a_history(&todo.id).await) >= 2);
+    let h = r.a_history(&todo.id).await;
+    assert_eq!((taken_over_of(&h), results_of(&h)), (vec![Some(r.b_id.clone())], 2));
     // 再重启：同一条路径，不重复
     r.a.restart().await;
     r.a_cli = r.a.client("a-cli");
     r.wait_online().await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let h = r.a_history(&todo.id).await;
-    assert_eq!((taken_over_of(&h).len(), results_of(&h)), (1, results));
+    assert_eq!((taken_over_of(&h).len(), results_of(&h)), (1, 2));
     assert_eq!(r.a_get(&todo.id).await.handler, TodoHandler::Me);
     r.shutdown().await;
 }

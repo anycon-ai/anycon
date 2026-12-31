@@ -241,8 +241,13 @@ impl Daemon {
                 })
                 .ok()
         });
-        let integrations =
-            crate::integrations::Integrations::new(store.clone(), &paths.home, cfg.integration_listen, gateway);
+        let integrations = crate::integrations::Integrations::new(
+            store.clone(),
+            &paths.home,
+            cfg.integration_listen,
+            gateway,
+            env.base.clone(),
+        );
         // 先读集成连接，再绑定通知并启动后台任务，让已有连接能接到启动期间的通知。
         integrations.refresh_active().await;
         notifier.set_integration(&integrations);

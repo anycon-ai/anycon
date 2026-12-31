@@ -25,6 +25,14 @@ pub enum IntegrationCapability {
     ReplyText,
 }
 
+/// 运行插件 `entry` 所需的运行时。清单不写就是可执行文件；`Node` 表示 `entry` 是一个 `.mjs` 文件，由本机的
+/// Node.js 运行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationRuntime {
+    Node,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntegrationPluginManifest {
@@ -32,6 +40,8 @@ pub struct IntegrationPluginManifest {
     pub version: String,
     pub protocol: u32,
     pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<IntegrationRuntime>,
     #[serde(default)]
     pub args: Vec<String>,
     pub capabilities: Vec<IntegrationCapability>,
@@ -398,4 +408,30 @@ pub struct IntegrationHostedDisableParams {
     pub id: String,
     #[serde(default)]
     pub purge: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_runtime_is_optional_and_closed() {
+        let base = serde_json::json!({
+            "id": "example", "version": "1", "protocol": 1, "entry": "plugin.mjs", "capabilities": ["send.text"]
+        });
+        let parse = |runtime: Option<&str>| {
+            let mut value = base.clone();
+            if let Some(runtime) = runtime {
+                value["runtime"] = runtime.into();
+            }
+            serde_json::from_value::<IntegrationPluginManifest>(value)
+        };
+        let node = parse(Some("node")).unwrap();
+        assert_eq!(node.runtime, Some(IntegrationRuntime::Node));
+        assert_eq!(serde_json::to_value(node).unwrap()["runtime"], "node");
+        let executable = parse(None).unwrap();
+        assert_eq!(executable.runtime, None);
+        assert!(serde_json::to_value(executable).unwrap().get("runtime").is_none());
+        assert!(parse(Some("deno")).is_err());
+    }
 }

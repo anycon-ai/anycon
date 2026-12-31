@@ -600,7 +600,7 @@ mod tests {
         .unwrap();
         let old = gateway.new_route("fixture operator");
         let replacement = gateway.new_route("fixture operator");
-        let i = Integrations::new(store, tmp.path(), None, Some(gateway));
+        let i = Integrations::new(store, tmp.path(), None, Some(gateway), Default::default());
         let id = new_id();
         sqlx::query(
             "INSERT INTO integration_connections(id,plugin_id,label,capabilities,config,revision,path,enabled) \

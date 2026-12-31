@@ -4,6 +4,7 @@ pub mod gateway;
 mod hooks;
 mod inbox;
 mod management;
+mod node;
 mod outbox;
 mod plugin;
 mod rpc;
@@ -185,6 +186,7 @@ pub(crate) struct Integrations {
     store: Store,
     dir: PathBuf,
     listen: Option<SocketAddr>,
+    node: node::Finder,
     listen_ready: AtomicBool,
     active: watch::Sender<bool>,
     gateway: Option<Arc<Gateway>>,
@@ -199,12 +201,19 @@ pub(crate) struct Integrations {
 }
 
 impl Integrations {
-    pub(crate) fn new(store: Store, home: &Path, listen: Option<SocketAddr>, gateway: Option<Gateway>) -> Arc<Self> {
+    pub(crate) fn new(
+        store: Store,
+        home: &Path,
+        listen: Option<SocketAddr>,
+        gateway: Option<Gateway>,
+        env: Arc<HashMap<String, String>>,
+    ) -> Arc<Self> {
         let (notice, notice_rx) = mpsc::channel(64);
         Arc::new(Self {
             store,
             dir: home.join("integrations"),
             listen,
+            node: node::Finder::new(env),
             listen_ready: AtomicBool::new(false),
             active: watch::Sender::new(false),
             gateway: gateway.map(Arc::new),
@@ -357,17 +366,21 @@ impl Integrations {
             return Err(Error::Busy);
         }
         self.initialize_disk()?;
-        let dir = self.package_dir();
-        let (manifest, digest) = tokio::task::spawn_blocking(move || {
-            plugin::install(
+        let package = tokio::task::spawn_blocking(move || {
+            plugin::read_package(
                 Path::new(&p.path),
-                &dir,
                 p.expected_sha256.as_deref(),
                 p.expected_manifest_sha256.as_deref(),
             )
         })
         .await
         .map_err(|_| Error::Plugin)??;
+        if package.manifest.runtime == Some(IntegrationRuntime::Node) && self.node.find().await.is_none() {
+            return Err(Error::Invalid(node::MISSING));
+        }
+        let dir = self.package_dir();
+        let (manifest, digest) =
+            tokio::task::spawn_blocking(move || package.write(&dir)).await.map_err(|_| Error::Plugin)??;
         let result = sqlx::query("INSERT INTO integration_plugins (id,manifest,digest) VALUES (?,?,?)")
             .bind(&manifest.id)
             .bind(encode(&manifest)?)
@@ -655,7 +668,7 @@ impl Integrations {
         digest: &str,
         secrets: IntegrationFields,
     ) -> Result<(plugin::Process, Option<String>)> {
-        let mut process = plugin::Process::start(&self.package_dir(), manifest, digest).await?;
+        let mut process = plugin::Process::start(&self.package_dir(), manifest, digest, &self.node).await?;
         let p = IntegrationPluginOpen {
             connection_id: conn.id.clone(),
             capabilities: decode(&conn.capabilities)?,

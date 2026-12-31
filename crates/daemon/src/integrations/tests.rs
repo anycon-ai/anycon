@@ -171,17 +171,16 @@ async fn post(i: &Integrations, path: &str, headers: &HeaderMap) -> Result<(), H
 
 #[tokio::test]
 async fn an_executable_plugin_starts_when_the_data_directory_is_relative() {
-    let dir = tempfile::tempdir().unwrap();
-    let package = dir.path().join("package");
+    // 不改进程的当前目录，所以临时目录直接建在当前目录下。不能用一串 `..` 指向别处：多出来的 `..` 停在根目录，
+    // 从插件的工作目录解析也可能正好找到同一个文件。
+    let dir = tempfile::Builder::new().prefix(".relative-home-").tempdir_in(".").unwrap();
+    let home = Path::new(dir.path().file_name().unwrap());
+    assert!(home.is_relative() && home.is_dir());
+    let package = std::path::absolute(home.join("package")).unwrap();
     std::fs::create_dir(&package).unwrap();
     make_package(&package);
-    // 不改进程的当前目录：从当前目录一路 `..` 到根，再走进临时目录。
-    let cwd = std::env::current_dir().unwrap();
-    let up = cwd.components().skip(1).map(|_| std::path::Component::ParentDir);
-    let home: std::path::PathBuf = up.chain(dir.path().components().skip(1)).collect();
-    assert!(home.is_relative());
     let store = Store::open(&dir.path().join("test.sqlite")).await.unwrap();
-    let i = Integrations::new(store, &home, None, None, Default::default());
+    let i = Integrations::new(store, home, None, None, Default::default());
     i.install(IntegrationInstallParams {
         path: package.to_string_lossy().into_owned(),
         expected_sha256: None,

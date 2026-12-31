@@ -1,34 +1,43 @@
-# 用插件接入 GitHub、飞书和 Telegram
+# 用插件接入 GitHub、GitLab、飞书和 Telegram
 
 一个节点可以同时安装几个平台插件。**连接**绑定账号和收发范围，**规则**决定什么事件送到哪里。新连接没有规则。首版每个机器人连接限定一个聊天和可选的 Telegram 话题，同一节点不能重复绑定同一机器人账号。比如只想在构建失败时收到提醒，可以用一个 GitHub 收件连接、一条规则和一个只发消息的飞书连接。仅发送消息不需要公网入口。
 
 ### 不接真实账号先试一遍
 
-在源码根目录运行以下测试。它们使用临时数据目录、回环地址和模拟消息，不会给真实仓库或群聊发消息。
+以下测试使用临时数据目录、回环地址和模拟消息，不会给真实仓库或群聊发消息。
 
 ```sh
-cargo test --locked -p anycon-integration-platforms --test github_inbox
+# 在 anycon-plugins 仓库
+cargo test --locked -p anycon-plugins-host-tests
+# 在 anycon 仓库
 cargo test --locked -p anycon-webhook-receiver
 ```
 
-第一个测试启动实际的插件进程，投递带签名的评论，验证多次投递和重复收下只产生一条清单项。第二个测试集覆盖在线透传、离线暂存、重启恢复、确认丢失和 48 小时到期。要接入自己的账号，再从下面的安装步骤开始。
+第一个测试集启动真实的节点和插件进程，投递模拟的评论，验证多次投递和重复收下只产生一条清单项。第二个测试集覆盖在线透传、离线暂存、重启恢复、确认丢失和 48 小时到期。要接入自己的账号，再从下面的安装步骤开始。
 
 ## 1. 在节点上安装插件
 
-这版从源码构建。下面的命令在仓库根目录执行，使用同一版本的 CLI 和 daemon。开始前先按[快速开始](../README.zh-CN.md#快速开始)初始化并启动节点。安装插件和交付凭据要在节点本机操作。
+这版从源码构建。官方插件在 [anycon-plugins](https://github.com/anycon-ai/anycon-plugins) 仓库，和 anycon 分开构建。开始前先按[快速开始](../README.zh-CN.md#快速开始)初始化并启动节点。安装插件和交付凭据要在节点本机操作。
 
 ```sh
-cargo build -p anycon-cli -p anycon-integration-platforms
+# 在 anycon 仓库构建 CLI 和 daemon
+cargo build -p anycon-cli
 export PATH="$PWD/target/debug:$PATH"
-anycon-integration-platforms package github target/github-plugin
-anycon-integration-platforms package feishu-custom target/feishu-plugin
+
+# 在另一个目录构建插件
+git clone https://github.com/anycon-ai/anycon-plugins
+cd anycon-plugins
+cargo build --release
+export PATH="$PWD/target/release:$PATH"
+anycon-plugins package github target/github-plugin
+anycon-plugins package feishu-custom target/feishu-plugin
 anycon plugin inspect target/github-plugin
 anycon plugin install target/github-plugin
 anycon plugin install target/feishu-plugin
 anycon plugin list
 ```
 
-`package` 的目标必须是新目录。可单独打包的插件有 [`github`](../crates/integration-platforms/manifests/github.toml)、[`feishu-custom`](../crates/integration-platforms/manifests/feishu-custom.toml)、[`feishu-app`](../crates/integration-platforms/manifests/feishu-app.toml) 和 [`telegram`](../crates/integration-platforms/manifests/telegram.toml)。第三方作者可以自行实现[插件协议](spec/integration-plugins.md)。安装前检查包来源、可执行文件摘要、请求的能力及凭据。**插件和 daemon 使用相同的系统用户权限，只安装可信代码。**
+`package` 的目标必须是新目录。可单独打包的插件有 `github`、`gitlab`、`feishu-custom`、`feishu-app` 和 `telegram`，清单见 [manifests](https://github.com/anycon-ai/anycon-plugins/tree/main/manifests)。第三方作者可以自行实现[插件协议](spec/integration-plugins.md)。安装前检查包来源、可执行文件摘要、请求的能力及凭据。**插件和 daemon 使用相同的系统用户权限，只安装可信代码。**
 
 以下示例中的编号和名称要换成自己的。配置时按提示输入密钥，也可以用 `--secret-file 名称=私有文件路径`，或用 `--secrets-stdin` 从管道读入键值都是字符串的 JSON 对象。请将输入凭据的文件权限设为仅本人可读，放在仓库外。节点用文件权限保护本机保存的凭据和入口私钥，能访问同一系统账号或备份的人也可能读取它们。不要把密钥、机器人完整 URL 作为 `--field` 或命令行明文传入。
 
@@ -72,12 +81,12 @@ anycon integration status
 
 ## 3. 从消息收下任务并回复
 
-三个收件插件都识别 `/todo`，命令和任务内容之间要有空白。去掉首尾空白后，正文不能为空，按 UTF-8 计算最多 8,192 字节。超长指令会被忽略。人工发送和回复也有 8,192 字节的上限，平台可能另有限制。长任务建议只发摘要和原帖链接。
+收件插件都识别 `/todo`，命令和任务内容之间要有空白。去掉首尾空白后，正文不能为空，按 UTF-8 计算最多 8,192 字节。超长指令会被忽略。人工发送和回复也有 8,192 字节的上限，平台可能另有限制。长任务建议只发摘要和原帖链接。
 
 **Telegram**　先打包并安装 `telegram`。下面的示例限定一个群和一个发送者，`bot_username` 不带 `@`。按提示提供回调专用的 `secret_token` 和向平台发信的 `bot_token`。只收消息时可以去掉 `reply.text`，无需交付发信令牌。
 
 ```sh
-anycon-integration-platforms package telegram target/telegram-plugin
+anycon-plugins package telegram target/telegram-plugin
 anycon plugin install target/telegram-plugin
 anycon integration configure telegram --label "开发群任务" \
   --capability receive.http --capability reply.text \
@@ -87,14 +96,14 @@ TG_ID='Telegram 连接 ID'
 anycon integration rule message.command inbox --source "$TG_ID"
 ```
 
-选择接收方式后，在平台通过 [`setWebhook`](https://core.telegram.org/bots/api#setwebhook) 设置同一回调地址和 `secret_token`。也可将含有 `callback_url`、`bot_token`、`secret_token` 三个字符串字段的 JSON 对象通过标准输入管道交给 `anycon-integration-platforms telegram-webhook`。工具保留平台待取更新，替换已有地址需要显式指定 `--replace-existing`。先确认这个 bot 没有其他消费者。修改 Webhook 会影响原接收方。不要在命令历史、日志或截图中暴露包含 bot token 的平台 API 请求地址。
+选择接收方式后，在平台通过 [`setWebhook`](https://core.telegram.org/bots/api#setwebhook) 设置同一回调地址和 `secret_token`。也可将含有 `callback_url`、`bot_token`、`secret_token` 三个字符串字段的 JSON 对象通过标准输入管道交给 `anycon-plugins telegram-webhook`。工具保留平台待取更新，替换已有地址需要显式指定 `--replace-existing`。先确认这个 bot 没有其他消费者。修改 Webhook 会影响原接收方。不要在命令历史、日志或截图中暴露包含 bot token 的平台 API 请求地址。
 
 在群里发送 `/todo@example_bot 修复导出时的乱码`。用私聊时配置正数的聊天 ID 并发送 `/todo 修复导出时的乱码`。要接收指定话题，在连接设置中加 `--field thread_id=话题数字ID`。省略该字段时只收话题之外的消息。普通超级群里直接回复某条消息发出的命令不属于话题，照常接收。同一连接主动发消息还需授权 `send.text`，并在发送或规则中指定同一 `--target chat_id=…` 及适用的 `--target thread_id=…`。
 
 **飞书应用机器人**　打包安装 `feishu-app`，使用 `receive.http` 和可选的 `reply.text`。填写 `app_id`、`tenant_key`、`bot_open_id`、`chat_id`、`allowed_senders`，后者是允许发消息的用户 open ID，用逗号分隔。订阅[接收消息](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)，开启加密，输入 Encrypt Key 和 Verification Token。主动发信还需授权 `send.text` 并在规则或发送命令中指定同一 `--target chat_id=…`。回复需要 App Secret 和应用发消息权限。添加同样的 `message.command inbox` 规则，在群里先提及应用机器人，再输入 `/todo …`。
 
 ```sh
-anycon-integration-platforms package feishu-app target/feishu-app-plugin
+anycon-plugins package feishu-app target/feishu-app-plugin
 anycon plugin install target/feishu-app-plugin
 anycon integration configure feishu-app --label "飞书任务" \
   --capability receive.http --capability reply.text \
@@ -106,6 +115,23 @@ anycon integration rule message.command inbox --source "$APP_ID"
 ```
 
 **GitHub 评论**　在 GitHub 连接的配置中加入 `allowed_senders`，填写允许的数字用户 ID，在平台订阅 **Issue comments**，将 `issue_comment.created` 路由到 `inbox`。授权用户在 Issue 或 PR 会话区发送 `/todo …`。要回信，使用 GitHub App 的回调，增加 `reply.text` 能力，配置 `repository=owner/repo`、`installation_id`、`app_id`，用 `--secret-file app_private_key=…` 传入 PEM 私钥。从单仓库 Webhook 改用 GitHub App 时，新建带有安装 ID 的连接并为它设置规则。仅授权有关仓库及 Issues 写权限。发出的评论对能看到该帖的人可见，还可能触发仓库的工作流。
+
+**GitLab**　节点主动轮询，不用选接收方式，也不用在 GitLab 上建 Webhook。需要一个能读项目的访问令牌，权限选 `read_api`。要回复 MR 就选 `api`，再加上 `reply.text` 能力。
+
+```sh
+anycon-plugins package gitlab target/gitlab-plugin
+anycon plugin install target/gitlab-plugin
+anycon integration configure gitlab --label "前端仓库" \
+  --capability receive.poll --capability reply.text \
+  --field base_url=https://gitlab.example.com --field project_id=123 \
+  --field allowed_senders=45,67
+GL_ID='GitLab 连接 ID'
+anycon integration rule merge_request_comment.created inbox --source "$GL_ID"
+anycon integration rule pipeline.failed send --source "$GL_ID" \
+  --filter ref=main --target-connection "$FEISHU_ID" --source-label "前端主干流水线失败"
+```
+
+只收得到配置之后发生的事。令牌、事件和限制见 [GitLab 插件说明](https://github.com/anycon-ai/anycon-plugins/blob/main/docs/gitlab.md)。
 
 **审阅和回复**　在 Anycon 核对来源、发送者和正文。收下后得到普通清单项，是否派发由你决定。下面最后一条命令在你确认后会向原帖发消息。
 

@@ -6,7 +6,7 @@
 
 一个本地目录，包含 UTF-8 的 `plugin.toml` 和它指向的独立可执行文件。宿主仅复制可执行文件并保存清单，不执行安装脚本，不从工作区自动发现，也不替插件安装运行时依赖。Unix 上使用带执行权限的程序，Windows 使用可运行的 `.exe`。清单中使用相对路径，不允许符号链接或 `..`。
 
-例如，一个只向固定房间发送文本的插件可以使用以下清单。缺少可执行文件时不能安装。可直接构建的对照例子是 [飞书群机器人](../../crates/integration-platforms/manifests/feishu-custom.toml)。
+例如，一个只向固定房间发送文本的插件可以使用以下清单。缺少可执行文件时不能安装。可直接构建的对照例子是[飞书群机器人](https://github.com/anycon-ai/anycon-plugins/blob/main/manifests/feishu-custom.toml)。官方插件都在 [anycon-plugins](https://github.com/anycon-ai/anycon-plugins) 仓库。
 
 ```toml
 id = "example-chat"
@@ -26,6 +26,18 @@ required = true
 label = { zh = "房间 ID", en = "Room ID" }
 ```
 
+插件也可以是一个由 Node 运行的 JS 文件，清单里加一行 `runtime = "node"`，`entry` 写 `.mjs` 文件。可以照着 [TypeScript 示例](https://github.com/anycon-ai/anycon-plugins/tree/main/examples/typescript) 写。
+
+```toml
+runtime = "node"
+entry = "plugin.mjs"
+```
+
+- 依赖要全部打包进这一个文件。宿主仍然只复制 `entry`，不带 `node_modules`，不运行安装脚本。
+- daemon 按找 agent 命令的同一套规则找 `node`：登录 shell 的 `PATH` 里的绝对路径，加上已知目录，取第一个 22 以上的版本。安装时找不到就拒绝安装。装好之后 Node 不见了，连接显示失败，原因写进节点日志。
+- 实际运行 `<node> <entry> <args…>`。清空环境变量、临时工作目录、进程树、超时、单帧上限和启动前复查摘要，都和可执行文件一样。摘要只固定插件文件，不固定 Node。
+- 不写 `runtime` 就是可执行文件。写了不认识的值，安装时拒绝。
+
 使用 `anycon plugin inspect <目录>` 核对请求的能力、字段、事件、密钥及摘要，再在本机安装。清单上限 64 KiB，程序上限 128 MiB。CLI 把展示过的两份 SHA-256 摘要随安装请求提交，daemon 在复制前复查，启动前复查已安装程序。摘要固定内容，不能证明作者身份。节点上已安装的同名包不会被自动覆盖。
 
 ## 2. 宿主与插件的边界
@@ -37,7 +49,7 @@ label = { zh = "房间 ID", en = "Room ID" }
 | 根据固定目标或原帖标识构造发送请求，处理平台限流语义 | 用户审阅、清单关联、投递排队、重试、到期与审计 |
 
 - `capabilities` 可选 `receive.http`、`receive.poll`、`receive.stream`、`send.text` 和 `reply.text`。连接只能选声明的子集。`exclusive` 中的每组最多选一项。
-- `fields` 定义非敏感连接参数。`secrets` 声明各密钥适用的能力，凭据与参数分开传。插件仍须核对组合约束，例如开启回复时必须有发信令牌。官方插件见 [manifests](../../crates/integration-platforms/manifests/)。
+- `fields` 定义非敏感连接参数。`secrets` 声明各密钥适用的能力，凭据与参数分开传。插件仍须核对组合约束，例如开启回复时必须有发信令牌。官方插件见 [manifests](https://github.com/anycon-ai/anycon-plugins/tree/main/manifests)。
 - `events` 声明稳定的事件名、`signal` 或 `message`、中英文标签、可供精确匹配的 `filters` 和是否允许回复。自动提醒会使用事件的英文标签或名称，标签不得包含收到的消息。发给任意指定账号的能力不会从 `reply.text` 推导出来。
 - `source_fields` 将事件字段映射到连接配置，`sender_config` 指定允许的发送者列表字段。使用平台稳定 ID。插件先过滤错误来源、机器人回显、未授权发送者和不支持的消息类型，宿主按声明复核。原帖标识只交给同一连接，不能用作 URL 或任意转发指令。
 - `http` 声明允许的媒体类型、小写请求头和超时。托管另需 `hosted_verifier` 和 `hosted_secrets`。只有单独属于 HTTP 收件能力的凭据才可交给接收方。接收服务不加载用户插件。
@@ -61,7 +73,7 @@ label = { zh = "房间 ID", en = "Room ID" }
 {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"plugin_id":"example-chat"}}
 ```
 
-握手成功后才传递连接设置和凭据。插件应能随时退出或重启，不能依赖正常关闭时再保存游标。宿主复用进程前先确认它仍在运行，已经退出就启动新进程。参考[官方程序入口](../../crates/integration-platforms/src/main.rs)和[宿主进程管理](../../crates/daemon/src/integrations/plugin.rs)。
+握手成功后才传递连接设置和凭据。插件应能随时退出或重启，不能依赖正常关闭时再保存游标。宿主复用进程前先确认它仍在运行，已经退出就启动新进程。参考[官方程序入口](https://github.com/anycon-ai/anycon-plugins/blob/main/src/main.rs)和[宿主进程管理](../../crates/daemon/src/integrations/plugin.rs)。
 
 ## 4. 什么时候算收到
 
@@ -73,7 +85,7 @@ label = { zh = "房间 ID", en = "Room ID" }
 
 ### 4.2 轮询和长连接
 
-`receive.poll` 和 `receive.stream` 都由宿主调用 `receive.poll` 取下一批，插件可以在独立进程里维持平台连接。下一次调用提供上次成功提交的游标。不得仅凭返回过结果就向源端丢弃未确认的数据。进程失联时允许重投，保持稳定事件 ID。宿主串行调用同一连接，长轮询期间发信也会等待，请给发送留出时间。首批官方插件只提供 HTTP 收件路径。
+`receive.poll` 和 `receive.stream` 都由宿主调用 `receive.poll` 取下一批，插件可以在独立进程里维持平台连接。下一次调用提供上次成功提交的游标。不得仅凭返回过结果就向源端丢弃未确认的数据。进程失联时允许重投，保持稳定事件 ID。宿主串行调用同一连接，长轮询期间发信也会等待，请给发送留出时间。官方的 GitLab 插件用轮询，GitHub、飞书和 Telegram 插件只提供 HTTP 收件路径。
 
 ### 4.3 托管接收
 
@@ -127,9 +139,60 @@ label = { zh = "房间 ID", en = "Room ID" }
 
 ## 7. 怎样证明下一个平台接得进来
 
-从[官方插件进程](../../crates/integration-platforms/src/main.rs)、[真实宿主的回环测试](../../crates/integration-platforms/tests/github_inbox.rs)和[宿主测试](../../crates/daemon/src/integrations/tests.rs)入手，用临时目录、合成请求和模拟发送端运行。不要使用真实平台账号或真实通知目标。
+从[官方插件进程](https://github.com/anycon-ai/anycon-plugins/blob/main/src/main.rs)、[真实宿主的回环测试](https://github.com/anycon-ai/anycon-plugins/tree/main/host-tests)和[宿主测试](../../crates/daemon/src/integrations/tests.rs)入手，用临时目录、合成请求和模拟发送端运行。不要使用真实平台账号或真实通知目标。
 
 - 检查包不会执行它，安装时拒绝换过的程序或清单。协议版本、插件 ID、凭据范围、互斥能力和账号绑定都需核对。
 - 错误签名和变动的原始字节不能入队。挑战只返回允许的内容。无权限用户、错误聊天、错误仓库和回显不能触发动作。
 - 重投、并发收下、数据库写入失败、ACK 丢失、重启、过期、满额、授权变更和紧急撤销要有独立测试。
 - 模拟原帖消失、错话题、429、断线和进程退出。不能改投其他目标。错误结果和日志中不得包含测试凭据或消息正文。
+
+## 8. 分发、升级和第三方插件
+
+> 设计，未实现，细节待确认。取舍见 [ADR-93](../decisions.md#adr-93-官方插件放到独立仓库)。前面各节写的是现在的行为。
+
+### 8.1 按名字安装
+
+```sh
+anycon plugin search gitlab
+anycon plugin install gitlab        # 索引里的名字
+anycon plugin install ./my-plugin   # 带路径分隔符的是本地目录
+```
+
+1. CLI 从 `anycon-plugins` 最新的 release 取索引，校验它的 GitHub 来源证明。做法和 [daemon 自更新](daemon.md#247-下载校验和安装)一样，只是认插件仓库的发布工作流。
+2. 显示来源仓库、版本、官方还是第三方、能力和需要的凭据，由人确认。
+3. 下载本机平台的包，核对索引里的 SHA-256。包里只能有 `plugin.toml` 和 `entry`。
+4. 交给现有的安装流程，程序和清单的摘要照旧核对。
+
+包只能放在 GitHub Release 上。只有搜索、安装和升级时联网，请求里不带节点、账号或已装插件的信息。
+
+### 8.2 原地升级
+
+`anycon plugin upgrade <id>` 显示新旧版本和清单的差别，确认后才替换。不带 `<id>` 时只列出有新版本的插件。不自动升级。
+
+- 保留连接、凭据、规则、游标、去重标记和待处理消息。
+- 先用新版本打开每个启用的连接，账号标识都和原来一致才切换，否则继续用旧版本。
+- 新清单去掉了某个连接正在用的能力、字段或凭据，增加了必填字段，或者改了托管验证方式，就拒绝升级并列出受影响的连接。
+- 新增的能力不会自动授予已有连接。
+
+### 8.3 收录第三方插件
+
+作者在自己的仓库开发和发版，再给 `anycon-plugins` 提 PR，加一个文件：
+
+```toml
+# registry/alice.jira.toml
+id = "alice.jira"
+repository = "https://github.com/alice/anycon-jira"
+version = "1.2.0"
+license = "MIT"
+
+[[package]]
+target = "any"   # 由 Node 运行的插件。可执行文件按平台各写一项，例如 aarch64-apple-darwin
+url = "https://github.com/alice/anycon-jira/releases/download/v1.2.0/alice.jira.tar.gz"
+sha256 = "<64 位小写十六进制>"
+```
+
+- 第三方的 id 是「GitHub 用户名或组织名 + 点 + 名字」，一律小写。不带点的 id 留给官方插件。
+- CI 下载包，核对摘要，检查清单里的 id 和版本与条目一致。只读清单，不运行插件。首次收录由维护者核对仓库归属。
+- 合并后随下一次索引发布生效。发新版本时再提 PR，改版本、地址和摘要。
+- 有问题的版本在条目里标记撤回，之后不能再安装或升级到它。已经装上的不会被远程删除或停用。
+- 安装时写明：这是第三方插件，收录时没有审计代码，它会以当前用户的权限运行。

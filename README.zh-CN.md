@@ -228,7 +228,7 @@ docker logs anycon-hub
 
 ## 文档
 
-[接入 GitHub、飞书和 Telegram](docs/integrations.md) · [编写平台插件](docs/spec/integration-plugins.md)
+[接入 GitHub、GitLab、飞书和 Telegram](docs/integrations.md) · [编写平台插件](docs/spec/integration-plugins.md)
 
 [使用指南](https://anycon.ai/zh/docs/) · [CLI](https://anycon.ai/zh/docs/cli/) · [TypeScript SDK](packages/sdk/README.zh-CN.md) · [更新日志](CHANGELOG.md) · [路线图](docs/roadmap.md)
 

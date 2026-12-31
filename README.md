@@ -228,7 +228,7 @@ The hub prints the admin token once on first start. This example uses a TLS reve
 
 ## Documentation
 
-[Connect GitHub, Feishu and Telegram](docs/integrations.md) (Chinese) · [Plugin protocol](docs/spec/integration-plugins.md) (Chinese)
+[Connect GitHub, GitLab, Feishu and Telegram](docs/integrations.md) (Chinese) · [Plugin protocol](docs/spec/integration-plugins.md) (Chinese)
 
 [User guides](https://anycon.ai/docs/) · [CLI](https://anycon.ai/docs/cli/) · [TypeScript SDK](packages/sdk) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md)
 

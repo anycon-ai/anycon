@@ -3496,7 +3496,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 **顺序**
 
 1. 拆仓库：建新仓库，搬四个插件，主仓库留下 `crates/webhook-verify`，改文档。用法不变，仍从源码构建、按目录安装。
-2. `runtime = "node"`、TypeScript 示例和 GitLab 插件。GitLab 首版用轮询，收 MR 打开、合并、关闭、批准和流水线失败，以及 MR 评论里的 `/todo`，可以回复原 MR。
+2. `runtime = "node"`、TypeScript 示例和 GitLab 插件。GitLab 首版用轮询，收 MR 打开、合并、关闭、批准和流水线失败，以及 MR 评论里的 `/anycon`，可以回复原 MR。不用 `/todo`，因为 GitLab 自己有这个命令，会截走整行。
 3. 按名字安装和原地升级。
 4. 索引向第三方开放。
 

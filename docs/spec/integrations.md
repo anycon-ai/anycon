@@ -97,7 +97,7 @@
 ### GitLab
 
 - 节点用项目令牌定时读取 [Events API](https://docs.gitlab.com/api/events/) 和[流水线列表](https://docs.gitlab.com/api/pipelines/)，不需要公网入口，也不用在 GitLab 上建 Webhook。自建和内网实例只要节点能访问就行。
-- 收 MR 打开、合并、关闭、批准和流水线失败。授权用户在 MR 里发 `/todo …` 会进入待处理，可以在原 MR 下回复。节点关机期间的事件，开机后补取最近 7 天的。
+- 收 MR 打开、合并、关闭、批准和流水线失败。授权用户在 MR 里发 `/anycon …` 会进入待处理，可以在原 MR 下回复。GitLab 自己有 [`/todo` 命令](https://docs.gitlab.com/user/project/quick_actions/)，会执行掉整行而不保存评论，所以不用它。节点关机期间的事件，开机后补取最近 7 天的。
 - 设置和行为细节见 [GitLab 插件说明](https://github.com/anycon-ai/anycon-plugins/blob/main/docs/gitlab.md)。
 
 ### 飞书

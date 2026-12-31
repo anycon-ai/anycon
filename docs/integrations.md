@@ -81,7 +81,7 @@ anycon integration status
 
 ## 3. 从消息收下任务并回复
 
-收件插件都识别 `/todo`，命令和任务内容之间要有空白。去掉首尾空白后，正文不能为空，按 UTF-8 计算最多 8,192 字节。超长指令会被忽略。人工发送和回复也有 8,192 字节的上限，平台可能另有限制。长任务建议只发摘要和原帖链接。
+收件插件识别 `/todo`，GitLab 例外，用 `/anycon`。命令和任务内容之间要有空白。去掉首尾空白后，正文不能为空，按 UTF-8 计算最多 8,192 字节。超长指令会被忽略。人工发送和回复也有 8,192 字节的上限，平台可能另有限制。长任务建议只发摘要和原帖链接。
 
 **Telegram**　先打包并安装 `telegram`。下面的示例限定一个群和一个发送者，`bot_username` 不带 `@`。按提示提供回调专用的 `secret_token` 和向平台发信的 `bot_token`。只收消息时可以去掉 `reply.text`，无需交付发信令牌。
 
@@ -116,7 +116,7 @@ anycon integration rule message.command inbox --source "$APP_ID"
 
 **GitHub 评论**　在 GitHub 连接的配置中加入 `allowed_senders`，填写允许的数字用户 ID，在平台订阅 **Issue comments**，将 `issue_comment.created` 路由到 `inbox`。授权用户在 Issue 或 PR 会话区发送 `/todo …`。要回信，使用 GitHub App 的回调，增加 `reply.text` 能力，配置 `repository=owner/repo`、`installation_id`、`app_id`，用 `--secret-file app_private_key=…` 传入 PEM 私钥。从单仓库 Webhook 改用 GitHub App 时，新建带有安装 ID 的连接并为它设置规则。仅授权有关仓库及 Issues 写权限。发出的评论对能看到该帖的人可见，还可能触发仓库的工作流。
 
-**GitLab**　节点主动轮询，不用选接收方式，也不用在 GitLab 上建 Webhook。需要一个能读项目的访问令牌，权限选 `read_api`。要回复 MR 就选 `api`，再加上 `reply.text` 能力。
+**GitLab**　节点主动轮询，不用选接收方式，也不用在 GitLab 上建 Webhook。需要一个访问令牌，角色选 Reporter，权限选 `read_api`。要回复 MR 就选 `api`，再加上 `reply.text` 能力。
 
 ```sh
 anycon-plugins package gitlab target/gitlab-plugin
@@ -130,6 +130,8 @@ anycon integration rule merge_request_comment.created inbox --source "$GL_ID"
 anycon integration rule pipeline.failed send --source "$GL_ID" \
   --filter ref=main --target-connection "$FEISHU_ID" --source-label "前端主干流水线失败"
 ```
+
+授权用户在 MR 里评论 `/anycon …`。不用 `/todo`，因为 GitLab 自己有这个[快捷命令](https://docs.gitlab.com/user/project/quick_actions/)，会执行掉整行，不存成评论。
 
 只收得到配置之后发生的事。令牌、事件和限制见 [GitLab 插件说明](https://github.com/anycon-ai/anycon-plugins/blob/main/docs/gitlab.md)。
 

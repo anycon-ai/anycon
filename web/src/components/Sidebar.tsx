@@ -3,7 +3,7 @@ import { Blend, Workflow } from 'lucide-react'
 import { createContext, Fragment, useContext, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bell, ChevronDown, ChevronRight, CornerDownRight, Flag, LifeBuoy, ListChecks, FolderGit2, FolderPlus, Inbox, LogOut, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
+import { Bell, ChevronDown, ChevronRight, CornerDownRight, Flag, LifeBuoy, ListChecks, Rows2, FolderPlus, Inbox, LogOut, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useMe } from '@/api/queries'
 import { describeError } from '@/lib/errors'
@@ -37,7 +37,7 @@ import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { navHere, navPress, navRow } from '@/ui/navRow'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu'
-import { Chip } from '@/ui/Misc'
+import { Chip, Segmented } from '@/ui/Misc'
 import { DialogClose } from '@/ui/Overlay'
 import { Logo } from './Logo'
 import { SpaceSwitcher } from './SpaceSwitcher'
@@ -76,7 +76,7 @@ function marksOf(s: SessionItem): { unread: boolean; followUp?: true } {
 
 /** `SessionRow` 里从会话本身取的那些字段。 */
 function rowOf(s: SessionItem) {
-  return { nodeId: s.node_id, id: s.id, title: s.title, agent: s.agent, at: s.updated_at_ms, status: displayStatus(s), pending: s.pending_permissions, branch: s.worktree?.branch, ...marksOf(s) }
+  return { nodeId: s.node_id, id: s.id, title: s.title, agent: s.agent, model: s.settings.model, at: s.updated_at_ms, status: displayStatus(s), pending: s.pending_permissions, branch: s.worktree?.branch, ...marksOf(s) }
 }
 
 /**
@@ -312,6 +312,58 @@ function SpaceRow({ nodeId, onNavigate, onSearch, className, end }: { nodeId: st
   )
 }
 
+function SessionViewControls() {
+  const { t } = useTranslation()
+  const activeOnly = usePrefs((s) => s.sidebarActiveOnly)
+  const details = usePrefs((s) => s.sidebarDetails)
+  const set = usePrefs((s) => s.set)
+  return (
+    <div className="mb-2 flex items-center gap-2 px-1">
+      <Segmented
+        fill
+        className="min-w-0 flex-1"
+        itemClassName="px-1 text-xs [@media(pointer:coarse)]:min-h-11"
+        ariaLabel={t('sidebar.filter')}
+        value={activeOnly ? 'active' : 'all'}
+        onChange={(value) => set({ sidebarActiveOnly: value === 'active' })}
+        options={[
+          { value: 'all', label: t('sidebar.all') },
+          { value: 'active', label: t('sidebar.active'), title: t('sidebar.activeHint') },
+        ]}
+      />
+      <button
+        type="button"
+        aria-label={t('sidebar.details')}
+        title={t('sidebar.details')}
+        aria-pressed={details}
+        onClick={() => set({ sidebarDetails: !details })}
+        className={cn('grid size-8 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-bg-hover aria-pressed:bg-accent-subtle aria-pressed:text-accent-text forced-colors:aria-pressed:outline', coarse44, press)}
+      >
+        <Rows2 className="size-4" aria-hidden />
+      </button>
+    </div>
+  )
+}
+
+/** 在原分组下展开其余项目或会话。只在当前视图里记住展开状态。 */
+function OtherItems({ label, children }: { label: string; children: () => ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const Arrow = open ? ChevronDown : ChevronRight
+  return (
+    <div>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn('flex min-h-7 w-full items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg [@media(pointer:coarse)]:min-h-11', press)}>
+        <Arrow className="size-3.5 shrink-0" aria-hidden />
+        {label}
+      </button>
+      {open ? children() : null}
+    </div>
+  )
+}
+
+function isActiveSession(s: SessionItem, current?: string): boolean {
+  return s.id === current || isWorking(s) || isWaiting(s) || isUnread(s)
+}
+
 /**
  * 会话树：左栏的中间部分。桌面上占满剩下的高度、自己滚动（`className`）；手机抽屉里和导航一起滚，由外面的容器滚。
  * Recent、项目树（带「完成后提醒」小旗和未读小红点）、临时会话照旧。
@@ -341,7 +393,53 @@ function SessionTree({ nodeId, onNavigate, className }: { nodeId: string | undef
   const mixedAgents = useMemo(() => new Set([...grouped.projects.flatMap((g) => g.sessions), ...grouped.scratch].map((s) => s.agent)).size > 1, [grouped])
 
   const showRecent = usePrefs((s) => s.sidebarRecent)
-  const recent = useRecentSessions(selected, showRecent)
+  const activeOnly = usePrefs((s) => s.sidebarActiveOnly)
+  const recent = useRecentSessions(selected, showRecent && !activeOnly)
+  const matches = (s: SessionItem) => isActiveSession(s, params.session)
+  const visible: NodeProjectGroup[] = []
+  const other: NodeProjectGroup[] = []
+  for (const g of grouped.projects) {
+    const current = params.project === g.name && params.node === paramOf(g.nodeId)
+    if (!activeOnly || current || g.sessions.some(matches)) visible.push(g)
+    else other.push(g)
+  }
+
+  // 活跃视图平铺，避免待审批或未读的子会话被父会话、清单折叠或最近五条的上限遮住。
+  function activeRows(sessions: SessionItem[]) {
+    const active: SessionItem[] = []
+    const quiet: SessionItem[] = []
+    for (const s of sessions) {
+      if (matches(s)) active.push(s)
+      else quiet.push(s)
+    }
+    const renderRow = (s: SessionItem) => (
+      <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={s.project ? undefined : nodeLabel(s.node_id)} {...rowOf(s)} active={params.session === s.id} onNavigate={onNavigate} />
+    )
+    return (
+      <>
+        {active.map(renderRow)}
+        {quiet.length > 0 ? (
+          <OtherItems label={t('sidebar.otherSessions', { count: quiet.length })}>
+            {() => quiet.map(renderRow)}
+          </OtherItems>
+        ) : null}
+      </>
+    )
+  }
+
+  const projectRow = (g: NodeProjectGroup, filtered: boolean) => (
+    <ProjectBranch
+      key={`${g.nodeId}:${g.name}`}
+      nodeParam={paramOf(g.nodeId)}
+      nodeName={nodeLabel(g.nodeId)}
+      group={g}
+      activeNode={params.node}
+      activeSession={params.session}
+      activeProject={params.project}
+      onNavigate={onNavigate}
+      filteredRows={filtered ? activeRows : undefined}
+    />
+  )
 
   return (
     // 自己滚动的容器会裁掉画在外面的焦点环（第一行的上沿）：里面的焦点环都画在元素内侧
@@ -349,6 +447,7 @@ function SessionTree({ nodeId, onNavigate, className }: { nodeId: string | undef
       <nav className={cn('px-2 pb-2 [&_:focus-visible]:-outline-offset-2', className)} aria-label={t('sidebar.sessions')}>
         {selected.length > 0 ? (
           <>
+            {grouped.projects.length > 0 || grouped.scratch.length > 0 ? <SessionViewControls /> : null}
             {recent.length > 0 ? (
               <div className="mb-2" data-testid="sidebar-recent">
                 <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.recent')}</p>
@@ -357,29 +456,19 @@ function SessionTree({ nodeId, onNavigate, className }: { nodeId: string | undef
                 ))}
               </div>
             ) : null}
-            {grouped.projects.length > 0 ? (
-              <div className="flex flex-col gap-2">
-                {grouped.projects.map((g) => (
-                  <ProjectBranch
-                    key={`${g.nodeId}:${g.name}`}
-                    nodeParam={paramOf(g.nodeId)}
-                    nodeName={nodeLabel(g.nodeId)}
-                    group={g}
-                    activeNode={params.node}
-                    activeSession={params.session}
-                    activeProject={params.project}
-                    onNavigate={onNavigate}
-                  />
-                ))}
-              </div>
-            ) : null}
+            {visible.length > 0 ? <div className="flex flex-col gap-2">{visible.map((g) => projectRow(g, activeOnly))}</div> : null}
             {scratch.top.length > 0 ? (
               <div className="mt-2">
                 <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.scratch')}</p>
-                {scratch.top.map((s) => (
+                {activeOnly ? activeRows(grouped.scratch) : scratch.top.map((s) => (
                   <SessionBranch key={s.id} session={s} childSessions={scratch.children.get(s.id)} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} activeSession={params.session} onNavigate={onNavigate} />
                 ))}
               </div>
+            ) : null}
+            {other.length > 0 ? (
+              <OtherItems label={t('sidebar.otherProjects', { count: other.length })}>
+                {() => <div className="flex flex-col gap-2">{other.map((g) => projectRow(g, false))}</div>}
+              </OtherItems>
             ) : null}
             {grouped.projects.length === 0 && grouped.scratch.length === 0 ? (
               <div className="px-2 py-6 text-center text-sm text-fg-muted" data-testid="sidebar-empty">
@@ -463,33 +552,13 @@ export function SidebarRail({ nodeId, onSearch, onPin, ...rest }: { nodeId: stri
   )
 }
 
-function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, activeProject, onNavigate }: { nodeParam: string; nodeName?: string; group: NodeProjectGroup; activeNode?: string; activeSession?: string; activeProject?: string; onNavigate?: () => void }) {
+function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, activeProject, onNavigate, filteredRows }: { filteredRows?: (sessions: SessionItem[]) => ReactNode; nodeParam: string; nodeName?: string; group: NodeProjectGroup; activeNode?: string; activeSession?: string; activeProject?: string; onNavigate?: () => void }) {
   const { t } = useTranslation()
   const { name } = group
   // 收起了哪些项目记在这个浏览器里：手机的抽屉关上就卸载，只放在组件里的话每次打开又全部展开
   const collapseKey = `${group.nodeId}:${name}`
   const open = usePrefs((s) => !s.sidebarCollapsed.includes(collapseKey))
   const setCollapsed = usePrefs((s) => s.setSidebarCollapsed)
-  const [all, setAll] = useState(false)
-  // 子会话挂在父会话那一行下面，下面的分组和条数上限都只看顶层行
-  const { top, children } = useMemo(() => nestSessions(group.sessions), [group.sessions])
-  // 从清单项派出的会话收成一行「来自清单 N」（可展开）；外观设置里可以关掉。手动开的会话照旧逐条列
-  const fold = usePrefs((s) => s.sidebarFoldTodo)
-  const fromTodo = fold ? top.filter((s) => !!s.todo_id) : []
-  const plain = fold ? top.filter((s) => !s.todo_id) : top
-  const [foldOpen, setFoldOpen] = useState(false)
-  const [foldAll, setFoldAll] = useState(false)
-  // 折叠里的子会话跟着父会话走：它们在跑、等审批、被打开，都算在这个折叠上
-  const inTodoFold = fromTodo.flatMap((s) => [s, ...(children.get(s.id) ?? [])])
-  // 正看着的会话在折叠里时展开它：不能让当前会话从列表里消失
-  const activeInFold = !!activeSession && inTodoFold.some((s) => s.id === activeSession)
-  // 折叠里同样只列最近的 RECENT_PER_PROJECT 个，其余收在「再显示 N 个」后面；正看着的会话（或它的父会话）不受上限限制。
-  // 标题里的个数、运行中的小点和待审批个数仍按全部算（`inTodoFold`）
-  const viewing = (s: SessionItem): boolean => s.id === activeSession || (children.get(s.id) ?? []).some((c) => c.id === activeSession)
-  const shownTodo = foldAll ? fromTodo : fromTodo.filter((s, i) => i < RECENT_PER_PROJECT || viewing(s))
-  // 正看着的是某个子会话时，它的父会话超出条数上限也列出来
-  const shown = all ? plain : plain.filter((s, i) => i < RECENT_PER_PROJECT || (children.get(s.id) ?? []).some((c) => c.id === activeSession))
-  const branch = (s: SessionItem): ReactNode => <SessionBranch key={s.id} session={s} childSessions={children.get(s.id)} nodeParam={nodeParam} activeSession={activeSession} onNavigate={onNavigate} />
   const projectHere = activeNode === nodeParam && activeProject === name && !activeSession
   return (
     <div>
@@ -505,7 +574,9 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
           aria-current={projectHere ? 'page' : undefined}
           className={cn('inline-icons flex min-h-control min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 pr-2 pl-1 text-sm font-medium [@media(pointer:coarse)]:min-h-11', press, projectHere && 'forced-colors:outline-1 forced-colors:-outline-offset-1')}
         >
-          <FolderGit2 className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+          <span aria-hidden className="grid size-5 shrink-0 place-items-center overflow-hidden rounded bg-accent-subtle text-xs font-semibold text-accent-text">
+            {Array.from(name.replace(/^[._-]+/, '') || name)[0]?.toUpperCase()}
+          </span>
           <span className="truncate">{name}</span>
           {nodeName ? <span className="max-w-[45%] shrink-0 truncate text-xs font-normal text-fg-subtle">{nodeName}</span> : null}
           {group.pending > 0 ? <Chip tone="warning">{group.pending}</Chip> : null}
@@ -526,19 +597,48 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
       </div>
       {open ? (
         <div className="ml-3 pl-1">
-          {fromTodo.length > 0 ? (
-            <SessionFold testId="sidebar-todo-fold" label={t('sidebar.fromTodo', { count: fromTodo.length })} count={fromTodo.length} runningLabel={t('sidebar.fromTodoRunning')} members={inTodoFold} open={foldOpen || activeInFold} onToggle={() => setFoldOpen((v) => !v)}>
-              {shownTodo.map(branch)}
-              {fromTodo.length > shownTodo.length ? <ShowMoreButton count={fromTodo.length - shownTodo.length} onClick={() => setFoldAll(true)} testId="sidebar-todo-fold-more" /> : null}
-            </SessionFold>
-          ) : null}
-          {shown.map(branch)}
-          {plain.length > shown.length ? (
-            <ShowMoreButton count={plain.length - shown.length} onClick={() => setAll(true)} />
-          ) : null}
+          {filteredRows ? filteredRows(group.sessions) : <ProjectSessions sessions={group.sessions} nodeParam={nodeParam} activeSession={activeSession} onNavigate={onNavigate} />}
         </div>
       ) : null}
     </div>
+  )
+}
+
+function ProjectSessions({ sessions, nodeParam, activeSession, onNavigate }: { sessions: SessionItem[]; nodeParam: string; activeSession?: string; onNavigate?: () => void }) {
+  const { t } = useTranslation()
+  const [all, setAll] = useState(false)
+  // 子会话挂在父会话那一行下面，下面的分组和条数上限都只看顶层行
+  const { top, children } = useMemo(() => nestSessions(sessions), [sessions])
+  // 从清单项派出的会话收成一行「来自清单 N」（可展开）；外观设置里可以关掉。手动开的会话照旧逐条列
+  const fold = usePrefs((s) => s.sidebarFoldTodo)
+  const fromTodo = fold ? top.filter((s) => !!s.todo_id) : []
+  const plain = fold ? top.filter((s) => !s.todo_id) : top
+  const [foldOpen, setFoldOpen] = useState(false)
+  const [foldAll, setFoldAll] = useState(false)
+  // 折叠里的子会话跟着父会话走：它们在跑、等审批、被打开，都算在这个折叠上
+  const inTodoFold = fromTodo.flatMap((s) => [s, ...(children.get(s.id) ?? [])])
+  // 正看着的会话在折叠里时展开它：不能让当前会话从列表里消失
+  const activeInFold = !!activeSession && inTodoFold.some((s) => s.id === activeSession)
+  // 折叠里同样只列最近的 RECENT_PER_PROJECT 个，其余收在「再显示 N 个」后面；正看着的会话（或它的父会话）不受上限限制。
+  // 标题里的个数、运行中的小点和待审批个数仍按全部算（`inTodoFold`）
+  const viewing = (s: SessionItem): boolean => s.id === activeSession || (children.get(s.id) ?? []).some((c) => c.id === activeSession)
+  const shownTodo = foldAll ? fromTodo : fromTodo.filter((s, i) => i < RECENT_PER_PROJECT || viewing(s))
+  // 当前会话及其父会话不受条数上限限制。
+  const shown = all ? plain : plain.filter((s, i) => i < RECENT_PER_PROJECT || viewing(s))
+  const branch = (s: SessionItem): ReactNode => <SessionBranch key={s.id} session={s} childSessions={children.get(s.id)} nodeParam={nodeParam} activeSession={activeSession} onNavigate={onNavigate} />
+  return (
+    <>
+      {fromTodo.length > 0 ? (
+        <SessionFold testId="sidebar-todo-fold" label={t('sidebar.fromTodo', { count: fromTodo.length })} count={fromTodo.length} runningLabel={t('sidebar.fromTodoRunning')} members={inTodoFold} open={foldOpen || activeInFold} onToggle={() => setFoldOpen((v) => !v)}>
+          {shownTodo.map(branch)}
+          {fromTodo.length > shownTodo.length ? <ShowMoreButton count={fromTodo.length - shownTodo.length} onClick={() => setFoldAll(true)} testId="sidebar-todo-fold-more" /> : null}
+        </SessionFold>
+      ) : null}
+      {shown.map(branch)}
+      {plain.length > shown.length ? (
+        <ShowMoreButton count={plain.length - shown.length} onClick={() => setAll(true)} />
+      ) : null}
+    </>
   )
 }
 
@@ -598,34 +698,38 @@ function SessionBranch({ session, childSessions, nodeParam, nodeName, activeSess
  * `unread`：未读小红点。`followUp`：标了「完成后提醒」。`childrenRunning`：在干活的子会话数（Recent）。
  * 行尾有标记（子会话、提醒旗、未读点、待审批数）时标记优先，时间让位（只留给读屏）。
  */
-function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, at, status, pending, branch, active, unread, followUp, childrenRunning, onNavigate }: { nodeParam: string; nodeId: string; nodeName?: string; project?: string; id: string; title: string; agent: string; at: number; status: SessionDisplayStatus; pending: number; branch?: string; active: boolean; unread?: boolean; followUp?: boolean; childrenRunning?: number; onNavigate?: () => void }) {
+function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, model, at, status, pending, branch, active, unread, followUp, childrenRunning, onNavigate }: { nodeParam: string; nodeId: string; nodeName?: string; project?: string; id: string; title: string; agent: string; model?: string | null; at: number; status: SessionDisplayStatus; pending: number; branch?: string; active: boolean; unread?: boolean; followUp?: boolean; childrenRunning?: number; onNavigate?: () => void }) {
   const { t } = useTranslation()
+  const details = usePrefs((s) => s.sidebarDetails)
   const mixedAgents = useContext(MixedAgentsContext)
   const agentLabel = useAgentLabel(nodeId, agent)
   const meta = [project, nodeName].filter(Boolean).join(' · ')
+  const secondary = details ? [meta, model || agentLabel, branch].filter(Boolean).join(' · ') : ''
   // 待审批数：行首已经是「!」，只有一个时不再画数字（状态没显示成等审批时照样画）；读屏总能听到数量
   const pendingChip = pending > 0 && (pending > 1 || status !== 'waiting_permission')
   const showUnread = !!unread && !active
   const marked = !!childrenRunning || !!followUp || showUnread || pendingChip
   return (
     <Link
-      // 分支名放在悬停提示里（左栏窄，不占位置）
-      title={branch ? `${title || id}\n⑂ ${branch}` : undefined}
+      title={details ? `${title || id}\n${secondary}` : branch ? `${title || id}\n⑂ ${branch}` : undefined}
       data-branch={branch}
       data-agent={agent}
       to="/n/$node/s/$session"
       params={{ node: nodeParam, session: id }}
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}
-      className={cn('inline-icons flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press, active && cn(here, 'font-medium'))}
+      className={cn('inline-icons flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press, active && 'bg-fg/10 font-medium text-fg-strong hover:bg-fg/10 forced-colors:outline-1 forced-colors:-outline-offset-1')}
       data-testid="sidebar-session"
     >
       <SessionDot status={status} />
       {mixedAgents ? <AgentGlyph agent={agent} /> : null}
-      <span className={cn('min-w-0 flex-1 truncate', unread && !active && 'font-semibold')}>{title || id}</span>
+      <span className="min-w-0 flex-1">
+        <span className={cn('block truncate', unread && !active && 'font-semibold')}>{title || id}</span>
+        {details ? <span className="block truncate text-xs font-normal text-fg-muted">{secondary}</span> : null}
+      </span>
       {/* 状态点是图形，状态的文字只给读屏（放在标题后面：先听到是哪个会话） */}
       <span className="sr-only">{t(`status.session.${status}`)}</span>
-      {meta ? <span className="max-w-[40%] shrink-0 truncate text-xs text-fg-subtle">{meta}</span> : null}
+      {!details && meta ? <span className="max-w-[40%] shrink-0 truncate text-xs text-fg-subtle">{meta}</span> : null}
       {childrenRunning ? (
         // 左栏窄：看得见的是图标和个数，整句放在悬停提示里、给读屏
         <Chip tone="info" icon={<CornerDownRight className="size-3 shrink-0" aria-hidden />} title={t('sidebar.childrenRunning', { count: childrenRunning })} testId="sidebar-children-running">
@@ -644,7 +748,7 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, at
         <span className="sr-only">{t('session.pendingCount', { count: pending })}</span>
       ) : null}
       <CompactTime ts={at} visuallyHidden={marked} testId="sidebar-session-time" />
-      {mixedAgents ? <span className="sr-only">{agentLabel}</span> : null}
+      {mixedAgents && (!details || model) ? <span className="sr-only">{agentLabel}</span> : null}
     </Link>
   )
 }

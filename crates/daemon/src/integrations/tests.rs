@@ -170,6 +170,29 @@ async fn post(i: &Integrations, path: &str, headers: &HeaderMap) -> Result<(), H
 }
 
 #[tokio::test]
+async fn an_executable_plugin_starts_when_the_data_directory_is_relative() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("package");
+    std::fs::create_dir(&package).unwrap();
+    make_package(&package);
+    // 不改进程的当前目录：从当前目录一路 `..` 到根，再走进临时目录。
+    let cwd = std::env::current_dir().unwrap();
+    let up = cwd.components().skip(1).map(|_| std::path::Component::ParentDir);
+    let home: std::path::PathBuf = up.chain(dir.path().components().skip(1)).collect();
+    assert!(home.is_relative());
+    let store = Store::open(&dir.path().join("test.sqlite")).await.unwrap();
+    let i = Integrations::new(store, &home, None, None, Default::default());
+    i.install(IntegrationInstallParams {
+        path: package.to_string_lossy().into_owned(),
+        expected_sha256: None,
+        expected_manifest_sha256: None,
+    })
+    .await
+    .unwrap();
+    i.put_connection(fixture_connection("room-X")).await.unwrap();
+}
+
+#[tokio::test]
 async fn reconfiguring_keeps_the_cursor_only_for_the_same_known_account() {
     let (tmp, i) = fixture_host().await;
     let opened = tmp.path().join("integrations/plugins/fixture.test/plugin.open");

@@ -221,7 +221,8 @@ impl Process {
             })?),
             None => None,
         };
-        let entry = installed_entry(&packages.join(&manifest.id), manifest.runtime);
+        // 插件的工作目录换成了临时目录，数据目录是相对路径时要先转成绝对路径。
+        let entry = std::path::absolute(installed_entry(&packages.join(&manifest.id), manifest.runtime))?;
         let expected = digest.to_string();
         let entry = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
             let mut file = open_regular(&entry)?.take(MAX_ENTRY as u64 + 1);
@@ -245,8 +246,7 @@ impl Process {
         let mut cmd = match node {
             Some(node) => {
                 let mut cmd = Command::new(node);
-                // 工作目录换成了临时目录，脚本路径要用绝对路径。
-                cmd.arg(std::path::absolute(entry)?);
+                cmd.arg(entry);
                 cmd
             }
             None => Command::new(entry),

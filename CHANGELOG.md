@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- In the sidebar, the list icon shows all sessions and the pulse icon shows active sessions. Active folds sessions from recurring to-dos into history unless you’re viewing them or they need approval.
+- The sidebar now shows project names without initials and hides agent icons when model and branch details are visible. Starting, running and background sessions pulse the title color in place of a leading dot. With reduced motion or forced colors, a dotted underline marks those sessions.
+
 ## [0.6.8] - 2026-12-31
 
 ### Added

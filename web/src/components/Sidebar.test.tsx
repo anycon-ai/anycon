@@ -144,7 +144,7 @@ describe('Recent group (running sessions)', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]).toHaveTextContent('bg')
     expect(rows[0]).toHaveTextContent('Running in background')
-    expect(rows[0]!.querySelector('[data-status]')).toHaveAttribute('data-status', 'background')
+    expect(rows[0]).toHaveAttribute('data-status', 'background')
   })
 
   it('is absent when nothing is running', () => {

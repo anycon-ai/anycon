@@ -5,6 +5,11 @@ import type { Tone } from '@/ui/Misc'
 import type { SessionDisplayStatus } from '@/features/session/group'
 import type { NodeConnState } from '@/transport/connection'
 
+/** 左栏标题和其他列表的实心点共用呼吸条件，排队和等审批各有自己的图标。 */
+export function isPulsingStatus(status: SessionDisplayStatus): boolean {
+  return status === 'running' || status === 'starting' || status === 'background'
+}
+
 export function sessionTone(status: SessionDisplayStatus) {
   switch (status) {
     case 'running':
@@ -59,7 +64,7 @@ export function SessionStatusIcon({ status, className }: { status: SessionDispla
     default:
       return (
         <span aria-hidden className={box} data-shape="dot">
-          <span className={cn('size-2 rounded-full bg-current forced-colors:bg-[CanvasText]', (status === 'running' || status === 'starting' || status === 'background') && 'animate-pulse-soft')} />
+          <span className={cn('size-2 rounded-full bg-current forced-colors:bg-[CanvasText]', isPulsingStatus(status) && 'animate-pulse-soft')} />
         </span>
       )
   }

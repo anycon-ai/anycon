@@ -14,7 +14,7 @@ import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
 import { AgentGlyph } from './AgentGlyph'
 import { CompactTime } from './CompactTime'
-import { SessionDot, SessionStatusIcon, sessionTone, UnreadDot } from './StatusDot'
+import { isPulsingStatus, SessionDot, SessionStatusIcon, sessionTone, UnreadDot } from './StatusDot'
 import { useAgentLabel } from '@/features/session/agentLabel'
 
 /**
@@ -32,8 +32,8 @@ export function SessionStatusChip({ status, testId, pending = 0, plain, classNam
       </Chip>
     )
   return (
-    // 图标的形状随状态不同（和左栏的状态点一致），状态不只靠颜色
-    <Chip tone={sessionTone(status)} testId={testId} pulse={status === 'running' || status === 'starting' || status === 'background'} title={text} icon={<SessionStatusIcon status={status} />} className={className}>
+    // 图标的形状随状态不同，状态不只靠颜色
+    <Chip tone={sessionTone(status)} testId={testId} pulse={isPulsingStatus(status)} title={text} icon={<SessionStatusIcon status={status} />} className={className}>
       {text}
     </Chip>
   )

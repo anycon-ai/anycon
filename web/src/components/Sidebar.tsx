@@ -1,9 +1,9 @@
 import { useLibraryNodes } from '@/features/flows/library/store'
-import { Blend, Workflow } from 'lucide-react'
 import { createContext, Fragment, useContext, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
+import { RadioGroup } from 'radix-ui'
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bell, ChevronDown, ChevronRight, CornerDownRight, Flag, LifeBuoy, ListChecks, Rows2, FolderPlus, Inbox, LogOut, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
+import { Activity, Bell, Blend, ChevronDown, ChevronRight, CornerDownRight, Flag, FolderPlus, Inbox, LifeBuoy, List, ListChecks, LogOut, Plus, Rows2, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User, Workflow } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useMe } from '@/api/queries'
 import { describeError } from '@/lib/errors'
@@ -17,13 +17,14 @@ import { useCapture } from '@/features/todos/capture'
 import { useTwinSummary } from '@/features/twin/Parts'
 import { useTwinAvailable } from '@/features/twin/store'
 import { useRulesAvailable } from '@/features/rules/store'
-import { useTodoAvailable } from '@/features/todos/store'
+import { isRepeatSource } from '@/features/todos/source'
+import { useTodoAvailable, useTodos } from '@/features/todos/store'
 import { useOpenTodoCount } from '@/features/todos/useOpenTodoCount'
 import { isFollowUp, isUnread } from '@/features/session/marks'
 import { useEnroll } from '@/stores/enroll'
 import { shortNodeId } from '@/lib/ids'
 import { useNodeFilter } from '@/lib/nodeFilter'
-import { SessionDot, UnreadDot } from './StatusDot'
+import { isPulsingStatus, SessionDot, UnreadDot } from './StatusDot'
 import { AgentGlyph } from './AgentGlyph'
 import { CompactTime } from './CompactTime'
 import { useAgentLabel } from '@/features/session/agentLabel'
@@ -37,7 +38,7 @@ import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { navHere, navPress, navRow } from '@/ui/navRow'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu'
-import { Chip, Segmented } from '@/ui/Misc'
+import { Chip } from '@/ui/Misc'
 import { DialogClose } from '@/ui/Overlay'
 import { Logo } from './Logo'
 import { SpaceSwitcher } from './SpaceSwitcher'
@@ -46,10 +47,7 @@ import { SignOutDialog } from './SignOutDialog'
 
 const RECENT_PER_PROJECT = 5
 
-/**
- * 左栏里出现了两种以上 agent：这时每行在状态点后面画 agent 的图形。大多数人只用一种 agent，每行都画同一个图形只是噪音，
- * 混用时它才有区分作用（web/DESIGN.md「组件约定」左栏的行）。
- */
+/** 混用多种 agent 时，单行用图标区分，双行已有模型或 agent 名。 */
 const MixedAgentsContext = createContext(false)
 
 /**
@@ -312,25 +310,35 @@ function SpaceRow({ nodeId, onNavigate, onSearch, className, end }: { nodeId: st
   )
 }
 
+const sessionFilterButton = cn(
+  'relative grid h-full w-8 place-items-center rounded-sm text-fg-muted hover:bg-bg-hover hover:text-fg aria-checked:text-accent-text [@media(pointer:coarse)]:w-11',
+  press,
+)
+
 function SessionViewControls() {
   const { t } = useTranslation()
   const activeOnly = usePrefs((s) => s.sidebarActiveOnly)
   const details = usePrefs((s) => s.sidebarDetails)
   const set = usePrefs((s) => s.set)
   return (
-    <div className="mb-2 flex items-center gap-2 px-1">
-      <Segmented
-        fill
-        className="min-w-0 flex-1"
-        itemClassName="px-1 text-xs [@media(pointer:coarse)]:min-h-11"
-        ariaLabel={t('sidebar.filter')}
+    <div className="mx-1 mb-1.5 flex items-center justify-between border-b border-border">
+      <RadioGroup.Root
+        orientation="horizontal"
+        aria-label={t('sidebar.filter')}
         value={activeOnly ? 'active' : 'all'}
-        onChange={(value) => set({ sidebarActiveOnly: value === 'active' })}
-        options={[
-          { value: 'all', label: t('sidebar.all') },
-          { value: 'active', label: t('sidebar.active'), title: t('sidebar.activeHint') },
-        ]}
-      />
+        onValueChange={(value) => set({ sidebarActiveOnly: value === 'active' })}
+        className="flex h-10 gap-1 [@media(pointer:coarse)]:h-12"
+      >
+        {[
+          { value: 'all', icon: List, label: t('sidebar.all') },
+          { value: 'active', icon: Activity, label: t('sidebar.active'), title: t('sidebar.activeHint') },
+        ].map(({ value, icon: Icon, label, title }) => (
+          <RadioGroup.Item key={value} value={value} aria-label={label} title={title ?? label} className={sessionFilterButton}>
+            <Icon className="size-4" aria-hidden />
+            <RadioGroup.Indicator className="absolute inset-x-1 -bottom-px rounded-full border-b-2 border-current forced-colors:border-[Highlight]" />
+          </RadioGroup.Item>
+        ))}
+      </RadioGroup.Root>
       <button
         type="button"
         aria-label={t('sidebar.details')}
@@ -358,10 +366,6 @@ function OtherItems({ label, children }: { label: string; children: () => ReactN
       {open ? children() : null}
     </div>
   )
-}
-
-function isActiveSession(s: SessionItem, current?: string): boolean {
-  return s.id === current || isWorking(s) || isWaiting(s) || isUnread(s)
 }
 
 /**
@@ -395,7 +399,14 @@ function SessionTree({ nodeId, onNavigate, className }: { nodeId: string | undef
   const showRecent = usePrefs((s) => s.sidebarRecent)
   const activeOnly = usePrefs((s) => s.sidebarActiveOnly)
   const recent = useRecentSessions(selected, showRecent && !activeOnly)
-  const matches = (s: SessionItem) => isActiveSession(s, params.session)
+  const todos = useTodos((s) => activeOnly ? s.nodes : undefined)
+  function matches(s: SessionItem): boolean {
+    if (s.id === params.session || isWaiting(s)) return true
+    if (!isWorking(s) && !isUnread(s)) return false
+    // 周期巡查反复派出的会话收进历史。只依据本节点已知的清单来源，缺失时按普通会话处理。
+    const todo = s.todo_id ? todos?.[s.node_id]?.items[s.todo_id] : undefined
+    return !todo || !isRepeatSource(todo.source)
+  }
   const visible: NodeProjectGroup[] = []
   const other: NodeProjectGroup[] = []
   for (const g of grouped.projects) {
@@ -574,9 +585,6 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
           aria-current={projectHere ? 'page' : undefined}
           className={cn('inline-icons flex min-h-control min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 pr-2 pl-1 text-sm font-medium [@media(pointer:coarse)]:min-h-11', press, projectHere && 'forced-colors:outline-1 forced-colors:-outline-offset-1')}
         >
-          <span aria-hidden className="grid size-5 shrink-0 place-items-center overflow-hidden rounded bg-accent-subtle text-xs font-semibold text-accent-text">
-            {Array.from(name.replace(/^[._-]+/, '') || name)[0]?.toUpperCase()}
-          </span>
           <span className="truncate">{name}</span>
           {nodeName ? <span className="max-w-[45%] shrink-0 truncate text-xs font-normal text-fg-subtle">{nodeName}</span> : null}
           {group.pending > 0 ? <Chip tone="warning">{group.pending}</Chip> : null}
@@ -596,7 +604,7 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
         </Link>
       </div>
       {open ? (
-        <div className="ml-3 pl-1">
+        <div className="ml-7 [@media(pointer:coarse)]:ml-12">
           {filteredRows ? filteredRows(group.sessions) : <ProjectSessions sessions={group.sessions} nodeParam={nodeParam} activeSession={activeSession} onNavigate={onNavigate} />}
         </div>
       ) : null}
@@ -693,7 +701,7 @@ function SessionBranch({ session, childSessions, nodeParam, nodeName, activeSess
 }
 
 /**
- * 左栏的一行：`状态 · [agent] · 标题 ……… 标记 / 时间`。
+ * 左栏的一行：标题下可展开模型和分支，工作时只有标题的文字颜色呼吸。
  * `project`：不在项目树里的行（Recent）带上所属项目，不然看不出这个会话是哪个项目的。
  * `unread`：未读小红点。`followUp`：标了「完成后提醒」。`childrenRunning`：在干活的子会话数（Recent）。
  * 行尾有标记（子会话、提醒旗、未读点、待审批数）时标记优先，时间让位（只留给读屏）。
@@ -705,6 +713,7 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, mo
   const agentLabel = useAgentLabel(nodeId, agent)
   const meta = [project, nodeName].filter(Boolean).join(' · ')
   const secondary = details ? [meta, model || agentLabel, branch].filter(Boolean).join(' · ') : ''
+  const pulsing = isPulsingStatus(status)
   // 待审批数：行首已经是「!」，只有一个时不再画数字（状态没显示成等审批时照样画）；读屏总能听到数量
   const pendingChip = pending > 0 && (pending > 1 || status !== 'waiting_permission')
   const showUnread = !!unread && !active
@@ -714,6 +723,7 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, mo
       title={details ? `${title || id}\n${secondary}` : branch ? `${title || id}\n⑂ ${branch}` : undefined}
       data-branch={branch}
       data-agent={agent}
+      data-status={status}
       to="/n/$node/s/$session"
       params={{ node: nodeParam, session: id }}
       onClick={onNavigate}
@@ -721,13 +731,13 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, mo
       className={cn('inline-icons flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press, active && 'bg-fg/10 font-medium text-fg-strong hover:bg-fg/10 forced-colors:outline-1 forced-colors:-outline-offset-1')}
       data-testid="sidebar-session"
     >
-      <SessionDot status={status} />
-      {mixedAgents ? <AgentGlyph agent={agent} /> : null}
+      {!pulsing && status !== 'idle' ? <SessionDot status={status} /> : null}
+      {mixedAgents && !details ? <AgentGlyph agent={agent} /> : null}
       <span className="min-w-0 flex-1">
-        <span className={cn('block truncate', unread && !active && 'font-semibold')}>{title || id}</span>
+        <span className={cn('block truncate', pulsing && 'session-title-pulse', showUnread && 'font-semibold')}>{title || id}</span>
         {details ? <span className="block truncate text-xs font-normal text-fg-muted">{secondary}</span> : null}
       </span>
-      {/* 状态点是图形，状态的文字只给读屏（放在标题后面：先听到是哪个会话） */}
+      {/* 读屏先念标题，再念状态。 */}
       <span className="sr-only">{t(`status.session.${status}`)}</span>
       {!details && meta ? <span className="max-w-[40%] shrink-0 truncate text-xs text-fg-subtle">{meta}</span> : null}
       {childrenRunning ? (

@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-adapters"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "anycon-agent-api",
  "anycon-protocol",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-agent-api"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "anycon-protocol",
  "anyhow",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-cli"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "anycon-crypto",
  "anycon-daemon",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-crypto"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "anycon-protocol",
  "argon2",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-daemon"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "anycon-adapters",
  "anycon-agent-api",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-hub"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "aes-gcm",
  "anycon-crypto",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-protocol"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "rmp-serde",
  "schemars",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-webhook-receiver"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "aes-gcm",
  "anycon-hub",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-webhook-verify"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "anycon-windows-launcher"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "windows-sys 0.101.0",
 ]

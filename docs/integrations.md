@@ -17,20 +17,12 @@ cargo test --locked -p anycon-webhook-receiver
 
 ## 1. 在节点上安装插件
 
-插件功能还没有进正式版，0.6.7 里没有 `anycon plugin`。现在要从源码构建 anycon，并让节点改用构建出来的版本运行，CLI 和 daemon 必须来自同一次构建。官方插件在 [anycon-plugins](https://github.com/anycon-ai/anycon-plugins) 仓库，单独构建。开始前先按[快速开始](../README.zh-CN.md#快速开始)初始化节点。安装插件和交付凭据要在节点本机操作。
+插件功能从 0.6.8 开始提供，节点和 CLI 都要是 0.6.8 或更新的版本，用 `anycon --version` 查看。还没有节点的先按[快速开始](../README.zh-CN.md#快速开始)安装和初始化，已有节点的升级方法见[部署文档](deploy.md)。官方插件在 [anycon-plugins](https://github.com/anycon-ai/anycon-plugins) 仓库，目前没有预编译的包，要装好 Rust 自己构建。安装插件和交付凭据要在节点本机操作。
 
-**先备份数据目录。** 新版本启动时会升级节点数据，之后 0.6.7 打不开它，想换回去只能用备份。只想试一下的话，另开一个节点：先设 `export ANYCON_HOME=~/.anycon-try`，运行 `anycon init`，问到要不要启动服务时选否，再用 `anycon daemon` 在前台运行。后台服务只能有一个，选了是会顶掉正在用的节点。
+**从 0.6.7 或更早的版本升级前，先备份数据目录。** 新版本启动时会升级节点数据，之后旧版本打不开它，想换回去只能用备份。只想试一下的话，另开一个节点：先设 `export ANYCON_HOME=~/.anycon-try`，运行 `anycon init`，问到要不要启动服务时选否，再用 `anycon daemon` 在前台运行。后台服务只能有一个，选了是会顶掉正在用的节点。
 
 ```sh
-# 在 anycon 仓库构建，停掉正式版，备份后让服务改用新构建的版本
-cargo install --path crates/cli --locked
-export PATH="$HOME/.cargo/bin:$PATH"
-anycon service stop
-cp -Rp ~/.anycon ~/.anycon-backup
-anycon service install
-
-# 在 anycon 仓库旁边构建插件
-cd ..
+# 构建插件
 git clone https://github.com/anycon-ai/anycon-plugins
 cd anycon-plugins
 cargo build --release
@@ -209,10 +201,12 @@ key = "/home/dev/.anycon/certs/webhook-key.pem"
 
 ## 6. 自建 hub 的运营者
 
-本版需要从同一份源码构建 hub 和独立接收服务。
+hub 要 0.6.8 或更新的版本，可以直接用发布的镜像。独立接收服务没有随版本发布镜像或二进制，要从和 hub 同一版本的源码构建，例如：
 
 ```sh
-cargo build --release -p anycon-hub -p anycon-webhook-receiver
+git clone --branch v0.6.8 --depth 1 https://github.com/anycon-ai/anycon
+cd anycon
+cargo build --release --locked -p anycon-webhook-receiver
 ```
 
 在[现有 hub 部署](deploy.md)上增加以下环境变量。用服务管理器分别给两个进程注入配置。生成两份相互独立的 32 字节随机值，例如分别运行 `openssl rand -hex 32`，存入私有密钥文件或密钥管理服务。不要把生成的值写进仓库、命令历史、工单或公共配置。配置项中的示例地址仅用于说明。

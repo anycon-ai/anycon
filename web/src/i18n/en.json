@@ -180,7 +180,7 @@
     "filter": "Filter sessions",
     "all": "All",
     "active": "Active",
-    "activeHint": "Running, awaiting approval, unread or currently open",
+    "activeHint": "Active sessions include running, unread and open sessions and those awaiting approval. Recurring to-dos appear only when open or awaiting approval.",
     "details": "Show model and branch",
     "otherSessions": "Other sessions ({{count}})",
     "otherProjects": "Other projects ({{count}})",

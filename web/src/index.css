@@ -452,6 +452,23 @@ html[data-font='lg'] {
 .animate-pulse-soft {
   animation: anycon-pulse 1.4s ease-in-out infinite;
 }
+/* 只让会话标题变色，保持文字不透明，模型和分支的对比度也不随动画变化。 */
+@keyframes anycon-session-title {
+  50% {
+    color: color-mix(in srgb, var(--fg-strong) 75%, var(--accent-text));
+  }
+}
+.session-title-pulse {
+  color: var(--accent-text);
+  animation: anycon-session-title 2.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .session-title-pulse {
+    animation: none;
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+  }
+}
 @keyframes anycon-caret {
   0%,
   100% {

@@ -179,7 +179,7 @@
     "filter": "筛选会话",
     "all": "全部",
     "active": "活跃",
-    "activeHint": "运行中、待审批、未读或当前打开的会话",
+    "activeHint": "活跃会话包括运行中、待审批、未读或当前打开的会话。来自周期项的会话只在待审批或当前打开时显示。",
     "details": "显示模型和分支",
     "otherSessions": "其他会话（{{count}}）",
     "otherProjects": "其他项目（{{count}}）",

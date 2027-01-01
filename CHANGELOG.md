@@ -4,12 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-31
+
 ### Added
 
 - Filter the sidebar to active sessions, expand other sessions and projects in place, and optionally show the model and branch below each title. Project initials and a softer highlight make the current session easier to spot.
-- Install local integration plugins for GitHub, GitLab, Feishu app bots, Feishu custom bots and Telegram. Route selected events and node notices to a chat, review incoming tasks and reply to the original message. The official plugins live in [anycon-plugins](https://github.com/anycon-ai/anycon-plugins). See the [setup guide](docs/integrations.md).
+- Install local integration plugins for GitHub, GitLab, Feishu app bots, Feishu custom bots and Telegram. Route selected events and node notices to a chat, review incoming tasks and reply to the original message. The official plugins live in [anycon-plugins](https://github.com/anycon-ai/anycon-plugins) and are built from source for now. See the [setup guide](https://github.com/anycon-ai/anycon/blob/main/docs/integrations.md).
 - An integration plugin can be a single JavaScript file that runs on the Node.js (22 or later) already on the machine: set `runtime = "node"` in its manifest. anycon-plugins has a TypeScript example.
-- Register public webhook endpoints for nodes behind NAT. Choose online TLS passthrough or explicitly opt into a separate receiver that can read callbacks and queue encrypted copies for up to 48 hours.
+- Register public webhook endpoints for nodes behind NAT. Choose online TLS passthrough or explicitly opt into a separate receiver that can read callbacks and queue encrypted copies for up to 48 hours. The receiver is not part of the published images or binaries; whoever runs the hub builds it from source.
 - Rework a flow’s delivery: when you are not satisfied with a finished flow run’s result, “Rework in a new run…” on the review page or the inbox’s expanded ready-for-review card starts another run on the same to-do from the result you reviewed, on a new branch and worktree. You write what should change, and the dialog shows the exact text the agents will receive before you send it. The earlier run, its branch and worktree are left as they are; the new branch is not pushed, and a pull request of the earlier branch is not updated. The new run shows where it started from and what you asked for. Sending a message to the finished run’s session is still there. With the same flow, the dialog starts with the agents, models and dispatch limit of the earlier run where they still apply. If the flow has a `judge` step, what you ask to change is also sent to the judge backend. Needs an updated daemon.
 - Flows are quicker to reach in the web app. When you hand a to-do to an agent, the flow you last started for that project from this browser is offered as a one-click choice; it is never preselected. A flow’s page in the flow library has “Use this flow…”: pick an open to-do and the usual dialog opens with that flow selected.
 - The web app shows Codex automation references, citations, visualizations, suggested follow-ups, review comments and Git activity in replies. Open a marker to inspect or copy its original text. These are read-only and never trigger an action on their own.
@@ -756,7 +758,8 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.7...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.8...HEAD
+[0.6.8]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.8
 [0.6.7]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.7
 [0.6.6]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.6
 [0.6.5]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.5

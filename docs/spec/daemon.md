@@ -2191,7 +2191,7 @@ ExtractRun {
 
 ## 24. 更新检查
 
-决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。缺省关闭自动安装。发布安装脚本装的 daemon 可由机器主人开启自动安装，也能由本机 CLI 或已配对设备触发，见 [ADR-70](../decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)。定期检查由 daemon 做。`anycon update` 可显式检查一次，哪怕 `check = false`。已配对设备可经 `node.update_check` 请求立即检查（§ 24.6）。
+决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。这里的版本只指 `anycon`，hub 另有版本号，出了新版不在这里提示（[ADR-95](../decisions.md#adr-95-hub-和-web-ui-单独编号单独发布)）。缺省关闭自动安装。发布安装脚本装的 daemon 可由机器主人开启自动安装，也能由本机 CLI 或已配对设备触发，见 [ADR-70](../decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)。定期检查由 daemon 做。`anycon update` 可显式检查一次，哪怕 `check = false`。已配对设备可经 `node.update_check` 请求立即检查（§ 24.6）。
 
 ### 24.1 请求
 

@@ -221,7 +221,7 @@ docker logs anycon-hub
 - `anycon service install` 在 macOS 上注册 launchd 服务，在 Linux 上注册 systemd 用户服务，在 Windows 上注册一个登录时启动 daemon、没有控制台窗口的计划任务。
 - 自更新（macOS 和 Linux，用安装脚本装的）从 GitHub 下载发布包，离线校验构建来源证明，等没有会话在跑时才重启；新版启动失败就还原二进制和数据库迁移。以 root 运行时不可用。已有的、没有安装标记的独立二进制，在本机运行 `anycon update` 并确认后纳入自更新。见 [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查)。
 - 每个 [GitHub Release](https://github.com/anycon-ai/anycon/releases) 也附带预构建的二进制、校验和与构建来源证明。
-- hub 镜像有 `linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>`（如 `0.6.8`）、`<主>.<次>`（`0.6`）和 `latest`。生产环境请钉住版本。
+- hub 镜像有 `linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>` 和 `latest`。生产环境请钉住版本。0.6.8 之后，hub 连同 Web UI 有自己的版本号，格式是「年.月.当月第几次」，如 `2027.1.0`。它不能和 `anycon` 的版本号比较，每版 hub 会写明支持哪些版本的 `anycon`。
 - 从源码构建：在克隆下来的仓库里跑 `cargo install --path crates/cli --locked`（需要较新的 stable Rust 工具链；Windows 上再装一个服务用的、没有控制台窗口的启动器：`cargo install --path crates/windows-launcher --locked`），hub 镜像用 `docker build -f docker/hub.Dockerfile -t anycon-hub .`。
 
 </details>
@@ -230,7 +230,7 @@ docker logs anycon-hub
 
 [接入 GitHub、GitLab、飞书和 Telegram](docs/integrations.md) · [编写平台插件](docs/spec/integration-plugins.md)
 
-[使用指南](https://anycon.ai/zh/docs/) · [CLI](https://anycon.ai/zh/docs/cli/) · [TypeScript SDK](packages/sdk/README.zh-CN.md) · [更新日志](CHANGELOG.md) · [路线图](docs/roadmap.md)
+[使用指南](https://anycon.ai/zh/docs/) · [CLI](https://anycon.ai/zh/docs/cli/) · [TypeScript SDK](packages/sdk/README.zh-CN.md) · 更新日志：[anycon](CHANGELOG.md)、[hub 和 Web UI](CHANGELOG-hub.md) · [路线图](docs/roadmap.md)
 
 <details>
 <summary>更多界面截图和功能</summary>

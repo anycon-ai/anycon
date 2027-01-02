@@ -797,7 +797,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 - 一句固定的说明，然后两个渠道：
   - **bug 和功能建议** → GitHub Issues（`https://github.com/anycon-ai/anycon/issues`，新标签页，`rel="noopener noreferrer"`），黄底提醒「Issues 是公开的，不要贴会话内容、token 和密钥，日志和截图里的私人信息也要去掉」
-  - **账号问题、申请额度、举报滥用** → `/api/config.support_email`（`ANYCON_SUPPORT_EMAIL`）。没配、或不像邮箱、或带 `?` `#` `&` `%` 时整节不显示。链接是 `mailto:`：主题按用途（账号问题 / 申请额度 / 账号被停用），登录了就在后面带账号 id；正文先空一行给用户写，`--` 下面是账号 id（登录了才有）、hub 版本（`/api/config.version`）、Web 版本（构建时注入，取根 `Cargo.toml` 的 `[workspace.package] version`，也就是这次 release 的版本，和同一个 release 的 hub 相同；`web/package.json` 的 version 不跟着发版改，不用它）。主题和正文按 RFC 6068 百分号编码，换行是 CRLF，文案跟界面语言
+  - **账号问题、申请额度、举报滥用** → `/api/config.support_email`（`ANYCON_SUPPORT_EMAIL`）。没配、或不像邮箱、或带 `?` `#` `&` `%` 时整节不显示。链接是 `mailto:`：主题按用途（账号问题 / 申请额度 / 账号被停用），登录了就在后面带账号 id；正文先空一行给用户写，`--` 下面是账号 id（登录了才有）、hub 版本（`/api/config.version`）、Web 版本（构建时注入，取 `crates/hub/Cargo.toml` 的 `[package] version`：Web UI 和 hub 一起发布，同一版的两个数字相同，和节点的版本无关，[ADR-95](../decisions.md#adr-95-hub-和-web-ui-单独编号单独发布)；`web/package.json` 的 version 不跟着发版改，不用它）。主题和正文按 RFC 6068 百分号编码，换行是 CRLF，文案跟界面语言
 - **附上这些信息**：账号 id（登录了才有）、hub 版本、Web 版本，各带复制按钮，另有「全部复制」（同 `mailto:` 正文里那几行），给不用 `mailto:` 的人用
 - 最下面一句「这里不会向 hub 发送任何东西，只是打开链接」
 - 同一个支持邮箱还出现在：停用横幅（§ 3.4）、登录页的停用说明（§ 4.1）、配额页的「需要更多额度？」（§ 4.9），`mailto:` 的拼法相同

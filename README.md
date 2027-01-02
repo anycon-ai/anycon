@@ -221,7 +221,7 @@ The hub prints the admin token once on first start. This example uses a TLS reve
 - `anycon service install` registers a launchd agent on macOS, a systemd user service on Linux, and a scheduled task on Windows that starts the daemon at logon without a console window.
 - Self-update (macOS and Linux, installed with the script) downloads the release from GitHub, verifies its build provenance offline, waits until no session is running, and rolls back the binary and any database migration if the new version fails to start. It is off while running as root. An existing standalone binary without the installer's marker joins after you confirm a local `anycon update`. See [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查).
 - Each [GitHub release](https://github.com/anycon-ai/anycon/releases) also carries the prebuilt binaries, with checksums and build provenance.
-- The hub image is built for `linux/amd64` and `linux/arm64` and tagged `<version>` (e.g. `0.6.8`), `<major>.<minor>` (`0.6`), and `latest`. Pin a version in production.
+- The hub image is built for `linux/amd64` and `linux/arm64` and tagged `<version>` and `latest`. Pin a version in production. After 0.6.8 the hub, together with its web app, has its own version: `<year>.<month>.<n>`, such as `2027.1.0`. It can't be compared with the version of `anycon`; each hub release says which versions of `anycon` it works with.
 - From source: `cargo install --path crates/cli --locked` in a clone (needs a current stable Rust toolchain; on Windows also `cargo install --path crates/windows-launcher --locked` for the console-less launcher the service uses), and `docker build -f docker/hub.Dockerfile -t anycon-hub .` for the hub image.
 
 </details>
@@ -230,7 +230,7 @@ The hub prints the admin token once on first start. This example uses a TLS reve
 
 [Connect GitHub, GitLab, Feishu and Telegram](docs/integrations.md) (Chinese) · [Plugin protocol](docs/spec/integration-plugins.md) (Chinese)
 
-[User guides](https://anycon.ai/docs/) · [CLI](https://anycon.ai/docs/cli/) · [TypeScript SDK](packages/sdk) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md)
+[User guides](https://anycon.ai/docs/) · [CLI](https://anycon.ai/docs/cli/) · [TypeScript SDK](packages/sdk) · Changelog: [anycon](CHANGELOG.md), [hub and web app](CHANGELOG-hub.md) · [Roadmap](docs/roadmap.md)
 
 <details>
 <summary>More screenshots and features</summary>

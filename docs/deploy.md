@@ -1,6 +1,8 @@
 # 部署
 
-> 镜像 `ghcr.io/anycon-ai/hub` 由发布流水线（`.github/workflows/release.yml`）在每个版本标签上构建，`linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>`（如 `0.1.0`）、`<主>.<次>`（`0.1`，跟着最新的补丁版）和 `latest`（预发布版只有 `<版本>`）。镜像里的 `/usr/share/doc/anycon-hub/` 是许可证和第三方许可证清单。
+> 镜像 `ghcr.io/anycon-ai/hub` 由 hub 的发布流水线（`.github/workflows/release-hub.yml`）在每个 `hub-v*` 标签上构建，`linux/amd64` 和 `linux/arm64` 两种架构，镜像标签是 `<版本>`（如 `2027.1.0`）和 `latest`（预发布版只有 `<版本>`）。镜像里的 `/usr/share/doc/anycon-hub/` 是许可证和第三方许可证清单。
+>
+> hub（含 Web UI）的版本号是「年.月.当月第几次」，和节点上 `anycon` 的版本号（如 `0.6.8`）各编各的，不能互相比较（[ADR-95](decisions.md#adr-95-hub-和-web-ui-单独编号单独发布)）；能不能一起用见 § 6。0.6.8 及更早的 hub 和 `anycon` 同号。镜像标签 `0.6` 停在 0.6.8，跟着它的部署要换成 `latest` 或具体版本。
 >
 > 另有跟着 main 的 `edge` 和 `sha-<7 位提交>` 标签：main 上 CI 全部通过后推送，只有 `linux/amd64`，不是正式版本。用它的话 daemon 也从同一个提交的源码装（`cargo install --path crates/cli --locked`），两边对齐到同一个提交（钉 `sha-…` 比 `edge` 稳）：main 上的协议和迁移随时会变，迁移只前进，换回正式版镜像前要用备份的数据。
 >
@@ -321,7 +323,7 @@ Web UI 的代码由 hub 下发，经你的反代 / 隧道 / CDN 到浏览器。E
 
 - 隐私敏感的使用**自建 hub**，并让 TLS 终止在你自己控制的反代上；用公共 hub 时，敏感操作走 CLI / SDK，不走浏览器
 - **不要覆盖或去掉 hub 发的安全头**，尤其是 `Content-Security-Policy`（`default-src 'self'`、`connect-src 'self'`、`img-src 'self' data: blob:`、`frame-ancestors 'none'`，完整策略见 [spec/hub.md § 2.1](spec/hub.md#21-静态与健康)）。反代自己再加头可以，但不要和它冲突
-- 钉住镜像的完整版本号（如 `ghcr.io/anycon-ai/hub:0.3.0`）或 digest，升级前读 changelog，别让 `latest` 或 `<主>.<次>` 标签在你不知道的时候换了前端代码
+- 钉住镜像的完整版本号（如 `ghcr.io/anycon-ai/hub:2027.1.0`）或 digest，升级前读 [hub 的更新记录](../CHANGELOG-hub.md)，别让 `latest` 标签在你不知道的时候换了前端代码
 
 ### docker compose 示例（含 Caddy）
 
@@ -385,15 +387,16 @@ docker run -d --name anycon-hub …                 # 和 § 2 同样的参数�
 
 `docker restart` 不会换镜像，要删掉容器再用新镜像建一个（数据都在 `/data` 卷里）。compose 下是 `docker compose pull && docker compose up -d`。钉了版本的话，先把标签改成新版本。hub 启动时自动跑迁移。兼容策略：
 
-- hub 和 daemon 兼容相邻一个 minor 版本，daemon 比 hub 新或旧一个 minor 都能工作
-- 0.x 阶段不保证，升级前看 [CHANGELOG](../CHANGELOG.md)；拿不准时 hub、daemon、CLI、SDK 一起升
+- 每版 hub 的发布说明写明它支持的最低节点版本。更早的节点要先升级，否则用不了这一版的 Web UI
+- 节点可以比 hub 新。节点的某个功能要更新的 hub 才能用时，写在 `anycon` 的更新记录里
+- 0.x 阶段不保证，升级前看 [hub 的更新记录](../CHANGELOG-hub.md)和 [`anycon` 的更新记录](../CHANGELOG.md)；拿不准时两边都升到最新，先升 hub
 
 **升级之前先备份**（§ 5）：hub 的数据（SQLite 的文件，或者 Postgres 的库）和每个节点的 daemon 数据目录。数据库迁移只前进：新版本启动时把库迁到新结构，旧版本在迁移过的数据上**拒绝启动**，不会悄悄跑坏。所以降级只能把升级之前的备份恢复回去，升级之后新加的内容（会话、设备、配置的改动）会丢。旧版本看到新数据时的报错是这样的，搜得到：
 
 - hub（0.4 之前的版本）：`anycon-hub: failed to start: migration error: migration <n> was previously applied but is missing in the resolved migrations`
 - daemon（0.4 之前的版本）：`error: error: store: migration: migration <n> was previously applied but is missing in the resolved migrations`
 
-0.4 起的版本遇到同样的情况会直接说「数据是更新版本的 anycon 写的（数据库迁移 n 这个版本不认识）；用更新的版本，或者恢复升级之前的备份」（hub 说的是 SQLite 文件或 Postgres 库，daemon 说的是数据目录的路径）。hub 和节点一起升级时先升级 hub：0.4 的 Twin 连接和 Twin 提问的推送要求 hub 也是 0.4，0.3.x 的 hub 拒绝 Twin 设备、也不推送 Twin 提问；支持流程运行的 daemon 会发 `flow_waiting`（流程在等你处理）：先升级到识别此类别的 hub，再升级节点。旧 hub 推不出这个类别，在线的客户端仍能收到运行变化；其余功能在相邻 minor 之间照常（见下面的兼容策略）。
+0.4 起的版本遇到同样的情况会直接说「数据是更新版本的 anycon 写的（数据库迁移 n 这个版本不认识）；用更新的版本，或者恢复升级之前的备份」（hub 说的是 SQLite 文件或 Postgres 库，daemon 说的是数据目录的路径）。hub 和节点一起升级时先升级 hub：0.4 的 Twin 连接和 Twin 提问的推送要求 hub 也是 0.4，0.3.x 的 hub 拒绝 Twin 设备、也不推送 Twin 提问；支持流程运行的 daemon 会发 `flow_waiting`（流程在等你处理）：先升级到识别此类别的 hub，再升级节点。旧 hub 推不出这个类别，在线的客户端仍能收到运行变化；其余功能照常（兼容策略见上面）。
 
 **重启前看一眼有多少人在用。** 管理员在 `/admin` 的概览和「系统」页（`GET /api/admin/status`，[spec/hub.md § 2.4](spec/hub.md#24-管理-apiadmin)）里能看到此刻的数字：在线设备、在线账号、开着客户端的账号（有浏览器、CLI 或 SDK 设备在线）、在线节点和客户端、最近一分钟有流量的连接、进行中的配对和接入、预览连接。只有数量，不含账号、设备和 IP；数字来自 hub 内存，重启后从零开始。重启会打断的东西（[spec/hub.md § 3.1](spec/hub.md#31-连接生命周期)）：
 
@@ -526,7 +529,7 @@ daemon 数据目录 `~/.anycon/`：
 
 Mac 睡眠后 daemon 会自动重连，但如果 Mac mini 要 7×24 可用，系统设置里要关掉「允许电脑自动进入睡眠」。
 
-**更新检查**（[ADR-57](decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)，[spec/daemon.md § 24](spec/daemon.md#24-更新检查)）：缺省开着时，daemon 起来几分钟后、之后大约每 24 小时一次向 `https://anycon.ai/releases.json` 发一个请求，有更新的正式版本就在 `anycon doctor`、Web UI 节点设置的「关于」和 daemon 日志里提示。安装脚本装的 macOS / Linux 二进制可用 `anycon update` 或节点设置的「立即更新」。自动安装缺省关闭，用 `anycon config set update.auto true` 开启。用 `anycon config set update.remote false` 禁止已配对设备触发安装。安装时从 GitHub 下载并离线校验发布来源证明，细节见 [daemon.md § 24](spec/daemon.md#24-更新检查)。请求里只有 `User-Agent: anycon/<版本> (<os>; <arch>)`，没有账号、设备、节点或安装的标识；anycon.ai 的服务器和它前面的网络服务商（目前是 Cloudflare）看得到请求的 IP 地址、时间和 User-Agent，项目把这些请求记在访问日志里最多 30 天，用来按国家、版本和平台数活跃的 daemon，之后只留计数。
+**更新检查**（[ADR-57](decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)，[spec/daemon.md § 24](spec/daemon.md#24-更新检查)）：缺省开着时，daemon 起来几分钟后、之后大约每 24 小时一次向 `https://anycon.ai/releases.json` 发一个请求，有更新的正式版本就在 `anycon doctor`、Web UI 节点设置的「关于」和 daemon 日志里提示。这里只说 `anycon`：hub 出了新版不会提示，要关注 [GitHub Releases](https://github.com/anycon-ai/anycon/releases)。安装脚本装的 macOS / Linux 二进制可用 `anycon update` 或节点设置的「立即更新」。自动安装缺省关闭，用 `anycon config set update.auto true` 开启。用 `anycon config set update.remote false` 禁止已配对设备触发安装。安装时从 GitHub 下载并离线校验发布来源证明，细节见 [daemon.md § 24](spec/daemon.md#24-更新检查)。请求里只有 `User-Agent: anycon/<版本> (<os>; <arch>)`，没有账号、设备、节点或安装的标识；anycon.ai 的服务器和它前面的网络服务商（目前是 Cloudflare）看得到请求的 IP 地址、时间和 User-Agent，项目把这些请求记在访问日志里最多 30 天，用来按国家、版本和平台数活跃的 daemon，之后只留计数。
 
 - 关掉：`anycon config set update.check false`（写进 `config.toml` 的 `[update] check`，热加载，不用重启），或在服务的环境里设 `ANYCON_UPDATE_CHECK=0`。已配对设备不能远程打开或关掉它（`update.check` 不在远程配置的名单里，ADR-57）
 - 出站防火墙只放行 hub 的机器：不用额外放行，检查失败是安静的（debug 日志，连续 3 次失败时一行 warn），不影响别的功能；不想要那行 warn 就关掉它

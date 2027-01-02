@@ -35,6 +35,23 @@ just e2e                                     # = bun install + playwright instal
 - `E2E_TMP_DIR_FILE=<文件>` 把临时目录的路径写进这个文件（CI 用它在失败时把 `hub.log` / `daemon.log` 和 `m<序号>/hub.log`（multi hub，在产物里叫 `multi-m1-hub.log`）收进产物）
 - `E2E_BUILD=1` 先构建 web（`web/dist` + `web/dist-preview`）、触碰 `crates/hub/build.rs`、`cargo build -p anycon-hub -p anycon-cli` 再跑（hub 编译时要选中这两个目录；debug 构建读磁盘，所以之后只重建 web 也行）。没设时，hub 服务的 `index.html` 和当前 `web/dist/index.html` 不一致（占位页 / 旧的嵌入），或预览域名上的引导页和 `web/dist-preview/index.html` 不一致，会直接报错（`E2E_ALLOW_STALE_WEB=1` 忽略）
 
+### 配已经发布的版本
+
+hub（含 Web UI）和 `anycon` 各有版本号，改了 hub 或 Web UI 之后，要确认旧节点还能用：把 `E2E_CLI_BIN` 指向从 GitHub Releases 下载的 `anycon`，只跑基本流程。
+
+```bash
+cd e2e && E2E_CLI_BIN=<旧版 anycon 的路径> bunx playwright test tests/happy-path.spec.ts
+```
+
+反方向是新节点配旧 hub。旧 hub 带的是旧 Web UI，这里的用例对不上，所以改跑 SDK 的基本流程：把旧的 `anycon-hub` 和新的 `anycon` 放进同一个目录，用 `ANYCON_BIN_DIR` 指向它。
+
+```bash
+cd packages/sdk && ANYCON_SDK_REAL=1 ANYCON_BIN_DIR=<那个目录> \
+  bun test --timeout 60000 -t 'mock agent' tests/real.e2e.test.ts
+```
+
+CI 两个方向都跑，见 [protocol.md § 9](../docs/protocol.md#9-版本与兼容)。
+
 ## 用例
 
 - `tests/smoke.spec.ts` — hub `/healthz`；登录页邮箱输入在前、`login-token-input` 折叠在 `login-use-token` 后面（展开后可见）

@@ -84,8 +84,8 @@ ARG NPM_REGISTRY=
 RUN env ${NPM_REGISTRY:+BUN_CONFIG_REGISTRY=$NPM_REGISTRY} bun install --frozen-lockfile --filter @anycon/web
 COPY packages/protocol packages/protocol
 COPY --from=wasm /src/packages/protocol/wasm packages/protocol/wasm
-# Web UI 和预览运行时的版本号取自根 Cargo.toml 的 [workspace.package] version（web/scripts/release-version.ts）。
-COPY Cargo.toml Cargo.toml
+# Web UI 和预览运行时的版本号取自 crates/hub/Cargo.toml 的 [package] version（web/scripts/release-version.ts）。
+COPY crates/hub/Cargo.toml crates/hub/Cargo.toml
 COPY web web
 # web/vite.config.ts 在 wasm 缺失时会换成运行时才报错的桩，所以这里显式确认真的 wasm 进了产物。
 # `bun run --cwd web build` 同时产出 web/dist（Web UI）和 web/dist-preview（预览运行时：引导页、service worker、shim）。
@@ -145,7 +145,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # ---------- 运行 ----------
 FROM ${RUNTIME_IMAGE}
 
-# org.opencontainers.image.source 让 GHCR 把镜像关联到仓库；发布流水线（.github/workflows/release.yml）还会补上版本、提交等标签。
+# org.opencontainers.image.source 让 GHCR 把镜像关联到仓库；发布流水线（.github/workflows/release-hub.yml）还会补上版本、提交等标签。
 LABEL org.opencontainers.image.title="anycon-hub" \
       org.opencontainers.image.description="Anycon hub: routes end-to-end encrypted sessions between your machines and clients, and serves the Web UI" \
       org.opencontainers.image.source="https://github.com/anycon-ai/anycon" \

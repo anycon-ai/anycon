@@ -126,10 +126,10 @@ adapter trait 的语义对齐 [ACP](https://agentclientprotocol.com)。各 CLI �
 | 工具链版本 | mise |
 | Rust 跨平台 release | GitHub Actions 矩阵，原生 runner：macOS arm64/x64、Linux x64/arm64（glibc ≥ 2.35）、Windows x64（MSVC）；安装脚本（`install.sh` / `install.ps1`）和 Homebrew formula 在 `packaging/`（ADR-38、ADR-42） |
 | macOS 签名 | rcodesign（apple-codesign）：在 Linux CI 上签名 + notarize，不需要 Mac runner |
-| Docker | multi-arch（amd64 + arm64，各在原生 runner 上构建），distroless 基础镜像，目标几十 MB，推到 GHCR |
-| 版本与 changelog | 手工维护 `CHANGELOG.md`（按 conventional commits 整理） |
+| Docker | multi-arch（amd64 + arm64，各在原生 runner 上构建），distroless 基础镜像，目标几十 MB，推到 GHCR；由 `hub-v*` 标签单独发布（[ADR-95](decisions.md#adr-95-hub-和-web-ui-单独编号单独发布)） |
+| 版本与 changelog | 手工维护（按 conventional commits 整理）：`CHANGELOG.md` 记 daemon、CLI、SDK 和协议，`CHANGELOG-hub.md` 记 hub 和 Web UI |
 | 第三方许可证 | cargo-about（`packaging/about.toml`）+ Web UI 构建时收集 npm 包的许可证，随每个产物分发 |
-| npm 发布 | 随版本标签发布 `packages/protocol` 和 `packages/sdk`：bun 打包（解析 `workspace:*`），npm 发布 tarball（带 provenance） |
+| npm 发布 | 随 `v*` 标签发布 `packages/protocol` 和 `packages/sdk`：bun 打包（解析 `workspace:*`），npm 发布 tarball（带 provenance） |
 | PyPI 发布 | maturin（crypto wheel）+ uv build（纯 Python 包） |
 
 ## 测试策略
@@ -138,7 +138,7 @@ adapter trait 的语义对齐 [ACP](https://agentclientprotocol.com)。各 CLI �
 |---|---|
 | 协议 | insta 快照；生成产物与源码一致性检查 |
 | 加密 | 三端握手互通测试（Rust ↔ wasm ↔ Python） |
-| 兼容矩阵 | `hub(N) × daemon(N-1)`、`daemon(N) × client(N-1)` |
+| 跨版本 | 当次构建的 hub 和 Web UI × 最低支持的节点、最新发布的节点；当次构建的节点 × 最新发布的 hub（[protocol.md § 9](protocol.md#9-版本与兼容)） |
 | hub | 集成测试起真实 hub + 两个模拟设备 |
 | daemon | adapter 用录制的事件流回放，不依赖真实 agent CLI |
 | Web | Playwright：配对 → 建项目 → 发消息 → 审批 |

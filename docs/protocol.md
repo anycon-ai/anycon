@@ -678,8 +678,13 @@ hub 管理员可开启（`ANYCON_QUEUE_ENABLED=true`）。开启后：
 
 - 外层信封带 `v` 字段，hub 和设备协商；外层极少改动
 - 内层 JSON-RPC 的 `node.info` 返回 daemon 的协议版本和能力位图；客户端据此决定能用哪些方法
-- 兼容策略：hub 与 daemon、daemon 与客户端各自**兼容相邻一个 minor 版本**。CI 跑 `hub(N) × daemon(N-1)` 和 `daemon(N) × client(N-1)` 矩阵
-- 0.x 阶段不承诺兼容，每个 minor 可以 break
+- hub（含 Web UI）和 anycon（daemon、CLI、SDK）各有版本号（[ADR-95](decisions.md#adr-95-hub-和-web-ui-单独编号单独发布)），两边的数字不能互相比较。能不能一起用，看三样：
+  - **协议版本**：最多差 1，差得更多就拒绝连接
+  - **最低节点版本**：每版 hub 写明（`crates/hub/Cargo.toml` 的 `min-node-version`，发布说明里也有）。更早的节点用不了这一版的 Web UI
+  - **能力位图**：节点没有报告的功能，客户端不显示
+- CLI、SDK 和 daemon 同号，兼容相邻一个 minor 版本
+- CI 测两个方向：当次构建的 hub 和 Web UI，配最低支持的节点和最新发布的节点；当次构建的节点，配最新发布的 hub。都只跑基本流程。旧版 CLI、SDK 配新节点没有自动测试
+- anycon 的 0.x 阶段不承诺兼容，每个 minor 可以 break
 
 ## 10. 类型生成
 

@@ -201,7 +201,7 @@ key = "/home/dev/.anycon/certs/webhook-key.pem"
 
 ## 6. 自建 hub 的运营者
 
-hub 要 0.6.8 或更新的版本，可以直接用发布的镜像。独立接收服务没有随版本发布镜像或二进制，要从和 hub 同一版本的源码构建，例如：
+hub 要 0.6.8 或更新的版本，可以直接用发布的镜像。独立接收服务没有随版本发布镜像或二进制，要从和 hub 同一版本的源码构建。hub 0.6.8 对应标签 `v0.6.8`，之后的版本对应 `hub-v<版本>`。例如：
 
 ```sh
 git clone --branch v0.6.8 --depth 1 https://github.com/anycon-ai/anycon

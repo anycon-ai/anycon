@@ -44,6 +44,7 @@ hub 只嵌入它**编译时**看到的 `web/dist`：先编了 hub、后构建 we
 - `just test`：Rust 全部 + TS 各包
 - 改了 `crates/protocol` 必须 `just gen` 并一起提交 `schema/`、`packages/protocol/src/generated.ts` 和 `packages/protocol/src/method-types.ts`（方法的 params / result 类型由 `schema/methods.json` 生成），CI 用 `just gen-check` 检查
 - 端到端：`just e2e`（Playwright，真实 hub + daemon(mock) + web；端口随机，可以和别的 e2e 同时跑）、`just test-sdk-real`（3–4 分钟）、`just test-happy-path`。改了配对 / 加密 / 消息大小相关的东西，e2e 里有对应用例，见 [e2e/README.md](e2e/README.md)
+- 改了 hub、Web UI、协议或传输：`just cross-version` 确认还能配已发布的节点，要联网下载发布包，见 [e2e/README.md](e2e/README.md#配已经发布的版本)
 - 真实 agent CLI 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，会花你的 token
 - hub 的 Postgres 存储：`cargo test -p anycon-hub` 默认只跑 SQLite。设 `ANYCON_TEST_POSTGRES_URL=postgres://用户:密码@主机:端口/库名`（一个能建 schema 的测试库，比如 `docker run --rm -e POSTGRES_PASSWORD=anycon -e POSTGRES_USER=anycon -p 55432:5432 postgres:18`）后，store 的共用测试和用 `TestHub` 起 hub 的集成测试会在同一个库里各建一个临时 schema 再跑一遍 Postgres，跑完删掉；没设就跳过。加数据库迁移要在 `migrations/sqlite/` 和 `migrations/postgres/` 里按同一个编号各加一份（有测试检查文件名一致）
 - 加了或升级了 Rust 依赖：`just licenses`（要 cargo-about，`cargo install cargo-about --locked --features cli`）检查发布时的第三方许可证清单还能生成。新的许可证确认允许以二进制形式分发之后，加进 `packaging/about.toml` 的 `accepted`。CI 也跑这一项
@@ -57,7 +58,7 @@ hub 只嵌入它**编译时**看到的 `web/dist`：先编了 hub、后构建 we
 - 时间一律 Unix 毫秒 `u64`，字段名以 `_ms` 结尾。id：设备 32 位小写 hex；会话 `sess_` + 22 位 base62（worktree `wt_` + 22 位）；request / message / job 是 uuid v4 字符串；turn 是会话内从 1 开始的 `u64`
 - RPC 错误用 `RpcError::new(ErrorCode::…)`；客户端只依赖 `data.code`（稳定的 snake_case）
 - 数据库迁移只前进：发布之后不改已有的迁移文件，加新的 `NNNN_<名字>.sql`
-- commit 信息用 conventional commits；面向用户的变化记进 [CHANGELOG.md](CHANGELOG.md)
+- commit 信息用 conventional commits；面向用户的变化记进更新记录：hub 和 Web UI 的记进 [CHANGELOG-hub.md](CHANGELOG-hub.md)，daemon、CLI、SDK 和协议的记进 [CHANGELOG.md](CHANGELOG.md)，两边都改到的各记各的部分
 - 新增设计决策写进 `docs/decisions.md`，推翻旧决策不删条目，加「已被 ADR-N 取代」
 - 注释和文档直接写事实和理由；需要出处时引用 `docs/` 里的章节或 ADR
 - 写安全 / 隐私相关的文字要精确：说「hub 只看到元数据」「Web UI 的代码由 hub 下发」，不要写「hub 永远看不到内容」这类绝对表述（[ADR-32](docs/decisions.md#adr-32-如实声明web-客户端代码由-hub-下发)）。改了威胁模型要同时改 `docs/architecture.md § 5.6`、隐私模型的全文 `docs/privacy.md` / `docs/privacy.zh-CN.md`、两份 README 里的隐私要点和 `SECURITY.md`
@@ -65,14 +66,35 @@ hub 只嵌入它**编译时**看到的 `web/dist`：先编了 hub、后构建 we
 
 ## 发布
 
-由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 完成，设计见 [ADR-38](docs/decisions.md#adr-38-发布原生-runner-上的矩阵构建不用-cargo-dist)。推一个 `v*` 标签，它构建并自检 hub 镜像、四个平台的 `anycon`、两个 npm 包，全部通过后打镜像标签、建 GitHub Release（压缩包、`install.sh`、`SHA256SUMS`、构建来源证明）、发 npm、更新 Homebrew tap。
+有两条发布线，版本号、标签和流水线各自独立（[ADR-95](docs/decisions.md#adr-95-hub-和-web-ui-单独编号单独发布)）：
 
-1. 版本号三处一致（流水线会检查）：根 `Cargo.toml` 的 `[workspace.package] version`、`packages/protocol/package.json`、`packages/sdk/package.json`；`packages/sdk/src/version.ts` 的 `SDK_VERSION` 跟着改（SDK 的测试会对照），`bun.lock` 里这两个包的版本也改掉；`cargo check` 更新 `Cargo.lock`。`CHANGELOG.md` 写好这一版的段落，把 `Unreleased` 换成日期（Release 的说明取自这一段）
-2. 可选：在 Actions 页面手动运行 Release。手动运行只构建和自检、不发布，产物在 run 的 artifacts 里
-3. `git tag v0.1.0 && git push origin v0.1.0`。版本号带 `-`（如 `0.2.0-rc.1`）的是预发布：镜像只打版本号标签、npm 用 `next`、不更新 Homebrew
-4. 正式版本（不带 `-`）：公共 hub 升级到这一版、核对通过之后，`https://anycon.ai/releases.json` 改成这一版（daemon 的更新检查读它，[ADR-57](docs/decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)）。这一步由公共 hub 的部署做，不在这个仓库里；预发布不改它。先升级公共 hub，用它的人才不会在 hub 还是旧版本时就被提示去升级节点
+| | anycon（daemon、CLI、SDK） | hub（含 Web UI） |
+|---|---|---|
+| 版本号 | `0.6.9` | `2027.1.0`：年、月、当月第几次（从 0 数） |
+| Git 标签 | `v0.6.9` | `hub-v2027.1.0` |
+| 流水线 | [`release.yml`](.github/workflows/release.yml) | [`release-hub.yml`](.github/workflows/release-hub.yml) |
+| 产物 | 五个平台的 `anycon`、安装脚本、两个 npm 包、Homebrew formula | 镜像 `ghcr.io/anycon-ai/hub` |
+| 更新记录 | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG-hub.md](CHANGELOG-hub.md) |
 
-第一次发布前要手动准备（之后不用再做）：
+一个功能同时改到 Web UI 和节点时，先发 hub，再发 anycon。
+
+两条流水线都是全部构建、自检通过之后才发布（[ADR-38](docs/decisions.md#adr-38-发布原生-runner-上的矩阵构建不用-cargo-dist)）。也可以在 Actions 页面手动运行，那样只构建和自检、不发布，产物在 run 的 artifacts 里。
+
+**不要改 `release.yml` 的文件名和 `v*` 标签的格式**：已经装好的节点靠它们校验更新（[ADR-70](docs/decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)），npm 的 trusted publisher 也绑定了这个文件名。
+
+### 发 hub
+
+步骤见 [docs/release-hub.md](docs/release-hub.md)：定版本号、写更新记录、试跑、打标签、核对、升级公共 hub，以及出错时怎么办。
+
+### 发 anycon
+
+1. 版本号三处一致（流水线会检查）：根 `Cargo.toml` 的 `[workspace.package] version`、`packages/protocol/package.json`、`packages/sdk/package.json`；`packages/sdk/src/version.ts` 的 `SDK_VERSION` 跟着改（SDK 的测试会对照），`bun.lock` 里这两个包的版本也改掉；`cargo check` 更新 `Cargo.lock`。`CHANGELOG.md` 写好这一版的段落，把 `Unreleased` 换成日期（Release 的说明取自这一段）。节点的某个功能要更新的 hub 才能用时，在说明里写清要哪一版
+2. `git tag v0.6.9 && git push origin v0.6.9`。版本号带 `-`（如 `0.7.0-rc.1`）的是预发布：npm 用 `next`、不更新 Homebrew
+3. 正式版本（不带 `-`）发布之后，把 `https://anycon.ai/releases.json` 改成这一版（daemon 的更新检查读它，[ADR-57](docs/decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)）。这一版要用到更新的 hub 时，先升级公共 hub，用它的人才不会在 hub 还是旧版本时就被提示去升级节点。由公共 hub 的部署做，不在这个仓库里；预发布不改它
+
+### 第一次发布前的准备
+
+只做一次：
 
 - **仓库公开**：npm provenance、公开的 GHCR 镜像、Homebrew 和安装脚本下载 Release 文件都要求仓库是公开的
 - **npm**：`@anycon` scope 属于 npm 账号 `anycon`（个人账号自带同名 scope，不需要另建组织；以后要多人维护可以把它转成组织）。发布走 **trusted publishing**，不用 token：在 npmjs.com 上每个包的 Settings → Trusted Publisher 里选 GitHub Actions，填 `anycon-ai` / `anycon` / `release.yml`，Environment 留空。trusted publisher 只能配在已经存在的包上，所以以后新增的包要先手动发一个版本再配。配好之后在 Publishing access 里选「Require two-factor authentication and disallow tokens」

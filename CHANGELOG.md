@@ -2,12 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+This file covers the `anycon` daemon and CLI, the TypeScript SDK and the protocol. Up to 0.6.8 it also covers the hub and its web app, which now have [their own changelog](CHANGELOG-hub.md).
+
 ## [Unreleased]
 
 ### Changed
 
-- In the sidebar, the list icon shows all sessions and the pulse icon shows active sessions. Active folds sessions from recurring to-dos into history unless you’re viewing them or they need approval.
-- The sidebar now shows project names without initials and hides agent icons when model and branch details are visible. Starting, running and background sessions pulse the title color in place of a leading dot. With reduced motion or forced colors, a dotted underline marks those sessions.
+- The hub and its web app now have their own version, such as `2027.1.0`, and their own [changelog](CHANGELOG-hub.md). A change to the web app no longer comes with a new version of `anycon`, so nodes are not asked to update for it.
 
 ## [0.6.8] - 2026-12-31
 

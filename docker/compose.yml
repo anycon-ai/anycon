@@ -3,7 +3,7 @@
 #   docker compose -f docker/compose.yml up -d
 #   docker compose -f docker/compose.yml logs hub     # 首次启动会打印管理员 token
 #
-# 默认用发布的镜像（ghcr.io/anycon-ai/hub，linux/amd64 + linux/arm64）。生产环境把 `latest` 换成具体版本（如 `0.1.0`）。
+# 默认用发布的镜像（ghcr.io/anycon-ai/hub，linux/amd64 + linux/arm64）。生产环境把 `latest` 换成具体版本（如 `2027.1.0`）。
 # 想从源码构建（比如改了前端）：取消下面 `build:` 段的注释，`docker compose -f docker/compose.yml up -d --build`。
 # 源码构建是自包含的：Noise wasm、Web UI、hub 都在镜像构建里完成，宿主机不需要装 Rust / bun；
 # 冷构建几分钟（编译 wasm-bindgen-cli、cargo-about 和 hub），之后改动只重建受影响的阶段。

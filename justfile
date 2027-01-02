@@ -121,6 +121,11 @@ e2e:
     bun install
     cd e2e && bunx playwright install chromium && bun run test
 
+# 两个方向都要先 bun install 和 just gen-wasm。nodes 还要构建 Web UI、debug hub 并安装 Playwright Chromium。
+# hub 方向需要 Linux、Docker 和 debug anycon（cargo build -p anycon-cli）。
+cross-version direction="nodes":
+    ./scripts/cross-version.sh {{quote(direction)}}
+
 # Docker Hub / npm 连不上的机器本地换源（CI 不设，用 Dockerfile 里的默认值）：
 #   RUST_IMAGE=<镜像源>/library/rust:1-bookworm BUN_IMAGE=<镜像源>/oven/bun:1.4 \
 #   NPM_REGISTRY=<npm 镜像源 URL> just docker-hub

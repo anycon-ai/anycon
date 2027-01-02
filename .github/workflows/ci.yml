@@ -1,6 +1,7 @@
 # CI：Rust（macOS / Linux / Windows）、hub 的 Postgres 存储、TS、生成产物检查、第三方许可证、E2E（Playwright + SDK 对真实 hub/daemon）、
 # Docker 构建（自包含 Dockerfile）；main 上全部通过后推 edge 镜像。
 # 本地等价命令：`just lint`、`just test`、`just gen-check`、`just licenses`、`just e2e`、`just test-sdk-real`、`just docker-hub`。
+# 跨版本测试用已发布的节点和 hub 分别跑基本流程：`just cross-version nodes`、`just cross-version hub`。
 name: CI
 
 on:
@@ -258,13 +259,28 @@ jobs:
       - name: playwright
         env:
           E2E_REQUIRE_DAEMON: "1"
-          # 失败时要看 hub / daemon 的日志：保留临时目录，路径写到已知文件里（下一步按它收集）
+          # 失败时要看 hub / daemon 的日志：保留临时目录，路径写到已知文件里
           E2E_KEEP_TMP: "1"
           E2E_TMP_DIR_FILE: ${{ runner.temp }}/e2e-tmp-dir
           # hub 和 daemon 都读它（global-setup 把环境传给两者）。debug 级也只有元数据：设备 id、seq、长度、方法名、耗时，
           # 没有会话内容（hub 不解析 payload；daemon 的 debug 日志不打印消息、工具输出或 RPC 参数）
           ANYCON_LOG: info,anycon_hub=debug,anycon_daemon=debug
         run: bun run --cwd e2e test
+      # hub 和节点各自发布，升级任一边都要验证与已发布版本的兼容性（docs/protocol.md § 9）。
+      - name: 当前 hub 和 Web UI 配最低支持及最新发布的节点
+        timeout-minutes: 10
+        env:
+          E2E_REQUIRE_DAEMON: "1"
+          E2E_KEEP_TMP: "1"
+          E2E_TMP_DIR_FILE: ${{ runner.temp }}/e2e-tmp-dir
+          ANYCON_LOG: info,anycon_hub=debug,anycon_daemon=debug
+        run: ./scripts/cross-version.sh nodes
+      - name: 当前节点配最新发布的 hub
+        timeout-minutes: 10
+        run: |
+          # SDK 测试不写 Playwright 的临时目录路径，先清掉上一步的路径，避免失败时收集到旧日志。
+          rm -f "${{ runner.temp }}/e2e-tmp-dir"
+          ./scripts/cross-version.sh hub
       - name: 收集 hub / daemon 日志（含 multi 用例自己起的 hub）
         if: failure()
         run: |
@@ -356,7 +372,7 @@ jobs:
           exit 1
 
   # main 上全部检查通过后推 ghcr.io/anycon-ai/hub:edge 和 :sha-<短 sha>，给要跟着 main 跑的自建 hub 用（docs/deploy.md 开头）。
-  # 只有 amd64：arm64 要原生 runner 从头编 Rust，跟 main 的场景不值得；正式版的多架构镜像由 release.yml 出。
+  # 只有 amd64：arm64 要原生 runner 从头编 Rust，跟 main 的场景不值得；正式版的多架构镜像由 release-hub.yml 出。
   # docker job 刚用同一个 Dockerfile 写了 gha 缓存，这里基本全部命中，不重新编译。
   edge:
     name: docker (edge image)

@@ -249,7 +249,7 @@ anycon.serve(hub="https://hub.anycon.ai", name="twin-host", workspace="~/twins")
 
 - Python：`anycon` 纯 Python 包依赖 `anycon-crypto`（maturin abi3 wheel），`requires-python >= 3.12`。**v0.1 没有 Python 代码**：`sdk/python/` 里只有一个 `README.md` 和一个 `pyproject.toml` 占位（声明包名、版本和「推迟」状态），实现和类型生成在 v0.1.x，见 [roadmap](../roadmap.md)。本文的 Python 代码块是 API 设计，不是现有功能
 - TS：`@anycon/protocol`、`@anycon/sdk`，Node ≥ 20，bun 和 Node 两个运行时都跑测试。**v0.1 只发 ESM**，CJS 后补
-- 版本号跟随协议 minor；兼容矩阵见 [protocol.md § 9](../protocol.md#9-版本与兼容)
+- TS SDK 的版本号和 `anycon` 相同，和 hub 的版本号无关；兼容范围见 [protocol.md § 9](../protocol.md#9-版本与兼容)
 
 ## 规则同步范围
 

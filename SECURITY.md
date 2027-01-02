@@ -42,7 +42,7 @@
 - 订阅本仓库的 Security Advisories
 - 关注 GitHub Releases（RSS：`https://github.com/anycon-ai/anycon/releases.atom`）
 - 安全修复会同时发布补丁版本并在 release note 顶部标注
-- daemon 的更新检查（缺省开，[ADR-57](docs/decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)）大约每天一次向 anycon.ai 询问最新版本（已配对设备也可以在检查开着时从节点设置请求立即检查，每分钟最多一次），有新版本时 `anycon doctor` 和 Web UI 节点设置的「关于」里会提示，并附 GitHub 发布页的链接。它只告诉你有新版本，不说明是不是安全修复，也不下载、不安装；关掉了它的（关法见下面「已知限制」里的「更新检查让项目方看到你的 IP」），靠上面三条
+- daemon 的更新检查（缺省开，[ADR-57](docs/decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)）大约每天一次向 anycon.ai 询问最新版本（已配对设备也可以在检查开着时从节点设置请求立即检查，每分钟最多一次），有新版本时 `anycon doctor` 和 Web UI 节点设置的「关于」里会提示，并附 GitHub 发布页的链接。它只告诉你有新版本，不说明是不是安全修复，也不下载、不安装。它只管节点上的 `anycon`：hub 有自己的版本号（[ADR-95](docs/decisions.md#adr-95-hub-和-web-ui-单独编号单独发布)），出了新版不会在这里提示。要知道 hub 的新版，或者关掉了这个检查（关法见下面「已知限制」里的「更新检查让项目方看到你的 IP」），靠上面三条
 
 ## 威胁模型
 

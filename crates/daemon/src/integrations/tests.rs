@@ -566,13 +566,15 @@ async fn accepting_without_a_description_keeps_the_incoming_text() {
     let mut local = td.local_cli_client();
     for (description, body) in [(None, "external request"), (Some(""), ""), (Some("Reviewed body"), "Reviewed body")] {
         let id = super::new_id();
+        // 用当前时间：daemon 的后台清理会删掉超过 7 天的待处理消息，启动时就先跑一次，可能落在插入和接收之间
         sqlx::query(
             "INSERT INTO integration_inbox(id,connection_id,revision,event,text,source,received_at_ms) \
-             VALUES(?,?,?,'message.command','external request','{}',1)",
+             VALUES(?,?,?,'message.command','external request','{}',?)",
         )
         .bind(&id)
         .bind(&conn.id)
         .bind(&revision)
+        .bind(now_ms() as i64)
         .execute(i.store.pool())
         .await
         .unwrap();

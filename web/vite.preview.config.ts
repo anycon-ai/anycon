@@ -20,7 +20,7 @@ const outDir = fileURLToPath(new URL('./dist-preview', import.meta.url))
 const wasmFile = process.env.ANYCON_WASM_JS
   ? process.env.ANYCON_WASM_JS.replace(/anycon_crypto\.js$/, 'anycon_crypto_bg.wasm')
   : fileURLToPath(new URL('../packages/protocol/wasm/anycon_crypto_bg.wasm', import.meta.url))
-/** 这次 release 的版本（根 Cargo.toml），和 Web UI 的 `__APP_VERSION__` 同一个来源：见 scripts/release-version.ts。 */
+/** 这次 release 的版本（crates/hub/Cargo.toml），和 Web UI 的 `__APP_VERSION__` 同一个来源：见 scripts/release-version.ts。 */
 const version = releaseVersion()
 const BASE = '/__anycon/'
 

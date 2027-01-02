@@ -3530,7 +3530,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 ## ADR-95 hub 和 Web UI 单独编号、单独发布
 
-**状态：已定，未实现。**
+**状态：代码已实现，第一个 hub 版本还没发。** 剩下的见最后「顺序」的第 2 步起。
 
 hub（含 Web UI）和 anycon（daemon、CLI、SDK）各有版本号、各自发布，hub 用 `2027.1.0` 这种年月格式。
 
@@ -3569,7 +3569,7 @@ v0.6.2 只改了 `web/`，照样重新构建了全部产物。流水线跑了 27
 4. **hub 的 GitHub Release 不标 latest。** 安装脚本、README 和 Web UI 里的安装命令都从 `releases/latest/download/` 下载，所以 latest 必须一直是 anycon 的版本。
 5. **镜像标签是 `<版本>` 和 `latest`**，预发布版只有 `<版本>`。不再提供 `<主>.<次>`：换成年月之后，这种标签过了当月就不再更新。已有的 `0.6` 停在 0.6.8。
 6. **每版 hub 写明支持的最低节点版本。** 写在 `crates/hub/Cargo.toml` 的 `[package.metadata.anycon] min-node-version`，流水线把它放进发布说明。起始值是 `0.5.1`，由下面的实测得出。反过来，节点的某个功能要更新的 hub 才能用时，写在 anycon 的更新记录里。
-7. **CI 补上跨版本测试**，接在 e2e 之后，两个方向都测：
+7. **CI 补上跨版本测试**（`scripts/cross-version.sh`），接在 e2e 之后，两个方向都测：
    - 当次构建的 hub 和 Web UI，配最低支持的节点和最新发布的节点，各跑一遍 `happy-path.spec.ts`。
    - 当次构建的节点，配最新发布的 hub，跑 SDK 端到端测试里的基本流程。
 
@@ -3613,11 +3613,11 @@ v0.6.2 只改了 `web/`，照样重新构建了全部产物。流水线跑了 27
 
 **顺序**
 
-1. 改代码：
+1. 改代码（已完成）：
    - `crates/hub/Cargo.toml` 写上自己的版本号和最低节点版本。
-   - `web/scripts/release-version.ts` 改为读它，`docker/hub.Dockerfile` 的 web 阶段跟着改。
+   - `web/scripts/release-version.ts` 读它，`docker/hub.Dockerfile` 的 web 阶段只复制这一份清单。
    - `release.yml` 去掉镜像，新增 `release-hub.yml`。
-   - `ci.yml` 加跨版本测试。
+   - 新增 `scripts/cross-version.sh`，`ci.yml` 两个方向都跑。
 2. 在 Actions 页面把两条流水线各试跑一遍，再发第一个 hub 版本，升级公共 hub。
 3. 把两份 README 和 `docs/` 里的镜像示例换成新版本。
 4. 仓库之外：公共 hub 的部署手册把「升级 hub」和「更新 `releases.json`」分成两件事，官网的自建文档改镜像标签。

@@ -38,7 +38,7 @@ function wasmFallback(): Plugin {
 // 开发时把 hub 的 HTTP / WS 表面代理到本地 hub（默认 :8900），浏览器只看到同一个 origin。
 export default defineConfig({
   define: {
-    // 这次 release 的版本（根 Cargo.toml），不是 web/package.json 的：见 scripts/release-version.ts
+    // 这次 release 的版本（crates/hub/Cargo.toml），不是 web/package.json 的：见 scripts/release-version.ts
     __APP_VERSION__: JSON.stringify(releaseVersion()),
   },
   resolve: {

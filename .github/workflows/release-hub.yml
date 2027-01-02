@@ -1,0 +1,273 @@
+# hub、Web UI 和预览运行时一起发布（ADR-95）。推 hub-v* 标签时在原生 runner 上构建两个架构的镜像，
+# 按 digest 推送。两边自检通过后合成多架构清单，正式版再打 latest。手动试跑只生成说明、构建和自检。
+# 仓库的 latest Release 留给节点安装命令，和 GHCR 的 latest 镜像各自独立。
+name: Release hub
+
+on:
+  push:
+    tags: ["hub-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-hub-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/anycon-ai/hub
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 核对版本、标签和更新记录，生成发布说明
+        id: plan
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          manifest = Path("crates/hub/Cargo.toml")
+          package = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]
+          version = package.get("version")
+          minimum = package.get("metadata", {}).get("anycon", {}).get("min-node-version")
+          number = r"(?:0|[1-9][0-9]*)"
+          suffix = r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+          if not isinstance(version, str) or not re.fullmatch(r"[1-9][0-9]{3}\.([1-9]|1[0-2])\." + number + suffix, version):
+              raise SystemExit(f"::error::Invalid [package] version in {manifest}: {version}")
+          if not isinstance(minimum, str) or not re.fullmatch(r"\.".join([number] * 3), minimum):
+              raise SystemExit(f"::error::Invalid min-node-version in {manifest}: {minimum}")
+
+          publish = os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF_TYPE"] == "tag"
+          if publish and os.environ["GITHUB_REF_NAME"] != f"hub-v{version}":
+              raise SystemExit(f"::error::Tag {os.environ['GITHUB_REF_NAME']} does not match hub-v{version}")
+
+          # 手动试跑时更新记录可能还在 Unreleased 下，预览这一节的内容。
+          changelog = Path("CHANGELOG-hub.md").read_text(encoding="utf-8").splitlines()
+          heading = f"## [{version}]"
+          if not any(line.startswith(heading) for line in changelog):
+              message = f"CHANGELOG-hub.md has no section for {version}"
+              if publish:
+                  raise SystemExit(f"::error::{message}")
+              print(f"::warning::{message}")
+              heading = "## [Unreleased]"
+
+          notes = []
+          in_section = False
+          for line in changelog:
+              if line.startswith("## ["):
+                  if in_section:
+                      break
+                  in_section = line.startswith(heading)
+              elif in_section and not re.match(r"^\[[^]]+\]: ", line):
+                  notes.append(line)
+
+          notes.extend([
+              "",
+              "## Upgrade",
+              "",
+              f"This hub and its web app support `anycon` {minimum} or later on your nodes.",
+              "",
+              "Back up your hub data before upgrading. Database migrations are forward-only, "
+              "and older hub versions refuse to start with a migrated database.",
+              "",
+              "```bash",
+              f"docker pull ghcr.io/anycon-ai/hub:{version}",
+              "```",
+          ])
+          body = "\n".join(notes).strip() + "\n"
+          Path("notes.md").write_text(body, encoding="utf-8")
+          print(body)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+              print(f"publish={str(publish).lower()}", file=output)
+              print(f"prerelease={str('-' in version).lower()}", file=output)
+          PY
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+
+  image:
+    name: image (${{ matrix.platform }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 平台名
+        run: echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
+        env:
+          PLATFORM: ${{ matrix.platform }}
+      - name: OCI 标签
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: type=raw,value=${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.title=anycon-hub
+            org.opencontainers.image.description=Anycon hub: routes end-to-end encrypted sessions between your machines and clients, and serves the Web UI
+      - uses: docker/setup-buildx-action@v4
+      - name: 登录 GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # 发布时只按 digest 推送（不打标签），两个平台都成功后由 image-manifest 合成清单再打标签；试跑时载入本地 docker。
+      - name: 构建
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/hub.Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=docker,name=anycon-hub:release-test' }}
+          # main 上 CI 的 docker job 写的缓存（amd64）；标签 ref 能读默认分支的缓存，写回去没有意义
+          cache-from: type=gha
+      - name: 容器起得来，/healthz 版本正确，许可证文件在
+        env:
+          REF: ${{ env.PUBLISH == 'true' && format('{0}@{1}', env.IMAGE, steps.build.outputs.digest) || 'anycon-hub:release-test' }}
+        run: |
+          docker run -d --name hub -p 127.0.0.1:8900:8900 -e ANYCON_PUBLIC_URL=http://127.0.0.1:8900 "$REF"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8900/healthz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8900/healthz | jq -e --arg version "$VERSION" '.version == $version'
+          # Web UI 里 npm 包的许可证随 Web UI 一起由 hub 下发（先存文件：管道里 grep -q 提前退出会让 curl 在 pipefail 下失败）
+          curl -fsS -o web-licenses.txt http://127.0.0.1:8900/THIRD-PARTY-LICENSES.txt
+          grep -q 'THIRD-PARTY SOFTWARE NOTICES' web-licenses.txt
+          docker cp hub:/usr/share/doc/anycon-hub ./doc
+          ls -l doc
+          for f in LICENSE THIRD-PARTY-LICENSES.txt THIRD-PARTY-LICENSES-wasm.txt THIRD-PARTY-LICENSES-web.txt; do
+            test -s "doc/$f"
+          done
+          docker rm -f hub
+      - name: 记下 digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v6
+        if: env.PUBLISH == 'true'
+        with:
+          name: digests-${{ env.PLATFORM_PAIR }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  image-manifest:
+    name: image (tags)
+    needs: [plan, image]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
+      # 清单（index）上也写 OCI 注解：GHCR 的包页面读 index 上的 source / description
+      - name: 标签与注解
+        id: meta
+        uses: docker/metadata-action@v6
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=${{ env.VERSION }}
+            type=raw,value=latest,enable=${{ needs.plan.outputs.prerelease == 'false' }}
+          labels: |
+            org.opencontainers.image.title=anycon-hub
+            org.opencontainers.image.description=Anycon hub: routes end-to-end encrypted sessions between your machines and clients, and serves the Web UI
+          annotations: |
+            org.opencontainers.image.title=anycon-hub
+            org.opencontainers.image.description=Anycon hub: routes end-to-end encrypted sessions between your machines and clients, and serves the Web UI
+      - name: 合成多架构清单并打标签
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          args=()
+          while IFS= read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          while IFS= read -r a; do args+=(--annotation "$a"); done < <(jq -r '.annotations[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for digest in *; do args+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create "${args[@]}"
+      - name: 检查
+        run: docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+  github-release:
+    name: GitHub Release
+    needs: [plan, image-manifest]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+      - name: 创建或更新 Release，核对仓库的 latest
+        run: |
+          tag="hub-v$VERSION"
+          # gh 默认自动判断哪个 Release 是 latest。创建和更新都要指定 --latest=false，
+          # 否则一旦 hub 成为 latest，所有走 releases/latest/download/ 的安装命令都会失效。
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release edit "$tag" --notes-file notes.md --latest=false
+          else
+            flags=()
+            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            gh release create "$tag" --verify-tag --title "hub $VERSION" --notes-file notes.md --latest=false "${flags[@]}"
+          fi
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [[ ! "$latest" =~ ^v[0-9] ]]; then
+            echo "::error::Expected an anycon release as latest, got $latest. Check releases/latest/download/ installation links."
+            exit 1
+          fi

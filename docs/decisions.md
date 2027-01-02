@@ -3618,6 +3618,6 @@ v0.6.2 只改了 `web/`，照样重新构建了全部产物。流水线跑了 27
    - `web/scripts/release-version.ts` 读它，`docker/hub.Dockerfile` 的 web 阶段只复制这一份清单。
    - `release.yml` 去掉镜像，新增 `release-hub.yml`。
    - 新增 `scripts/cross-version.sh`，`ci.yml` 两个方向都跑。
-2. 在 Actions 页面把两条流水线各试跑一遍，再发第一个 hub 版本，升级公共 hub。
+2. 在 Actions 页面把两条流水线各试跑一遍，再发第一个 hub 版本，升级公共 hub。步骤见 [release-hub.md](release-hub.md)。
 3. 把两份 README 和 `docs/` 里的镜像示例换成新版本。
-4. 仓库之外：公共 hub 的部署手册把「升级 hub」和「更新 `releases.json`」分成两件事，官网的自建文档改镜像标签。
+4. 仓库之外，在下一次发 anycon 之前改好：公共 hub 的部署手册把「升级 hub」和「更新 `releases.json`」分成两件事，更新 `releases.json` 的脚本不能再要求公共 hub 和要公布的版本同号；官网的自建文档改镜像标签。

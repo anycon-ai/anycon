@@ -84,10 +84,7 @@ hub 只嵌入它**编译时**看到的 `web/dist`：先编了 hub、后构建 we
 
 ### 发 hub
 
-1. 改 `crates/hub/Cargo.toml` 的 `version`，`cargo check -p anycon-hub` 更新 `Cargo.lock`。写好 `CHANGELOG-hub.md` 这一版，把 `Unreleased` 换成版本号和日期。有数据库迁移、配置改动，或者提高了 `min-node-version`，写在这一版的开头
-2. 合进 main，等 CI 通过（跨版本测试在 CI 里）
-3. `git tag hub-v2027.1.0 && git push origin hub-v2027.1.0`。版本号带 `-`（如 `2027.1.0-rc.1`）的是预发布：镜像只打版本号标签，不动 `latest`
-4. 升级公共 hub。由公共 hub 的部署做，不在这个仓库里
+步骤见 [docs/release-hub.md](docs/release-hub.md)：定版本号、写更新记录、试跑、打标签、核对、升级公共 hub，以及出错时怎么办。
 
 ### 发 anycon
 

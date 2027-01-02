@@ -1,6 +1,7 @@
 # hub、Web UI 和预览运行时一起发布（ADR-95）。推 hub-v* 标签时在原生 runner 上构建两个架构的镜像，
 # 按 digest 推送。两边自检通过后合成多架构清单，正式版再打 latest。手动试跑只生成说明、构建和自检。
 # 仓库的 latest Release 留给节点安装命令，和 GHCR 的 latest 镜像各自独立。
+# 发布步骤，以及出错时怎么办，见 docs/release-hub.md。
 name: Release hub
 
 on:

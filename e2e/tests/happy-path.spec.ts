@@ -9,6 +9,7 @@
  *
  * 约定：全部走 data-testid 做显式等待（不用固定睡眠）；mock agent 的行为见 crates/adapters/src/mock/README.md。
  * 第一次连 daemon（首次 probe / Noise 握手）可能比较慢，所以关键等待给 30 秒以上。
+ * scripts/cross-version.sh 也会用已发布的旧节点跑这个文件，用例只用最低支持版本已有的功能。
  */
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
 

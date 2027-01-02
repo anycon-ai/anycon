@@ -37,20 +37,16 @@ just e2e                                     # = bun install + playwright instal
 
 ### 配已经发布的版本
 
-hub（含 Web UI）和 `anycon` 各有版本号，改了 hub 或 Web UI 之后，要确认旧节点还能用：把 `E2E_CLI_BIN` 指向从 GitHub Releases 下载的 `anycon`，只跑基本流程。
+hub（含 Web UI）和 `anycon` 各有版本号、各自发布，两个方向都要能一起用（[protocol.md § 9](../docs/protocol.md#9-版本与兼容)）。CI 两个方向都跑，本地也可以：
 
 ```bash
-cd e2e && E2E_CLI_BIN=<旧版 anycon 的路径> bunx playwright test tests/happy-path.spec.ts
+just cross-version nodes     # 当前的 hub 和 Web UI，配最低支持的节点、最新发布的节点，各跑一遍 happy-path.spec.ts
+just cross-version hub       # 当前的节点，配最新发布的 hub，跑 SDK 的基本流程；要 Linux 和 docker
 ```
 
-反方向是新节点配旧 hub。旧 hub 带的是旧 Web UI，这里的用例对不上，所以改跑 SDK 的基本流程：把旧的 `anycon-hub` 和新的 `anycon` 放进同一个目录，用 `ANYCON_BIN_DIR` 指向它。
+`nodes` 要先按上面的步骤构建好 web 和 hub，`hub` 要先有 `target/debug/anycon`。发布包从 GitHub Releases 下载，核对 SHA-256 后放在 `target/cross-version/`，下次不再下。最低支持的版本写在 `crates/hub/Cargo.toml` 的 `min-node-version`。
 
-```bash
-cd packages/sdk && ANYCON_SDK_REAL=1 ANYCON_BIN_DIR=<那个目录> \
-  bun test --timeout 60000 -t 'mock agent' tests/real.e2e.test.ts
-```
-
-CI 两个方向都跑，见 [protocol.md § 9](../docs/protocol.md#9-版本与兼容)。
+`hub` 方向不跑这里的用例：旧 hub 带的是旧 Web UI，对不上。要配别的版本，把 `E2E_CLI_BIN` 指向那一版的 `anycon`，再单独跑 `tests/happy-path.spec.ts`。
 
 ## 用例
 

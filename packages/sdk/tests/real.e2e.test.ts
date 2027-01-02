@@ -100,6 +100,7 @@ function assertSubsequence(haystack: readonly string[], needle: readonly string[
   )
 }
 
+// scripts/cross-version.sh 按「mock agent」筛选这组用例，配已发布的旧 hub 跑，改名时同步改脚本。
 describe('SDK ↔ 真实 hub + daemon（mock agent）', { skip, timeout: 180_000 }, () => {
   let stack: RealStack
   let node: Node

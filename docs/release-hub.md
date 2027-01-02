@@ -107,7 +107,10 @@ docker buildx imagetools inspect ghcr.io/anycon-ai/hub:2027.1.0    # amd64 和 a
 
 ## 8. 更新示例
 
-两份 README 里的镜像示例（`ghcr.io/anycon-ai/hub:<版本>`）换成新版本。不用每版都改，但第一次发布之后要改。
+不用每版都改，提高了最低节点版本或有安全修复时一定要改。
+
+- 两份 README 里的镜像示例（`ghcr.io/anycon-ai/hub:<版本>`）。
+- 官网（[anycon-ai/website](https://github.com/anycon-ai/website)）：首页的自建命令取 `src/release.ts` 的 `hubRelease`，它和 `anycon` 的 `release` 是两个变量；`src/docs/` 里的自建和升级两页、教程里的 `docker run` 命令是直接写的版本号，中英文都要改。合并之后还要部署，官网不会自动上线。
 
 ## 出了问题
 
@@ -132,6 +135,4 @@ git tag -d hub-v2027.1.0                          # 删掉本地的标签
 
 1. 除了 `release-hub.yml`，把 `release.yml` 也试跑一遍：`gh workflow run release.yml --ref main`。它去掉了构建镜像的部分，要确认剩下的还能走完。
 2. 第 2 步查数据库迁移时，「上一版」用 `v0.6.8`。
-3. 发布之后、下一次发 `anycon` 之前，改仓库之外的两处：
-   - **公共 hub 的部署手册和脚本。** 「升级 hub」和「更新 `releases.json`」要分成两件事。现在更新 `releases.json` 的脚本会核对公共 hub 跑的是不是同一个版本，拆开之后永远对不上，不改的话，下一次公布 `anycon` 的新版本会被它拦住。
-   - **官网的自建文档。** 改里面的镜像标签。
+3. 发布之后改公共 hub 的部署手册和脚本，把「升级 hub」和「更新 `releases.json`」分成两件事（已完成）。

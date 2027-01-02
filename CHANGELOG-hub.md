@@ -6,6 +6,8 @@ The daemon, CLI and SDK have [their own changelog](CHANGELOG.md). Up to 0.6.8 th
 
 ## [Unreleased]
 
+## [2027.1.0] - 2027-01-02
+
 ### Changed
 
 - The hub now has its own version instead of sharing one with `anycon`. The `0.6` image tag stays at 0.6.8 and there are no more `<major>.<minor>` tags. If your deployment follows `0.6`, switch to `latest` or to an exact version.
@@ -13,4 +15,5 @@ The daemon, CLI and SDK have [their own changelog](CHANGELOG.md). Up to 0.6.8 th
 - In the sidebar, the list icon shows all sessions and the pulse icon shows active sessions. Active folds sessions from recurring to-dos into history unless you’re viewing them or they need approval.
 - The sidebar now shows project names without initials and hides agent icons when model and branch details are visible. Starting, running and background sessions pulse the title color in place of a leading dot. With reduced motion or forced colors, a dotted underline marks those sessions.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.8...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/hub-v2027.1.0...HEAD
+[2027.1.0]: https://github.com/anycon-ai/anycon/releases/tag/hub-v2027.1.0

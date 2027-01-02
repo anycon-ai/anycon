@@ -200,14 +200,12 @@ function partsOf(mail: ReceivedMail): MailPart[] {
   const whole = splitPart(mail.data)
   if (!contentTypeOf(whole).startsWith('multipart/')) return [whole]
   const delimiter = whole.body.split('\r\n')[0] ?? ''
-  return (
-    whole.body
-      .slice(delimiter.length)
-      .split(`\r\n${delimiter}`)
-      // 结尾的 `--<boundary>--` 切出来是 `--\r\n`，不是一个部分
-      .filter((piece) => piece.startsWith('\r\n'))
-      .map((piece) => splitPart(piece.slice(2)))
-  )
+  return whole.body
+    .slice(delimiter.length)
+    .split(`\r\n${delimiter}`)
+    // 结尾的 `--<boundary>--` 切出来是 `--\r\n`，不是一个部分
+    .filter((piece) => piece.startsWith('\r\n'))
+    .map((piece) => splitPart(piece.slice(2)))
 }
 
 /** 解开传输编码之后的纯文本正文（英文邮件是 7bit，中文邮件是 base64 / quoted-printable）。 */

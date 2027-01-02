@@ -23,7 +23,7 @@ thiserror.workspace = true
 tracing.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "postgres", "tls-rustls-ring-webpki"] }
-figment = { version = "0.10.19", features = ["env"] }
+figment = { version = "0.11.0", features = ["env"] }
 rust-embed = { version = "8.13.0", features = ["interpolate-folder-path", "mime-guess"] }
 rmp-serde.workspace = true
 blake2 = "0.11.0"

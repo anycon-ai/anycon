@@ -47,7 +47,7 @@ import { SignOutDialog } from './SignOutDialog'
 
 const RECENT_PER_PROJECT = 5
 
-/** 混用多种 agent 时，单行用图标区分，双行已有模型或 agent 名。 */
+/** 混用多种 agent 时用图标区分：单行在标题前，双行在第二行的模型前（同一个模型可能跑在不同的 agent 里）。 */
 const MixedAgentsContext = createContext(false)
 
 /**
@@ -604,7 +604,7 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
         </Link>
       </div>
       {open ? (
-        <div className="ml-7 [@media(pointer:coarse)]:ml-12">
+        <div className="ml-5 [@media(pointer:coarse)]:ml-10">
           {filteredRows ? filteredRows(group.sessions) : <ProjectSessions sessions={group.sessions} nodeParam={nodeParam} activeSession={activeSession} onNavigate={onNavigate} />}
         </div>
       ) : null}
@@ -712,7 +712,9 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, mo
   const mixedAgents = useContext(MixedAgentsContext)
   const agentLabel = useAgentLabel(nodeId, agent)
   const meta = [project, nodeName].filter(Boolean).join(' · ')
-  const secondary = details ? [meta, model || agentLabel, branch].filter(Boolean).join(' · ') : ''
+  // 第二行分两段，agent 图标夹在中间、紧挨着模型；悬停提示是同样的文字
+  const metaPrefix = meta ? `${meta} · ` : ''
+  const modelAndBranch = [model || agentLabel, branch].filter(Boolean).join(' · ')
   const pulsing = isPulsingStatus(status)
   // 待审批数：行首已经是「!」，只有一个时不再画数字（状态没显示成等审批时照样画）；读屏总能听到数量
   const pendingChip = pending > 0 && (pending > 1 || status !== 'waiting_permission')
@@ -720,7 +722,7 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, mo
   const marked = !!childrenRunning || !!followUp || showUnread || pendingChip
   return (
     <Link
-      title={details ? `${title || id}\n${secondary}` : branch ? `${title || id}\n⑂ ${branch}` : undefined}
+      title={details ? `${title || id}\n${metaPrefix}${modelAndBranch}` : branch ? `${title || id}\n⑂ ${branch}` : undefined}
       data-branch={branch}
       data-agent={agent}
       data-status={status}
@@ -735,7 +737,14 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, mo
       {mixedAgents && !details ? <AgentGlyph agent={agent} /> : null}
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate', pulsing && 'session-title-pulse', showUnread && 'font-semibold')}>{title || id}</span>
-        {details ? <span className="block truncate text-xs font-normal text-fg-muted">{secondary}</span> : null}
+        {details ? (
+          <span className="block truncate text-xs font-normal text-fg-muted">
+            {metaPrefix}
+            {/* 行内排，整行只在末尾截一次；负的上下边距让 16px 的图标不撑高这一行 */}
+            {mixedAgents ? <AgentGlyph agent={agent} size="sm" className="relative -top-px -my-1 mr-1 inline-grid align-middle" /> : null}
+            {modelAndBranch}
+          </span>
+        ) : null}
       </span>
       {/* 读屏先念标题，再念状态。 */}
       <span className="sr-only">{t(`status.session.${status}`)}</span>

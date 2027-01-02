@@ -54,9 +54,11 @@ describe('sidebar session rows', () => {
   it('with one agent in the list there is no agent glyph on any row', () => {
     mount([row({ id: 'a', title: 'First' }), row({ id: 'b', title: 'Second' })])
     for (const r of screen.getAllByTestId('sidebar-session')) expect(r.querySelector('[data-agent-glyph]')).toBeNull()
+    act(() => usePrefs.setState({ sidebarDetails: true }))
+    for (const r of screen.getAllByTestId('sidebar-session')) expect(r.querySelector('[data-agent-glyph]')).toBeNull()
   })
 
-  it('shows mixed agent glyphs only in single-line mode and always names each agent once', async () => {
+  it('shows mixed agent glyphs before the title, or before the model in two-line mode, and always names each agent once', async () => {
     const user = userEvent.setup()
     mount([row({ id: 'a', title: 'First', agent: 'mock' }), row({ id: 'b', title: 'Second', agent: 'codex', settings: { model: 'codex-large' } })])
     const first = rowOf('First')
@@ -67,8 +69,12 @@ describe('sidebar session rows', () => {
     expect(within(second).getByText('Codex')).toHaveClass('sr-only')
     const toggle = screen.getByRole('button', { name: 'Show model and branch' })
     await user.click(toggle)
-    expect(first.querySelector('[data-agent-glyph]')).toBeNull()
-    expect(second.querySelector('[data-agent-glyph]')).toBeNull()
+    // 每行仍只有一个图标，挪到了第二行的模型（或 agent 名）前面
+    for (const [r, text] of [[first, 'Mock'], [second, 'codex-large']] as const) {
+      const glyphs = r.querySelectorAll('[data-agent-glyph]')
+      expect(glyphs).toHaveLength(1)
+      expect(glyphs[0]!.parentElement).toBe(within(r).getByText(text))
+    }
     expect(within(first).getByText('Mock')).not.toHaveClass('sr-only')
     expect(within(second).getByText('codex-large')).toBeInTheDocument()
     expect(within(second).getByText('Codex')).toHaveClass('sr-only')

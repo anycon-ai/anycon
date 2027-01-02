@@ -6,6 +6,11 @@ The daemon, CLI and SDK have [their own changelog](CHANGELOG.md). Up to 0.6.8 th
 
 ## [Unreleased]
 
+### Changed
+
+- Sessions in the sidebar now line up with their project's name, which leaves a little more room for titles.
+- When the sidebar shows the model and branch and lists sessions from more than one agent, a small agent icon appears before the model name.
+
 ## [2027.1.0] - 2027-01-02
 
 ### Changed

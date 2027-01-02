@@ -56,7 +56,7 @@
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.1",
     "fake-indexeddb": "^6.2.9",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "~5.9.3"
   },
   "engines": {

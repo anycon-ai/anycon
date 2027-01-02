@@ -208,7 +208,7 @@ anycon pair
 
 ```bash
 docker run -d --name anycon-hub -p 127.0.0.1:8900:8900 -v anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:0.6.8
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:2027.1.0
 docker logs anycon-hub
 ```
 
